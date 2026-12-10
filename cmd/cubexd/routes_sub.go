@@ -2464,7 +2464,8 @@ func (s *Server) refreshStartupSubscriptions() {
 		return
 	}
 
-	subsCount, nodesCount, failedItems, err := s.updateAllSubscriptionsWithOptions(false)
+	// 开机刷新属于后台自动同步：必须与 12 小时定时任务一样尊重订阅的 auto_update=false（仅手动）。
+	subsCount, nodesCount, failedItems, err := s.updateAllSubscriptionsWithOptions(true)
 	if err != nil {
 		msg := fmt.Sprintf("开机首轮订阅自动更新异常: %v (已保留缓存节点)", err)
 		log.Printf("⚠️ [Sub] %s", msg)

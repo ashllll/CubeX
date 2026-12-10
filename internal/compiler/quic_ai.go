@@ -55,17 +55,37 @@ func SelectAICompliantNodes(validNodes []string) []string {
 }
 
 // UpsertAICompliantGroup 自动提炼合规节点，幂等注入或补全「AI 专线」策略组。
-// 用户已配置的非空 AI 组（AI 专线 / OpenAI / AI）原样保留，绝不被自动候选节点覆盖。
+// 成员仍有效的 AI 组（AI 专线 / OpenAI / AI）原样保留，绝不被自动候选节点覆盖；
+// 成员全部失效（如订阅节点改名）的组按空组补全，避免 ReconcilePolicyGroups 把它清成 DIRECT。
 func UpsertAICompliantGroup(groups []schema.StrategyGroup, validNodes []string) []schema.StrategyGroup {
 	const aiGroupName = "AI 专线"
+
+	live := make(map[string]bool, len(validNodes)+len(groups)+8)
+	for _, n := range validNodes {
+		live[n] = true
+	}
+	for i := range groups {
+		live[groups[i].Name] = true
+	}
+	for _, b := range []string{"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "direct", "block"} {
+		live[b] = true
+	}
+	hasLiveMember := func(g schema.StrategyGroup) bool {
+		for _, m := range g.Proxies {
+			if live[m] {
+				return true
+			}
+		}
+		return false
+	}
 
 	emptyIdx := -1
 	for i := range groups {
 		if groups[i].Name != aiGroupName && groups[i].Name != "OpenAI" && groups[i].Name != "AI" {
 			continue
 		}
-		if len(groups[i].Proxies) > 0 {
-			return groups // 用户已有非空 AI 组：保留用户选择
+		if hasLiveMember(groups[i]) {
+			return groups // 用户已有有效成员：保留用户选择
 		}
 		if emptyIdx < 0 {
 			emptyIdx = i // 记住第一个空 AI 组，仅补全它
@@ -89,13 +109,37 @@ func UpsertAICompliantGroup(groups []schema.StrategyGroup, validNodes []string) 
 	return append([]schema.StrategyGroup{aiGroup}, groups...)
 }
 
-// MatchAIGroupName 探查目标策略组集合中存在的 AI 出站组名称，支持 "AI 专线"、"AI"、"OpenAI"
-func MatchAIGroupName(exists func(string) bool) string {
+// MatchAIGroupName 探查目标策略组集合中存在的 AI 出站组名称，支持 "AI 专线"、"AI"、"OpenAI"。
+// 优先返回仍有有效成员的组：被净化为 ["DIRECT"] 的空壳组不得劫持 AI 路由。
+func MatchAIGroupName(groups []schema.StrategyGroup, memberValid func(string) bool) string {
+	fallback := ""
 	for _, cand := range []string{"AI 专线", "AI", "OpenAI"} {
-		if exists(cand) {
-			return cand
+		for i := range groups {
+			if groups[i].Name != cand {
+				continue
+			}
+			if fallback == "" {
+				fallback = cand
+			}
+			if hasUsableAIMember(groups[i].Proxies, memberValid) {
+				return cand
+			}
 		}
 	}
-	return ""
+	return fallback
 }
 
+// hasUsableAIMember reports whether the group still routes somewhere real (not a builtin
+// fallback that ReconcilePolicyGroups injects into an emptied group).
+func hasUsableAIMember(members []string, valid func(string) bool) bool {
+	for _, m := range members {
+		switch m {
+		case "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "direct", "block":
+			continue
+		}
+		if valid(m) {
+			return true
+		}
+	}
+	return false
+}

@@ -603,7 +603,7 @@ func NewDefaultIR() *ConfigIR {
 			ClashSecret:  "",
 			AllowLAN:     true,
 			IPv6:         true,
-			QUICPolicy:   "direct",
+			QUICPolicy:   "smart",
 		},
 		DNS: DNSConfig{
 			EnableFakeIP:         true,

@@ -2050,7 +2050,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	}
 
 	// Dynamically register available business strategy SRS rule sets
-	aiTargetGroup := MatchAIGroupName(func(name string) bool {
+	aiTargetGroup := MatchAIGroupName(ir.Groups, func(name string) bool {
 		return validOutbounds[name]
 	})
 	if aiTargetGroup == "" {

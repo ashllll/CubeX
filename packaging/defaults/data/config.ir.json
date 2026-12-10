@@ -20,7 +20,7 @@
     "clash_secret": "",
     "allow_lan": true,
     "ipv6": true,
-    "quic_policy": "direct"
+    "quic_policy": "smart"
   },
   "dns": {
     "enable_fake_ip": true,

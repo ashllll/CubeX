@@ -1636,7 +1636,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		domesticGroup = "🎯 全球直连"
 	}
 
-	aiTargetGroup := MatchAIGroupName(func(name string) bool {
+	aiTargetGroup := MatchAIGroupName(ir.Groups, func(name string) bool {
 		return validTargets[name]
 	})
 	if aiTargetGroup == "" {

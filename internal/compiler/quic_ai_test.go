@@ -66,13 +66,24 @@ func TestUpsertAICompliantGroup(t *testing.T) {
 			{Name: alias, Type: "select", Proxies: append([]string(nil), userProxies...)},
 		}
 
-		got := UpsertAICompliantGroup(groups, candidates)
+		// validNodes 是净化的全量节点池，用户选择自然也在其中
+		userPool := append(append([]string(nil), candidates...), userProxies...)
+		got := UpsertAICompliantGroup(groups, userPool)
 		if len(got) != 1 {
 			t.Fatalf("%s: expected 1 group, got %d (%+v)", alias, len(got), got)
 		}
 		if !slices.Equal(got[0].Proxies, userProxies) {
 			t.Errorf("%s: user group was overwritten: %v", alias, got[0].Proxies)
 		}
+	}
+
+	// 1b. 组内成员全部失效（订阅节点改名）：按空组补全，不可留着让 Reconcile 清成 DIRECT
+	gotStale := UpsertAICompliantGroup(
+		[]schema.StrategyGroup{{Name: "AI 专线", Type: "select", Proxies: []string{"已删除节点"}}},
+		candidates,
+	)
+	if len(gotStale) != 1 || !slices.Equal(gotStale[0].Proxies, wantCandidates) {
+		t.Fatalf("stale AI group must be refilled with compliant nodes, got %+v", gotStale)
 	}
 
 	// 2. 存在的空 AI 组：补全为合规候选人
@@ -121,6 +132,43 @@ func TestUpsertAICompliantGroup(t *testing.T) {
 	}
 }
 
+func TestMatchAIGroupNameSkipsEmptiedGroup(t *testing.T) {
+	memberValid := func(name string) bool {
+		return name == "DIRECT" || name == "US-01-美国" || name == "🇸🇬 新加坡自动"
+	}
+
+	// 高优先级 AI 组只剩 Reconcile 注入的 DIRECT 空壳：必须让位给有真实节点的 OpenAI 组
+	got := MatchAIGroupName([]schema.StrategyGroup{
+		{Name: "AI 专线", Proxies: []string{"DIRECT"}},
+		{Name: "OpenAI", Proxies: []string{"US-01-美国"}},
+	}, memberValid)
+	if got != "OpenAI" {
+		t.Errorf("empty AI 专线 must not hijack AI routing, got %q", got)
+	}
+
+	// 有真实成员的 AI 组仍按原优先级
+	got = MatchAIGroupName([]schema.StrategyGroup{
+		{Name: "AI 专线", Proxies: []string{"🇸🇬 新加坡自动"}},
+		{Name: "OpenAI", Proxies: []string{"US-01-美国"}},
+	}, memberValid)
+	if got != "AI 专线" {
+		t.Errorf("populated AI 专线 must keep priority, got %q", got)
+	}
+
+	// 全部空壳：回退第一个存在的组，保持旧行为
+	got = MatchAIGroupName([]schema.StrategyGroup{
+		{Name: "AI", Proxies: []string{"DIRECT"}},
+	}, memberValid)
+	if got != "AI" {
+		t.Errorf("fallback to first existing AI group, got %q", got)
+	}
+
+	// 没有 AI 组
+	if got = MatchAIGroupName([]schema.StrategyGroup{{Name: "PROXY"}}, memberValid); got != "" {
+		t.Errorf("expected empty match, got %q", got)
+	}
+}
+
 func TestAIRulesTargetAlignment(t *testing.T) {
 	// Scenario 1: Fresh config without existing AI group -> dynamically creates "AI 专线" and targets it
 	irFresh := schema.NewDefaultIR()
@@ -152,6 +200,23 @@ func TestAIRulesTargetAlignment(t *testing.T) {
 	}
 	if !strings.Contains(sbStr, `"outbound": "AI 专线"`) {
 		t.Errorf("sing-box expected route rule targeting 'AI 专线'")
+	}
+
+	// Scenario 1b: 失效的高优先级 AI 组被清成 DIRECT 后，规则必须指向仍有节点的 OpenAI 组
+	irStale := schema.NewDefaultIR()
+	irStale.Groups = []schema.StrategyGroup{
+		{Name: "AI 专线", Type: "select", Proxies: []string{"ghost-node"}},
+		{Name: "OpenAI", Type: "select", Proxies: []string{"US-03-美国"}},
+	}
+	irStale.Proxies = []schema.ProxyNode{
+		{Name: "US-03-美国", Type: "ss", Server: "4.4.4.4", Port: 8388, Cipher: "aes-128-gcm", Password: "pwd"},
+	}
+	mBytesStale, err := BuildMihomo(irStale)
+	if err != nil {
+		t.Fatalf("BuildMihomo with stale AI group failed: %v", err)
+	}
+	if !strings.Contains(string(mBytesStale), "DOMAIN-SUFFIX,openai.com,OpenAI") {
+		t.Errorf("Mihomo expected AI rule targeting populated 'OpenAI' instead of emptied 'AI 专线'")
 	}
 
 	// Scenario 2: Config with existing "AI" group -> keeps user members and targets "AI"

@@ -64,7 +64,7 @@ func TestHandleQUICDegradation(t *testing.T) {
 				enabled bool
 				policy  string
 				profile string
-			}{true, "direct", "balanced"},
+			}{true, "smart", "balanced"},
 		},
 		{
 			name:     "post_enable_converges_smart",
