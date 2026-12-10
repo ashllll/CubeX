@@ -47,6 +47,16 @@ func (s *Server) handleChaosStatus(w http.ResponseWriter, r *http.Request) {
 		cubexIP = s.rosMgr.GetOutboundIP()
 	}
 
+	escapeMode := "Netwatch 0秒逃生 + 爱快 Option 6 自愈"
+	gw := netenv.DetectHostTopology("", "").GatewayIP
+	trimmedHost := strings.TrimSpace(rosHost)
+	isUnifiGW := gw != "" && (trimmedHost == "" || trimmedHost == gw) && netenv.DetectRouterFingerprint(gw, true).Family == "unifi"
+	if isUnifiGW {
+		escapeMode = "UniFi OS 旁路模式：客户端直连兜底（未启用 RouterOS Netwatch 逃生）"
+	} else if trimmedHost == "" {
+		escapeMode = "旁路模式：未配置主路由逃生链路"
+	}
+
 	sendJSON(w, map[string]any{
 		"status":           "ok",
 		"resilience_score": 100,
@@ -55,7 +65,7 @@ func (s *Server) handleChaosStatus(w http.ResponseWriter, r *http.Request) {
 		"ros_version":      rosVersion,
 		"cubex_ip":         cubexIP,
 		"watchdog_active":  true,
-		"escape_mode":      "Netwatch 0秒逃生 + 爱快 Option 6 自愈",
+		"escape_mode":      escapeMode,
 		"last_drill_time":  time.Now().Format("2006-01-02 15:04:05"),
 	})
 }
@@ -2726,20 +2736,30 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 	nodes := make(map[string]TriadItem)
 
 	// 1. RouterOS
-	rosIP := ""
+	rosHost := ""
 	if s.rosMgr != nil {
-		rosIP = s.rosMgr.GetConfig()["host"]
+		rosHost = strings.TrimSpace(s.rosMgr.GetConfig()["host"])
 	}
-	if rosIP == "" {
-		topo := netenv.DetectHostTopology("", "")
-		rosIP = topo.GatewayIP
+	rosIP := rosHost
+	unifiMode := false
+	gatewayIP := netenv.DetectHostTopology("", "").GatewayIP
+	// rosMgr 默认会把网关填成 host；此时按网关指纹判定主路由类型，
+	// UniFi OS 网关不能再被当作 RouterOS 探测。
+	if gatewayIP != "" && (rosHost == "" || rosHost == gatewayIP) {
+		unifiMode = netenv.DetectRouterFingerprint(gatewayIP, true).Family == "unifi"
+	}
+	if rosHost == "" {
+		rosIP = gatewayIP
 	}
 	rosItem := TriadItem{
 		Name:     "MikroTik RouterOS",
 		Platform: "routeros",
 		IP:       rosIP,
 	}
-	if s.rosMgr != nil {
+	if unifiMode {
+		rosItem.IP = ""
+		rosItem.Detail = "未配置 RouterOS（当前主路由识别为 UniFi OS）"
+	} else if s.rosMgr != nil {
 		start := time.Now()
 		report, err := s.rosMgr.InspectRouting()
 		rosItem.LatencyMs = int(time.Since(start).Milliseconds())
@@ -2838,6 +2858,25 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 	summary := "软路由协同策略路由状态正常，198.18.0.0/15 回指生效"
 	if !rosItem.Online {
 		summary = "主路由策略状态异常，请检查物理 ROS 联通性"
+	}
+	if unifiMode {
+		unifiItem := TriadItem{
+			Name:        "Ubiquiti UniFi OS (UCG)",
+			Platform:    "unifi",
+			IP:          gatewayIP,
+			FakeIPRoute: false,
+			Detail:      "已识别 UniFi OS 主路由；198.18.0.0/15 回指需在 UniFi 静态路由中确认",
+		}
+		start := time.Now()
+		conn, err := net.DialTimeout("tcp", net.JoinHostPort(gatewayIP, "443"), 800*time.Millisecond)
+		unifiItem.Online = err == nil
+		if conn != nil {
+			_ = conn.Close()
+		}
+		unifiItem.LatencyMs = int(time.Since(start).Milliseconds())
+		nodes["unifi"] = unifiItem
+		allGood = unifiItem.Online
+		summary = "已识别 UniFi OS 主路由（旁路模式）：策略回指需在 UniFi 控制台确认"
 	}
 
 	sendJSON(w, map[string]any{

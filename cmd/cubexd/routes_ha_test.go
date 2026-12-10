@@ -427,3 +427,98 @@ func TestSwitchFromOpenWrtToRouterOS_CleanAndRemoveBypass(t *testing.T) {
 		t.Fatalf("expected RouterOS REST API calls")
 	}
 }
+
+func TestHostTriadMatrixUniFiOSGatewayIsNotProbedAsROS(t *testing.T) {
+	unifi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("<html><head><title>UniFi OS</title></head></html>"))
+	}))
+	defer unifi.Close()
+	gw := strings.TrimPrefix(unifi.URL, "http://")
+	t.Setenv("CUBEX_GATEWAY_IP", gw)
+
+	srv := &Server{}
+	rec := httptest.NewRecorder()
+	srv.handleHostTriadMatrix(rec, httptest.NewRequest(http.MethodGet, "/api/v1/host/triad/matrix", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		OK      bool   `json:"ok"`
+		Summary string `json:"summary"`
+		Matrix  map[string]struct {
+			Name     string `json:"name"`
+			Platform string `json:"platform"`
+			IP       string `json:"ip"`
+			Online   bool   `json:"online"`
+			Detail   string `json:"detail"`
+		} `json:"matrix"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+
+	rosNode, ok := resp.Matrix["routeros"]
+	if !ok {
+		t.Fatalf("missing routeros node: %s", rec.Body.String())
+	}
+	if rosNode.IP != "" || rosNode.Online || !strings.Contains(rosNode.Detail, "UniFi OS") {
+		t.Fatalf("routeros node must be unconfigured under UniFi OS, got %+v", rosNode)
+	}
+
+	unifiNode, ok := resp.Matrix["unifi"]
+	if !ok {
+		t.Fatalf("missing unifi node: %s", rec.Body.String())
+	}
+	if unifiNode.Name != "Ubiquiti UniFi OS (UCG)" || unifiNode.Platform != "unifi" || unifiNode.IP != gw {
+		t.Fatalf("unexpected unifi node: %+v", unifiNode)
+	}
+	if !strings.Contains(unifiNode.Detail, "198.18.0.0/15") {
+		t.Fatalf("unifi node detail must mention the Fake-IP backtrack route, got %q", unifiNode.Detail)
+	}
+	if resp.Summary != "已识别 UniFi OS 主路由（旁路模式）：策略回指需在 UniFi 控制台确认" {
+		t.Fatalf("unexpected summary: %q", resp.Summary)
+	}
+	// The 443 dial cannot succeed against an httptest HTTP listener, so ok must track the probe exactly.
+	if resp.OK != unifiNode.Online {
+		t.Fatalf("ok=%v must equal unifi.online=%v", resp.OK, unifiNode.Online)
+	}
+}
+
+func TestChaosStatusEscapeModeFollowsRouterFingerprint(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "unifi os",
+			body: "<html><head><title>UniFi OS</title></head></html>",
+			want: "UniFi OS 旁路模式：客户端直连兜底（未启用 RouterOS Netwatch 逃生）",
+		},
+		{
+			name: "unknown router",
+			body: "<html><head><title>hello</title></head></html>",
+			want: "旁路模式：未配置主路由逃生链路",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gwSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer gwSrv.Close()
+			t.Setenv("CUBEX_GATEWAY_IP", strings.TrimPrefix(gwSrv.URL, "http://"))
+
+			rec := httptest.NewRecorder()
+			(&Server{}).handleChaosStatus(rec, httptest.NewRequest(http.MethodGet, "/api/v1/chaos/status", nil))
+			var resp map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := resp["escape_mode"].(string); got != tc.want {
+				t.Fatalf("escape_mode = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

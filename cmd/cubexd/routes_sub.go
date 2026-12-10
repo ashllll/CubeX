@@ -2428,6 +2428,62 @@ func (s *Server) startDailySubscriptionAutoUpdate() {
 
 }
 
+// startStartupSubscriptionRefresh 在启动后台等待内核就绪后，对所有已启用订阅做一次首轮更新：
+// 成功即写回 IR 并热重载；任一步失败/单订阅失败则保留缓存节点，不阻塞启动。
+func (s *Server) startStartupSubscriptionRefresh() {
+	SafeGo("StartupSubRefresh", func() {
+		select {
+		case <-time.After(10 * time.Second):
+		case <-s.stopCh:
+			return
+		}
+		s.refreshStartupSubscriptions()
+	})
+}
+
+// refreshStartupSubscriptions 是首轮更新的同步主体，独立出来便于无网络测试。
+func (s *Server) refreshStartupSubscriptions() {
+	addLog := func(level, msg string) {
+		if s.logBuffer != nil {
+			s.logBuffer.Add(level, "SUB", msg)
+		}
+	}
+
+	ir := s.engMgr.GetIR()
+	hasEnabled := false
+	if ir != nil {
+		for _, sub := range ir.Subscriptions {
+			if sub.Enabled && sub.URL != "" {
+				hasEnabled = true
+				break
+			}
+		}
+	}
+	if !hasEnabled {
+		addLog("INFO", "开机首轮订阅更新: 无已启用订阅，跳过")
+		return
+	}
+
+	subsCount, nodesCount, failedItems, err := s.updateAllSubscriptionsWithOptions(false)
+	if err != nil {
+		msg := fmt.Sprintf("开机首轮订阅自动更新异常: %v (已保留缓存节点)", err)
+		log.Printf("⚠️ [Sub] %s", msg)
+		addLog("WARN", msg)
+		return
+	}
+	// 单订阅拉取失败时 updateAllSubscriptionsWithOptions 返回 nil error，只能据 failedItems 判定。
+	if len(failedItems) > 0 {
+		msg := fmt.Sprintf("开机首轮订阅自动更新部分失败: 成功 %d 个订阅, 失败 %d 个 (已保留缓存节点)", subsCount, len(failedItems))
+		log.Printf("⚠️ [Sub] %s", msg)
+		addLog("WARN", msg)
+		return
+	}
+
+	msg := fmt.Sprintf("开机首轮订阅自动更新完成: %d 个订阅, %d 个节点", subsCount, nodesCount)
+	log.Printf("✅ [Sub] %s", msg)
+	addLog("INFO", msg)
+}
+
 
 type NodeDelayResult struct {
 	Delay      int    `json:"delay"`

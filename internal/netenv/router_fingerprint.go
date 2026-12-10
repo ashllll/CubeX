@@ -3,6 +3,7 @@ package netenv
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"io"
 	"net/http"
 	"os"
@@ -16,12 +17,12 @@ type RouterFingerprint struct {
 	GatewayIP           string `json:"gateway_ip"`
 	GatewayMAC          string `json:"gateway_mac,omitempty"`
 	Brand               string `json:"brand"`
-	Family              string `json:"family"` // "routeros" | "ikuai" | "openwrt" | "consumer" | "virtual" | "unknown"
+	Family              string `json:"family"` // "routeros" | "ikuai" | "openwrt" | "unifi" | "consumer" | "virtual" | "unknown"
 	ModelHint           string `json:"model_hint,omitempty"`
-	Confidence          string `json:"confidence"` // "high" | "medium" | "low"
-	RecommendedPlatform string `json:"recommended_platform"` // "routeros" | "ikuai" | "openwrt" | "manual"
+	Confidence          string `json:"confidence"`                 // "high" | "medium" | "low"
+	RecommendedPlatform string `json:"recommended_platform"`       // "routeros" | "ikuai" | "openwrt" | "unifi" | "manual"
 	ManualGuideKey      string `json:"manual_guide_key,omitempty"` // "xiaomi" | "asus" | "tplink" | "huawei" | "zte" | "generic"
-	Source              string `json:"source"` // "oui+http" | "http" | "oui" | "none"
+	Source              string `json:"source"`                     // "oui+http" | "http" | "oui" | "none"
 	DetectedAt          string `json:"detected_at"`
 }
 
@@ -144,8 +145,13 @@ var curatedOUI = map[string]ouiEntry{
 	"80:05:88": {Brand: "锐捷 Ruijie", Family: "consumer", Platform: "manual", GuideKey: "generic"},
 	"00:14:6C": {Brand: "网件 NETGEAR", Family: "consumer", Platform: "manual", GuideKey: "generic"},
 	"A0:21:B7": {Brand: "网件 NETGEAR", Family: "consumer", Platform: "manual", GuideKey: "generic"},
-	"18:E8:29": {Brand: "Ubiquiti UniFi", Family: "consumer", Platform: "manual", GuideKey: "generic"},
-	"78:8A:20": {Brand: "Ubiquiti UniFi", Family: "consumer", Platform: "manual", GuideKey: "generic"},
+	"18:E8:29": {Brand: "Ubiquiti UniFi", Family: "unifi", Platform: "unifi"},
+	"24:5A:4C": {Brand: "Ubiquiti UniFi", Family: "unifi", Platform: "unifi"},
+	"44:D9:E7": {Brand: "Ubiquiti UniFi", Family: "unifi", Platform: "unifi"},
+	"68:72:51": {Brand: "Ubiquiti UniFi", Family: "unifi", Platform: "unifi"},
+	"74:AC:B9": {Brand: "Ubiquiti UniFi", Family: "unifi", Platform: "unifi"},
+	"78:8A:20": {Brand: "Ubiquiti UniFi", Family: "unifi", Platform: "unifi"},
+	"F0:9F:C2": {Brand: "Ubiquiti UniFi", Family: "unifi", Platform: "unifi"},
 
 	// 常见终端 & NAS & 虚拟化网卡
 	"00:11:32": {Brand: "群晖 Synology", Family: "consumer", Platform: "manual", GuideKey: "generic"},
@@ -262,7 +268,7 @@ func DetectRouterFingerprint(gatewayIP string, allowHTTPProbe bool) RouterFinger
 			fp.RecommendedPlatform = plat
 			fp.ManualGuideKey = guide
 			fp.Source = "oui"
-			if family == "routeros" || family == "ikuai" || family == "openwrt" || family == "consumer" {
+			if family == "routeros" || family == "ikuai" || family == "openwrt" || family == "unifi" || family == "consumer" {
 				fp.Confidence = "high"
 			} else {
 				fp.Confidence = "medium"
@@ -304,19 +310,17 @@ func boolTag(b bool) string {
 }
 
 func probeGatewayHTTP(gatewayIP string) (brand, family, platform, guideKey, modelHint string, ok bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+	// Total budget 2.5s: one plain-HTTP read (max 1.2s) plus at most one HTTPS read (max 1.2s).
+	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 	defer cancel()
 
-	client := &http.Client{
+	plainClient := &http.Client{
 		Timeout: 1200 * time.Millisecond,
 		Transport: &http.Transport{
 			Proxy: nil,
 		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 2 {
-				return http.ErrUseLastResponse
-			}
-			return nil
+			return http.ErrUseLastResponse
 		},
 	}
 
@@ -325,14 +329,40 @@ func probeGatewayHTTP(gatewayIP string) (brand, family, platform, guideKey, mode
 		return "", "", "", "", "", false
 	}
 	req.Header.Set("User-Agent", "CubeX-Fingerprint/1.0")
-	resp, err := client.Do(req)
+	resp, err := plainClient.Do(req)
 	if err != nil {
 		return "", "", "", "", "", false
 	}
-	defer resp.Body.Close()
-
 	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	sig := strings.ToLower(resp.Header.Get("Server") + " " + resp.Header.Get("Location") + " " + string(bodyBytes))
+	_ = resp.Body.Close()
+	location := resp.Header.Get("Location")
+	sig := resp.Header.Get("Server") + " " + location + " " + string(bodyBytes)
+
+	// UniFi OS (UCG) answers http://gateway/ with a redirect to https://gateway/manage. Fetch that page with a
+	// throwaway TLS config because the default LAN address uses a self-signed certificate; its title joins the signature.
+	if strings.HasPrefix(strings.ToLower(location), "https://") {
+		tlsClient := &http.Client{
+			Timeout: 1200 * time.Millisecond,
+			Transport: &http.Transport{
+				Proxy:           nil,
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // ponytail: LAN device self-signed cert only, scoped to this one read
+			},
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 1 {
+					return http.ErrUseLastResponse
+				}
+				return nil
+			},
+		}
+		if tlsReq, err := http.NewRequestWithContext(ctx, http.MethodGet, location, nil); err == nil {
+			tlsReq.Header.Set("User-Agent", "CubeX-Fingerprint/1.0")
+			if tlsResp, err := tlsClient.Do(tlsReq); err == nil {
+				tlsBody, _ := io.ReadAll(io.LimitReader(tlsResp.Body, 4096))
+				_ = tlsResp.Body.Close()
+				sig += " " + tlsResp.Header.Get("Server") + " " + tlsResp.Header.Get("Location") + " " + string(tlsBody)
+			}
+		}
+	}
 	return MatchRouterHTTPSignature(sig)
 }
 
@@ -356,6 +386,8 @@ func MatchRouterHTTPSignature(lowerSig string) (brand, family, platform, guideKe
 		return "TP-Link", "consumer", "manual", "tplink", "TP-Link 管理台", true
 	case strings.Contains(s, "huawei") || strings.Contains(s, "hilink"):
 		return "华为 / 荣耀", "consumer", "manual", "huawei", "HiLink", true
+	case strings.Contains(s, "unifi os") || strings.Contains(s, "unifi network") || strings.Contains(s, "ubiquiti") || strings.Contains(s, "/manage"):
+		return "Ubiquiti UniFi OS (UCG)", "unifi", "unifi", "", "UniFi OS", true
 	default:
 		return "", "", "", "", "", false
 	}

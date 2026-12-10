@@ -1,6 +1,9 @@
 package compiler
 
 import (
+	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -50,20 +53,71 @@ func TestSelectAICompliantNodes(t *testing.T) {
 }
 
 func TestUpsertAICompliantGroup(t *testing.T) {
-	groups := []schema.StrategyGroup{
-		{Name: "PROXY", Type: "select", Proxies: []string{"US-01", "HK-01"}},
-	}
-	nodes := []string{"US-01-美国", "JP-01-日本", "HK-01-香港"}
+	candidates := []string{"US-01-美国", "JP-01-日本", "SG-01-新加坡", "HK-01-香港"}
+	wantCandidates := []string{"US-01-美国", "JP-01-日本", "SG-01-新加坡"}
 
-	res := UpsertAICompliantGroup(groups, nodes)
-	if len(res) != 2 {
-		t.Fatalf("Expected 2 groups, got: %d", len(res))
+	// 1. 用户已有非空 AI 组（任意别名）：原样保留，不被候选人覆盖
+	for _, alias := range []string{"AI 专线", "OpenAI", "AI"} {
+		userProxies := make([]string, 13)
+		for i := range userProxies {
+			userProxies[i] = fmt.Sprintf("user-node-%02d", i)
+		}
+		groups := []schema.StrategyGroup{
+			{Name: alias, Type: "select", Proxies: append([]string(nil), userProxies...)},
+		}
+
+		got := UpsertAICompliantGroup(groups, candidates)
+		if len(got) != 1 {
+			t.Fatalf("%s: expected 1 group, got %d (%+v)", alias, len(got), got)
+		}
+		if !slices.Equal(got[0].Proxies, userProxies) {
+			t.Errorf("%s: user group was overwritten: %v", alias, got[0].Proxies)
+		}
 	}
-	if res[0].Name != "AI 专线" {
-		t.Errorf("Expected AI 专线 group at index 0, got: %s", res[0].Name)
+
+	// 2. 存在的空 AI 组：补全为合规候选人
+	groups := []schema.StrategyGroup{
+		{Name: "PROXY", Type: "select", Proxies: []string{"US-01-美国"}},
+		{Name: "OpenAI", Type: "select"},
 	}
-	if len(res[0].Proxies) != 2 {
-		t.Errorf("Expected 2 compliant nodes in AI 专线, got: %v", res[0].Proxies)
+	got := UpsertAICompliantGroup(groups, candidates)
+	if len(got) != 2 || got[1].Name != "OpenAI" {
+		t.Fatalf("empty AI group: unexpected groups %+v", got)
+	}
+	if !slices.Equal(got[1].Proxies, wantCandidates) {
+		t.Errorf("empty AI group not filled with compliant nodes: %v", got[1].Proxies)
+	}
+
+	// 3. 无 AI 组：注入 AI 专线，且仅含合规节点
+	got = UpsertAICompliantGroup(
+		[]schema.StrategyGroup{{Name: "PROXY", Type: "select", Proxies: []string{"US-01-美国"}}},
+		candidates,
+	)
+	if len(got) != 2 || got[0].Name != "AI 专线" || got[0].Type != "urltest" {
+		t.Fatalf("expected injected AI 专线 group at index 0, got %+v", got)
+	}
+	if !slices.Equal(got[0].Proxies, wantCandidates) {
+		t.Errorf("unexpected AI 专线 nodes: %v", got[0].Proxies)
+	}
+
+	// 4. 候选人全被过滤（仅港/澳/直连）：不注入
+	restricted := []string{"HK-01-香港", "MO-01-澳门", "CN-Bypass-直连"}
+	got = UpsertAICompliantGroup([]schema.StrategyGroup{{Name: "PROXY"}}, restricted)
+	if len(got) != 1 || got[0].Name != "PROXY" {
+		t.Errorf("expected no AI group injection when no compliant candidate, got %+v", got)
+	}
+
+	// 4b. 空 AI 组 + 无候选人：保持空池，不写入空组
+	got = UpsertAICompliantGroup([]schema.StrategyGroup{{Name: "AI", Type: "select"}}, restricted)
+	if len(got[0].Proxies) != 0 {
+		t.Errorf("empty AI group must stay empty without candidates, got %v", got[0].Proxies)
+	}
+
+	// 5. 幂等：重复调用结果不变
+	first := UpsertAICompliantGroup([]schema.StrategyGroup{{Name: "OpenAI", Type: "select"}}, candidates)
+	second := UpsertAICompliantGroup(first, candidates)
+	if !reflect.DeepEqual(first, second) {
+		t.Errorf("not idempotent: first=%+v second=%+v", first, second)
 	}
 }
 
@@ -100,7 +154,7 @@ func TestAIRulesTargetAlignment(t *testing.T) {
 		t.Errorf("sing-box expected route rule targeting 'AI 专线'")
 	}
 
-	// Scenario 2: Config with existing "AI" group -> updates it and targets "AI"
+	// Scenario 2: Config with existing "AI" group -> keeps user members and targets "AI"
 	irExisting := schema.NewDefaultIR()
 	irExisting.Proxies = []schema.ProxyNode{
 		{Name: "US-02-美国专线", Type: "ss", Server: "3.3.3.3", Port: 8388, Cipher: "aes-128-gcm", Password: "pwd"},

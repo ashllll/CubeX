@@ -813,16 +813,56 @@
           </div>
         </div>
       </div>
+
+      <!-- QUIC 智能降级：当前档位开关 ↔ quic_policy 双向收敛 -->
+      <div class="p-5 sm:p-6 cbx-card transition-all duration-300 space-y-4 group">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-10 h-10 cbx-sub-card flex items-center justify-center shrink-0 cbx-text-sub">
+              <CbxIcon name="bolt" :size="20" />
+            </div>
+            <div class="min-w-0">
+              <h4 class="text-sm sm:text-base font-extrabold cbx-text-main tracking-wide">QUIC 智能降级</h4>
+              <span class="text-[11px] font-mono font-medium cbx-text-sub">拦截境外视频的 QUIC 握手并快速回退 TCP，避免转圈黑屏</span>
+            </div>
+          </div>
+          <div class="flex items-center gap-3">
+            <label class="relative inline-flex items-center cursor-pointer" :class="app.quicDegradation.saving ? 'opacity-60 pointer-events-none' : ''">
+              <input type="checkbox" :checked="app.quicDegradation.enabled" @change="app.setQuicDegradation($event.target.checked)" :disabled="app.quicDegradation.saving" class="sr-only peer">
+              <div class="w-11 h-6 bg-zinc-400/50 dark:bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-sky-600 shadow-inner"></div>
+            </label>
+            <span :class="['text-xs px-2.5 py-0.5 rounded-full font-bold border transition shadow-sm', app.quicDegradation.enabled ? 'cbx-badge-ok' : 'cbx-btn-ghost']">
+              {{ app.quicDegradation.saving ? '应用中...' : (app.quicDegradation.enabled ? '已开启' : '已关闭') }}
+            </span>
+          </div>
+        </div>
+        <p class="text-xs cbx-text-sub leading-relaxed">
+          开启后仅丢弃境外视频类 QUIC 握手，客户端即刻回退 TCP；游戏与 VoIP 等海外 UDP 不受影响。关闭则写回直连策略。
+        </p>
+        <div class="p-3.5 cbx-sub-card text-xs font-mono space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="cbx-text-sub">当前档位</span>
+            <span class="cbx-text-main font-bold">{{ app.quicDegradation.profile || '—' }}</span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="cbx-text-sub">quic_policy</span>
+            <span class="cbx-text-main font-bold">{{ app.quicDegradation.quic_policy || '—' }}</span>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { inject, ref } from 'vue'
+import { inject, onMounted, ref } from 'vue'
 import CbxIcon from '../CbxIcon.vue'
 
 const app = inject('cubexApp')
 const refreshingHW = ref(false)
+onMounted(() => {
+  if (app && typeof app.fetchQuicDegradation === 'function') app.fetchQuicDegradation()
+})
 const systemAdvancedOpen = ref((() => {
   try {
     return localStorage.getItem('cubex_system_advanced_open') === 'true'

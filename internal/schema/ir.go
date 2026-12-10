@@ -478,6 +478,28 @@ type Profile struct {
 	SpeedtestURL string `json:"speedtest_url" yaml:"speedtest_url"`
 }
 
+// ApplyQUICPolicyFromActiveProfile converges Network.QUICPolicy from the active profile's QuicBlock switch:
+// enabled → smart, disabled → direct. Call it only on an explicit config/profile save, never in
+// NormalizeDefaults, so loading a saved config never rewrites the user's stored policy.
+func (ir *ConfigIR) ApplyQUICPolicyFromActiveProfile() {
+	if ir == nil {
+		return
+	}
+	for _, p := range ir.Profiles {
+		if p.ID != ir.Meta.ActiveProfile {
+			continue
+		}
+		// “智能规则分流…海外秒开” is the smart policy, not a full block: full block would also cut
+		// overseas VoIP/game UDP, which is exactly why the gaming profile sets quic_block=false.
+		if p.QuicBlock {
+			ir.Network.QUICPolicy = "smart"
+		} else {
+			ir.Network.QUICPolicy = "direct"
+		}
+		return
+	}
+}
+
 // NormalizeDefaults fills missing required defaults when loading older or partially populated config.ir.json files.
 func (ir *ConfigIR) NormalizeDefaults() {
 	if ir == nil {
@@ -571,7 +593,8 @@ func NewDefaultIR() *ConfigIR {
 			TunInterface: "cubex-tun",
 			TunIPv4:      "172.19.0.1/30",
 			TunMTU:       1500,
-			TunStack:     "system",
+			// system 栈配 auto-redirect=false 时 sing-tun 只监听本地 listener、全机无重定向规则，TUN 上的 TCP 无人应答；gvisor 才能终结 TCP（线上实测）
+			TunStack:     "gvisor",
 			TProxyPort:   7893,
 			MixedPort:    7890,
 			RedirPort:    7892,

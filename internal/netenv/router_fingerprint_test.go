@@ -1,8 +1,11 @@
 package netenv
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +22,7 @@ func TestLookupOUIAndHTTPSignatures(t *testing.T) {
 		{"50:D4:F7:AA:BB:CC", "consumer", "manual", "tplink"},
 		{"C8:D1:5E:12:34:56", "consumer", "manual", "huawei"},
 		{"94:83:C4:11:22:33", "openwrt", "openwrt", ""},
+		{"74:AC:B9:11:22:33", "unifi", "unifi", ""},
 	}
 	for _, tc := range cases {
 		_, fam, plat, key, ok := LookupOUI(tc.mac)
@@ -37,6 +41,10 @@ func TestLookupOUIAndHTTPSignatures(t *testing.T) {
 		{"<title>iStoreOS - LuCI</title>", "openwrt", "openwrt"},
 		{"Location: /cgi-bin/luci/", "openwrt", "openwrt"},
 		{"<title>MiWiFi 路由器</title>", "manual", "consumer"},
+		{"<html><head><title>UniFi OS</title></head></html>", "unifi", "unifi"},
+		{"<title>UniFi Network</title>", "unifi", "unifi"},
+		{"Server: Ubiquiti", "unifi", "unifi"},
+		{"Location: /manage", "unifi", "unifi"},
 	}
 	for _, tc := range httpCases {
 		_, fam, plat, _, _, ok := MatchRouterHTTPSignature(tc.sig)
@@ -60,5 +68,38 @@ func TestLookupMACInARPFile(t *testing.T) {
 	}
 	if mac := lookupMACInARPFile(tmp, "192.168.50.9"); mac != "" {
 		t.Fatalf("expected empty MAC for incomplete ARP entry, got %q", mac)
+	}
+}
+
+func TestProbeGatewayHTTPUniFiOSThroughHTTPSRedirect(t *testing.T) {
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/manage" {
+			t.Errorf("expected HTTPS redirect to /manage, got %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte("<html><head><title>UniFi OS</title></head></html>"))
+	}))
+	defer tlsSrv.Close()
+
+	plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, tlsSrv.URL+"/manage", http.StatusFound)
+	}))
+	defer plainSrv.Close()
+
+	_, family, platform, _, hint, ok := probeGatewayHTTP(strings.TrimPrefix(plainSrv.URL, "http://"))
+	if !ok || family != "unifi" || platform != "unifi" || hint != "UniFi OS" {
+		t.Fatalf("probeGatewayHTTP() = (ok=%v family=%s platform=%s hint=%s), want unifi/UniFi OS", ok, family, platform, hint)
+	}
+}
+
+func TestDetectRouterFingerprintUniFiOS(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("<html><head><title>UniFi OS</title></head></html>"))
+	}))
+	defer srv.Close()
+
+	fp := DetectRouterFingerprint(strings.TrimPrefix(srv.URL, "http://"), true)
+	if fp.Family != "unifi" || fp.RecommendedPlatform != "unifi" || fp.Source != "http" || fp.Confidence != "high" {
+		t.Fatalf("DetectRouterFingerprint() = (family=%s platform=%s source=%s confidence=%s), want unifi/unifi/http/high",
+			fp.Family, fp.RecommendedPlatform, fp.Source, fp.Confidence)
 	}
 }

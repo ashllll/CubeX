@@ -529,6 +529,7 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 	srv.startConntrackSweeper()
 
 	srv.startDailySubscriptionAutoUpdate()
+	srv.startStartupSubscriptionRefresh()
 	srv.startSmartHealthPing()
 	SafeGo("DataplaneHealthLoop", func() {
 		srv.startDataplaneHealthLoop(stopCtx)

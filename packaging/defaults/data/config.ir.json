@@ -11,7 +11,7 @@
     "tun_interface": "cubex-tun",
     "tun_ipv4": "172.19.0.1/30",
     "tun_mtu": 1500,
-    "tun_stack": "system",
+    "tun_stack": "gvisor",
     "tproxy_port": 7893,
     "mixed_port": 7890,
     "redir_port": 7892,

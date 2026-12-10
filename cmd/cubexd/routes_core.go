@@ -344,6 +344,8 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/network/quic-passthrough/status", s.handleQUICPassthroughStatus)
 	mux.HandleFunc("/api/v1/network/quic-passthrough/mode", s.handleQUICPassthroughMode)
 	mux.HandleFunc("/api/v1/network/quic-passthrough/fallback", s.handleQUICPassthroughFallback)
+	// 当前档位 QUIC 智能降级开关（quic_block → quic_policy）
+	mux.HandleFunc("/api/v1/network/quic-degradation", s.handleQUICDegradation)
 
 	// 核心二：多宽带出口毫秒级智能避障与动态选路
 	mux.HandleFunc("/api/v1/network/multiwan-racing/status", s.handleMultiWANRacingStatus)
@@ -1287,6 +1289,9 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 
 		newIR.UpdatedAt = time.Now()
 
+		// 显式保存/切换 profile 时才把档位开关收敛进 quic_policy，避免启动时覆盖用户手选值
+		newIR.ApplyQUICPolicyFromActiveProfile()
+
 		if newIR.UserOverrides != nil && s.userOverrideMgr != nil {
 			_ = s.userOverrideMgr.UpdateSpec(compiler.UserOverrideSpec{
 				ForceDirectDomains: newIR.UserOverrides.ForceDirectDomains,
@@ -1309,6 +1314,87 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 
 	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 
+}
+
+// handleQUICDegradation 读写当前档位的 QUIC 智能降级开关。
+// GET 返回开关与生效中的 quic_policy；POST 落盘后立即热重载内核（无运行中内核时返回 saved）。
+func (s *Server) handleQUICDegradation(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	ir := s.engMgr.GetIR()
+	if ir == nil {
+		http.Error(w, "IR not initialized", http.StatusInternalServerError)
+		return
+	}
+
+	enabled := false
+	profile := ""
+	for _, p := range ir.Profiles {
+		if p.ID == ir.Meta.ActiveProfile {
+			profile, enabled = p.ID, p.QuicBlock
+			break
+		}
+	}
+	payload := func(status string) map[string]any {
+		return map[string]any{
+			"status":      status,
+			"enabled":     enabled,
+			"quic_policy": ir.Network.QUICPolicy,
+			"profile":     profile,
+		}
+	}
+
+	if r.Method == http.MethodGet {
+		if profile == "" {
+			http.Error(w, "未找到当前档位: "+ir.Meta.ActiveProfile, http.StatusBadRequest)
+			return
+		}
+		sendJSON(w, payload("ok"))
+		return
+	}
+
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Enabled == nil {
+		http.Error(w, "请求体格式有误，需提供 enabled 布尔值", http.StatusBadRequest)
+		return
+	}
+	if profile == "" {
+		http.Error(w, "未找到当前档位: "+ir.Meta.ActiveProfile, http.StatusBadRequest)
+		return
+	}
+
+	for i := range ir.Profiles {
+		if ir.Profiles[i].ID == profile {
+			ir.Profiles[i].QuicBlock = *req.Enabled
+			break
+		}
+	}
+	enabled = *req.Enabled
+	ir.ApplyQUICPolicyFromActiveProfile()
+	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		http.Error(w, "保存配置失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.syncKernelFastPath(ir)
+
+	active := s.engMgr.GetActiveEngine()
+	if active == "" {
+		sendJSON(w, payload("saved"))
+		return
+	}
+	if _, err := s.engMgr.SwitchEngine(active); err != nil {
+		resp := payload("saved_with_warning")
+		resp["warning"] = err.Error()
+		sendJSON(w, resp)
+		return
+	}
+	sendJSON(w, payload("applied"))
 }
 
 

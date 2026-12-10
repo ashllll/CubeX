@@ -54,19 +54,31 @@ func SelectAICompliantNodes(validNodes []string) []string {
 	return out
 }
 
-// UpsertAICompliantGroup 自动提炼合规节点，幂等注入或更新「AI 专线」策略组
+// UpsertAICompliantGroup 自动提炼合规节点，幂等注入或补全「AI 专线」策略组。
+// 用户已配置的非空 AI 组（AI 专线 / OpenAI / AI）原样保留，绝不被自动候选节点覆盖。
 func UpsertAICompliantGroup(groups []schema.StrategyGroup, validNodes []string) []schema.StrategyGroup {
+	const aiGroupName = "AI 专线"
+
+	emptyIdx := -1
+	for i := range groups {
+		if groups[i].Name != aiGroupName && groups[i].Name != "OpenAI" && groups[i].Name != "AI" {
+			continue
+		}
+		if len(groups[i].Proxies) > 0 {
+			return groups // 用户已有非空 AI 组：保留用户选择
+		}
+		if emptyIdx < 0 {
+			emptyIdx = i // 记住第一个空 AI 组，仅补全它
+		}
+	}
+
 	aiNodes := SelectAICompliantNodes(validNodes)
 	if len(aiNodes) == 0 {
 		return groups
 	}
-	const aiGroupName = "AI 专线"
-
-	for i := range groups {
-		if groups[i].Name == aiGroupName || groups[i].Name == "OpenAI" || groups[i].Name == "AI" {
-			groups[i].Proxies = aiNodes
-			return groups
-		}
+	if emptyIdx >= 0 {
+		groups[emptyIdx].Proxies = aiNodes
+		return groups
 	}
 
 	aiGroup := schema.StrategyGroup{
