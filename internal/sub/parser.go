@@ -33,8 +33,8 @@ func ParseSubscription(raw []byte) ([]schema.ProxyNode, error) {
 					nodes = append(nodes, node)
 				}
 			}
-			if len(nodes) > 0 {
-				return nodes, nil
+			if clean := sanitizeSubscriptionNodes(nodes); len(clean) > 0 {
+				return clean, nil
 			}
 		}
 	}
@@ -52,8 +52,8 @@ func ParseSubscription(raw []byte) ([]schema.ProxyNode, error) {
 					nodes = append(nodes, node)
 				}
 			}
-			if len(nodes) > 0 {
-				return nodes, nil
+			if clean := sanitizeSubscriptionNodes(nodes); len(clean) > 0 {
+				return clean, nil
 			}
 		}
 	}
@@ -90,11 +90,20 @@ func ParseSubscription(raw []byte) ([]schema.ProxyNode, error) {
 		}
 	}
 
-	if len(nodes) > 0 {
-		return nodes, nil
+	if clean := sanitizeSubscriptionNodes(nodes); len(clean) > 0 {
+		return clean, nil
 	}
 
 	return nil, fmt.Errorf("unrecognized subscription format or no valid nodes found")
+}
+
+// sanitizeSubscriptionNodes reuses the compiler sanitizer so structurally invalid or
+// notice entries are dropped before they reach the IR, node counts, or strategy groups.
+func sanitizeSubscriptionNodes(nodes []schema.ProxyNode) []schema.ProxyNode {
+	if len(nodes) == 0 {
+		return nil
+	}
+	return compiler.SanitizeAndDeduplicateNodes(nodes)
 }
 
 // UniversalSmartParse strips markdown formatting, HTML entities, and carriage returns,
