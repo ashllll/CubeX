@@ -73,6 +73,24 @@ func TestAutoSyncGuard_DropOffCircuitBreaker(t *testing.T) {
 	}
 }
 
+func TestAutoSyncGuard_ThirtyPercentBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		old, next int
+		want      SyncOutcome
+	}{{19, 5, OutcomeCircuitBroken}, {19, 6, OutcomeAppliedAndReload}, {10, 2, OutcomeCircuitBroken}, {10, 3, OutcomeAppliedAndReload}} {
+		guard := NewAutoSyncGuard()
+		guard.SetInitialState(make([]schema.ProxyNode, tc.old))
+		nodes := make([]schema.ProxyNode, tc.next)
+		report, err := guard.EvaluateAndSync(context.Background(), nodes, QuotaTelemetry{}, false, nil)
+		if err != nil {
+			t.Fatalf("%d -> %d returned error: %v", tc.old, tc.next, err)
+		}
+		if report.Outcome != tc.want {
+			t.Errorf("%d -> %d outcome = %s, want %s", tc.old, tc.next, report.Outcome, tc.want)
+		}
+	}
+}
+
 func TestAutoSyncGuard_SkippedUnchanged(t *testing.T) {
 	guard := NewAutoSyncGuard()
 	reloadedCount := 0

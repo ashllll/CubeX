@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
 
@@ -64,7 +65,7 @@ func DefaultConfig() Config {
 
 // NewManager creates a new DNS Rewrite manager with persistent disk storage.
 func NewManager(workDir string) *Manager {
-	dir := filepath.Join(workDir, "data")
+	dir := config.ResolveStorageLayout(workDir).DataDir
 	_ = os.MkdirAll(dir, 0755)
 	p := filepath.Join(dir, "dns_rewrite.json")
 

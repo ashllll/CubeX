@@ -2,16 +2,18 @@
 # -*- coding: utf-8 -*-
 """
 CubeX Pure Multi-Arch Linux Cross-Compiler
-Reads version from meta.json and compiles linux/{amd64,arm64} cubexd & cubex
+Reads version from meta.json and compiles linux/{amd64,arm64,armv7} cubexd & cubex
 with -trimpath -ldflags="-s -w -buildid= -X main.version=<ver>".
 """
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-os.chdir(ROOT)
 
 
 def read_meta_version() -> str:
@@ -49,23 +51,41 @@ def main() -> int:
     ]
 
     print(f"🔨 Compiling CubeX {ver} Linux amd64/arm64/armv7 binaries (pure static, no AST bloat)...")
-    for arch, goarm, pkg, out in targets:
-        env = env_base.copy()
-        env["GOOS"] = "linux"
-        env["GOARCH"] = arch
-        if goarm:
-            env["GOARM"] = goarm
-        else:
-            env.pop("GOARM", None)
-        cmd = ["go", "build", "-trimpath", *gcflags, f"-ldflags={ldflags}", "-o", out, pkg]
-        label = f"{arch}v{goarm}" if goarm else arch
-        print(f"  -> {out} ({label})")
-        res = subprocess.run(cmd, env=env, capture_output=True, text=True)
-        if res.returncode != 0:
-            print(f"  ❌ Failed compiling {out}: {res.stderr}", file=sys.stderr)
-            return 1
-        size_mb = os.path.getsize(out) / (1024 * 1024)
-        print(f"     ✅ {size_mb:.2f} MB")
+    dist = Path(ROOT) / "dist"
+    with tempfile.TemporaryDirectory(dir=dist, prefix=".build-") as tmp:
+        stage = Path(tmp)
+        hashes = {}
+        for arch, goarm, pkg, out in targets:
+            name = Path(out).name
+            out = str(stage / name)
+            env = env_base.copy()
+            env["GOOS"] = "linux"
+            env["GOARCH"] = arch
+            if goarm:
+                env["GOARM"] = goarm
+            else:
+                env.pop("GOARM", None)
+            cmd = ["go", "build", "-trimpath", *gcflags, f"-ldflags={ldflags}", "-o", out, pkg]
+            label = f"{arch}v{goarm}" if goarm else arch
+            print(f"  -> {out} ({label})")
+            res = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True)
+            if res.returncode != 0:
+                print(f"  ❌ Failed compiling {out}: {res.stderr}", file=sys.stderr)
+                return 1
+            size_mb = os.path.getsize(out) / (1024 * 1024)
+            print(f"     ✅ {size_mb:.2f} MB")
+
+            hashes[name] = hashlib.sha256(Path(out).read_bytes()).hexdigest()
+
+        # Leave the previous batch untouched if any target failed. Publish the manifests last.
+        for name in hashes:
+            (stage / name).replace(dist / name)
+        for base, prefix in ((dist, ""), (Path(ROOT), "dist/")):
+            manifest = stage / "SHA256SUMS"
+            manifest.write_bytes("".join(
+                f"{hashes[name]}  {prefix}{name}\n" for name in sorted(hashes)
+            ).encode("ascii"))
+            manifest.replace(base / "SHA256SUMS")
 
     print("🎉 All Linux multi-arch binaries compiled cleanly!")
     return 0

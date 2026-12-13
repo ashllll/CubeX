@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -193,10 +194,14 @@ type PersistentStats struct {
 func (m *Manager) InitStorage(dir string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.dataDir = dir
+	if dir == "" {
+		return
+	}
+	m.dataDir = config.ResolveStorageLayout(dir).DataDir
+	legacy := filepath.Join(dir, "data")
 
 	// 1. 加载过滤规则配置
-	cfgPath := filepath.Join(dir, "data", "domain_filter.json")
+	cfgPath := filepath.Join(m.dataDir, "domain_filter.json")
 	if data, err := os.ReadFile(cfgPath); err == nil {
 		var cfg FilterConfig
 		if jsonErr := json.Unmarshal(data, &cfg); jsonErr == nil {
@@ -207,29 +212,66 @@ func (m *Manager) InitStorage(dir string) {
 	}
 
 	// 2. 加载拦截统计数据 (自愈恢复，防御重启归零)
-	statsPath := filepath.Join(dir, "data", "adblock_stats.json")
-	if data, err := os.ReadFile(statsPath); err == nil {
-		var ps PersistentStats
-		if err := json.Unmarshal(data, &ps); err == nil {
-			todayStr := time.Now().Format("2006-01-02")
-			m.blockedTotal = ps.BlockedTotal
-			if ps.Date == todayStr {
-				// 同一天，平滑恢复今日拦截数与分类计数
-				m.blockedToday = ps.BlockedToday
-				m.queryCount = ps.QueryCount
-				m.blockedCount = ps.BlockedCount
-				m.catAds.Store(ps.CatAds)
-				m.catPrivacy.Store(ps.CatPrivacy)
-				m.catMalicious.Store(ps.CatMalicious)
-				m.catOther.Store(ps.CatOther)
-				if len(ps.RecentList) > 0 {
-					m.records = ps.RecentList
-				}
-			} else {
-				// 跨天，保留历史总数，今日计数器归 0
-				m.blockedToday = 0
-				m.blockedCount = 0
+	var ps PersistentStats
+	for _, base := range []string{m.dataDir, legacy} {
+		raw, err := os.ReadFile(filepath.Join(base, "adblock_stats.json"))
+		var saved PersistentStats
+		if err == nil && json.Unmarshal(raw, &saved) == nil && (ps.Date == "" || saved.UpdatedAt > ps.UpdatedAt) {
+			ps = saved
+			m.statsDirty = base != m.dataDir
+		}
+		if legacy == m.dataDir {
+			break
+		}
+	}
+	if legacy != m.dataDir {
+		m.mergeSourceStats(legacy)
+	}
+	if ps.Date != "" {
+		todayStr := time.Now().Format("2006-01-02")
+		m.blockedTotal = ps.BlockedTotal
+		if ps.Date == todayStr {
+			// 同一天，平滑恢复今日拦截数与分类计数
+			m.blockedToday = ps.BlockedToday
+			m.queryCount = ps.QueryCount
+			m.blockedCount = ps.BlockedCount
+			m.catAds.Store(ps.CatAds)
+			m.catPrivacy.Store(ps.CatPrivacy)
+			m.catMalicious.Store(ps.CatMalicious)
+			m.catOther.Store(ps.CatOther)
+			if len(ps.RecentList) > 0 {
+				m.records = ps.RecentList
 			}
+		} else {
+			// 跨天，保留历史总数，今日计数器归 0
+			m.blockedToday = 0
+			m.blockedCount = 0
+		}
+	}
+}
+
+// Keep store policy authoritative, importing only newer counters of the same filter source.
+func (m *Manager) mergeSourceStats(legacy string) {
+	raw, err := os.ReadFile(filepath.Join(legacy, "domain_filter.json"))
+	var previous FilterConfig
+	if err != nil || json.Unmarshal(raw, &previous) != nil {
+		return
+	}
+	changed := false
+	for i := range m.filterConfig.RuleSources {
+		src := &m.filterConfig.RuleSources[i]
+		for _, old := range previous.RuleSources {
+			if old.ID == src.ID && old.URL == src.URL && old.Type == src.Type && old.UpdatedAt > src.UpdatedAt {
+				if _, err := time.Parse("2006/01/02 15:04:05", old.UpdatedAt); err == nil && old.RulesCount >= 0 {
+					src.RulesCount, src.UpdatedAt = old.RulesCount, old.UpdatedAt
+					changed = true
+				}
+			}
+		}
+	}
+	if changed {
+		if err := m.saveFilterConfigLocked(); err != nil {
+			log.Printf("[Adblock] save migrated filter statistics: %v", err)
 		}
 	}
 }
@@ -257,7 +299,7 @@ func (m *Manager) saveStatsLocked() error {
 	if err != nil {
 		return err
 	}
-	statsPath := filepath.Join(m.dataDir, "data", "adblock_stats.json")
+	statsPath := filepath.Join(m.dataDir, "adblock_stats.json")
 	_ = os.MkdirAll(filepath.Dir(statsPath), 0755)
 	return schema.WriteFileAtomicSecure(statsPath, b)
 }
@@ -266,7 +308,7 @@ func (m *Manager) saveFilterConfigLocked() error {
 	if m.dataDir == "" {
 		return nil
 	}
-	cfgPath := filepath.Join(m.dataDir, "data", "domain_filter.json")
+	cfgPath := filepath.Join(m.dataDir, "domain_filter.json")
 	_ = os.MkdirAll(filepath.Dir(cfgPath), 0755)
 	b, err := json.MarshalIndent(m.filterConfig, "", "  ")
 	if err != nil {

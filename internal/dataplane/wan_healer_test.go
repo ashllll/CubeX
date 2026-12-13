@@ -43,42 +43,50 @@ func TestWANHealer_FlushStaleConnections(t *testing.T) {
 }
 
 func TestWANHealer_WatchGatewayTransition(t *testing.T) {
-	flushCount := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete && r.URL.Path == "/connections" {
-			flushCount++
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer server.Close()
-
-	healer := NewWANHealer(server.URL, "", nil)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	reachabilitySequence := []bool{true, false, true}
-	callIdx := 0
-
-	probeFn := func() bool {
-		if callIdx < len(reachabilitySequence) {
-			res := reachabilitySequence[callIdx]
-			callIdx++
-			return res
-		}
-		return true
-	}
-
-	// 启动并模拟快速调用
-	go healer.WatchGatewayTransition(ctx, 10*time.Millisecond, probeFn)
-
-	time.Sleep(50 * time.Millisecond)
-	cancel()
-
-	if flushCount == 0 {
-		t.Error("expected FlushStaleConnections to be triggered on offline->online transition")
+	for _, tc := range []struct {
+		name   string
+		probes [][2]bool
+		want   int32
+	}{
+		{"confirmed recovery", [][2]bool{{true, true}, {false, true}, {true, true}}, 1},
+		{"unknown is not down", [][2]bool{{true, true}, {false, false}, {true, true}}, 0},
+		{"unknown is not recovery", [][2]bool{{false, true}, {true, false}, {false, true}}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var flushCount atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete && r.URL.Path == "/connections" {
+					flushCount.Add(1)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			callIdx := 0
+			probeFn := func() (bool, bool) {
+				if callIdx == len(tc.probes) {
+					cancel()
+					return false, false
+				}
+				result := tc.probes[callIdx]
+				callIdx++
+				return result[0], result[1]
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				NewWANHealer(server.URL, "", nil).WatchGatewayTransition(ctx, time.Millisecond, probeFn)
+			}()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("watcher did not stop")
+			}
+			if got := flushCount.Load(); got != tc.want {
+				t.Fatalf("flushes=%d want %d", got, tc.want)
+			}
+		})
 	}
 }
 

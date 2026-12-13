@@ -176,6 +176,7 @@ func TestV1021_SyncGroupsAndConditionalReload(t *testing.T) {
 		engMgr:    mgr,
 		logBuffer: NewRingLogBuffer(16),
 	}
+	t.Cleanup(mgr.Stop)
 	t.Cleanup(func() {
 		srv.reloadTimerMu.Lock()
 		if srv.reloadTimer != nil {
@@ -188,14 +189,14 @@ func TestV1021_SyncGroupsAndConditionalReload(t *testing.T) {
 	prevGroups := cloneStrategyGroupsSnapshot(ir.Groups)
 	ir.Proxies[1].DelayStatus = "timeout"
 	ir.Proxies[1].Delay = 0
-	if changed := srv.syncGroupsAndReloadIfChanged(ir, prevGroups, "test1"); !changed {
+	if changed, err := srv.syncGroupsAndReloadIfChanged(ir, prevGroups, "test1"); err != nil || !changed {
 		t.Fatalf("expected groupsChanged=true when top node failed and ordering updated")
 	}
 
 	// Subsequent slight delay jitter with identical ordering must NOT trigger reload
 	prevGroups2 := cloneStrategyGroupsSnapshot(ir.Groups)
 	ir.Proxies[0].Delay = 115
-	if changed := srv.syncGroupsAndReloadIfChanged(ir, prevGroups2, "test2"); changed {
+	if changed, err := srv.syncGroupsAndReloadIfChanged(ir, prevGroups2, "test2"); err != nil || changed {
 		t.Fatalf("expected groupsChanged=false when only ms value jittered without group order change")
 	}
 }

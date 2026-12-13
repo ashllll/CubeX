@@ -57,16 +57,19 @@ import (
 	"time"
 )
 
-
-func NewServer(dir string, listenAddr string) (*Server, error) {
-	storeLayout, _ := config.EnsureStoreLayout(dir)
+func NewServer(dir string, corePID int) (*Server, error) {
+	inherited := corePID != 0
+	storeLayout, err := config.EnsureStoreLayout(dir)
+	if err != nil {
+		return nil, fmt.Errorf("prepare persistent storage: %w", err)
+	}
 	dataDir := storeLayout.DataDir
 	_ = os.MkdirAll(storeLayout.EtcDir, 0755)
 	_ = os.MkdirAll(dataDir, 0755)
 
 	// Ensure kernel forwarding on Linux; never inject unconditional global POSTROUTING MASQUERADE
 	// (breaks 127.0.0.1:53 lo loopback via nf_nat_masquerade_ipv4 NF_DROP and triggers host_nat_masquerade).
-	if runtime.GOOS == "linux" {
+	if !inherited && runtime.GOOS == "linux" {
 		netCmd := buildLinuxStartupNetCmd(os.Getenv("CUBEX_ENABLE_HOST_MASQUERADE") == "1", detectOutboundInterface())
 		_ = exec.Command("sh", "-c", netCmd).Run()
 	}
@@ -77,7 +80,15 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 
 	// Engine Manager
 
-	engMgr := engine.NewManager(dir, cfgIR)
+	var engMgr *engine.Manager
+	if inherited {
+		engMgr, err = engine.InheritMihomo(dir, corePID)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		engMgr = engine.NewManager(dir, cfgIR)
+	}
 	if loadedIR := engMgr.GetIR(); loadedIR != nil {
 		cfgIR = loadedIR
 	}
@@ -149,7 +160,9 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 	cfgIR.DNSRewriteEnabled = rwCfg.Enabled
 
 	cfgIR.DNSRewrites = rwCfg.Rules
-	engMgr.UpdateIR(cfgIR)
+	if !inherited {
+		engMgr.UpdateIR(cfgIR)
+	}
 
 	// Backup Time Machine Manager
 
@@ -180,7 +193,7 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 
 	log.SetOutput(io.MultiWriter(os.Stderr, logWriter))
 
-	if runtime.GOOS == "linux" {
+	if !inherited && runtime.GOOS == "linux" {
 		resolvAudit := netenv.AuditResolvConf("/etc/resolv.conf", nil, detectedGW)
 		if resolvAudit.HasSelfLoop {
 			log.Printf("⚠️ [DNS防自环预检] %s\n👉 修复指引:\n%s", resolvAudit.Warning, resolvAudit.Remediation)
@@ -244,19 +257,19 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 
 		rosMgr: rosMgr,
 
-		devMgr: devMgr,
+		devMgr:   devMgr,
 		themeMgr: themeMgr,
 
-		qosScheduler:  qos.NewScheduler(filepath.Join(dataDir, "qos-config.json")),
-		deltaRulesMgr: rules.NewDeltaManager(filepath.Join(dataDir, "rules_manifest.json"), filepath.Join(dataDir, "ir_cache.bin")),
-		multiWANMgr:   host.NewMultiWANManager(),
-		diagEngine:    diagnostics.NewEngine(),
-		bbrMgr:        netstack.GetBBRManager(),
-		heDialer:      netstack.GetHappyEyeballsDialer(),
-		topoMgr:       host.GetTopologyManager(),
-		deviceQoSMgr:  device.GetDeviceQoSManager(dataDir),
-		sentinel:      sentinel.GetSentinel(dataDir),
-		quicMgr:       netstack.NewQUICMigrationManager(),
+		qosScheduler:       qos.NewScheduler(filepath.Join(dataDir, "qos-config.json")),
+		deltaRulesMgr:      rules.NewDeltaManager(filepath.Join(dataDir, "rules_manifest.json"), filepath.Join(dataDir, "ir_cache.bin")),
+		multiWANMgr:        host.NewMultiWANManager(),
+		diagEngine:         diagnostics.NewEngine(),
+		bbrMgr:             netstack.GetBBRManager(),
+		heDialer:           netstack.GetHappyEyeballsDialer(),
+		topoMgr:            host.GetTopologyManager(),
+		deviceQoSMgr:       device.GetDeviceQoSManager(dataDir),
+		sentinel:           sentinel.GetSentinel(dataDir),
+		quicMgr:            netstack.NewQUICMigrationManager(),
 		sceneMgr:           profile.NewScenePresetManager(dataDir),
 		timeMachine:        telemetry.NewTimeMachine(144),
 		dnsRadarMgr:        dnsradar.NewDNSRadarManager(dataDir),
@@ -320,7 +333,7 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 	srv.commitConfirmMgr = NewCommitConfirmManager(dir, srv.executeCommitConfirmRollback, nil)
 	srv.monthlyLedger = traffic.NewMonthlyLedger(dir)
 	srv.autoSyncGuard = sub.NewAutoSyncGuard()
-	srv.subSnapshots = sub.NewSnapshotStore(config.ResolveStorageLayout(dir).DataDir)
+	srv.subSnapshots = sub.NewSnapshotStore(dataDir)
 	if cfgIR != nil && len(cfgIR.Proxies) > 0 {
 		srv.autoSyncGuard.SetInitialState(cfgIR.Proxies)
 	}
@@ -341,7 +354,7 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 	})
 
 	srv.userOverrideMgr = compiler.NewUserOverrideManager(dir)
-	if cfgIR != nil {
+	if !inherited && cfgIR != nil {
 		uSpec := srv.userOverrideMgr.GetSpec()
 		cfgIR.UserOverrides = &schema.UserOverrideRules{
 			ForceDirectDomains: uSpec.ForceDirectDomains,
@@ -352,9 +365,11 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 	}
 	srv.stallDetector = probe.NewPassiveStallDetector()
 
-	tuneReport := dataplane.OptimizeKernelForHighThroughput(dataDir)
-	log.Printf("[KernelTuner] UDP Buffer: %v, Conntrack: %v, BBR: %v",
-		tuneReport.UDPBuffersOptimized, tuneReport.ConntrackOptimized, tuneReport.BBRDetected)
+	if !inherited {
+		tuneReport := dataplane.OptimizeKernelForHighThroughput(dataDir)
+		log.Printf("[KernelTuner] UDP Buffer: %v, Conntrack: %v, BBR: %v",
+			tuneReport.UDPBuffersOptimized, tuneReport.ConntrackOptimized, tuneReport.BBRDetected)
+	}
 
 	srv.staleFlowKiller = dataplane.NewStaleFlowKiller(clashAPIAddr, clashSecret)
 	srv.circuitBreaker = probe.NewPassiveCircuitBreaker(5, 5*time.Minute, func(nodeName, reason string) {
@@ -390,20 +405,9 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 		srv.logBuffer.Add("INFO", "AutoPilot", msg)
 		telemetry.GetGlobalFlightRecorder().Record(telemetry.CatEWMARoute, "INFO", msg, 0)
 	})
-	// Local broadband connectivity guard (<300ms): suppress node failover during total WAN outage
+	// A gateway UDP Dial only checks local socket setup, not WAN reachability.
 	srv.circuitBreaker.SetLocalConnectivityCheck(func() bool {
-		gw := schema.DetectDefaultGateway()
-		if gw != "" {
-			if conn, err := net.DialTimeout("udp", net.JoinHostPort(gw, "53"), 250*time.Millisecond); err == nil {
-				_ = conn.Close()
-				return true
-			}
-		}
-		if conn, err := net.DialTimeout("tcp", "223.5.5.5:53", 300*time.Millisecond); err == nil {
-			_ = conn.Close()
-			return true
-		}
-		return false
+		return probeWANConnectivity("223.5.5.5:53", 300*time.Millisecond)
 	})
 	engMgr.SetCoreLogObserver(func(eng schema.EngineType, rawLine string) {
 		if node, target, errKind, ok := probe.ParseCoreHandshakeFailure(string(eng), rawLine); ok {
@@ -433,6 +437,21 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 		TickInterval:   15 * time.Second,
 		MaxConcurrency: 4,
 		ManagedGroups:  managedEWMA,
+		FallbackGroups: func() []string {
+			if engMgr.GetActiveEngine() != schema.EngineSingbox {
+				return nil
+			}
+			ir := engMgr.GetIR()
+			var names []string
+			if ir != nil {
+				for _, g := range ir.Groups {
+					if !g.Disabled && strings.EqualFold(g.Type, "fallback") {
+						names = append(names, g.Name)
+					}
+				}
+			}
+			return names
+		},
 		ReadinessCheck: engMgr.IsCoreReady,
 		StartupGrace:   30 * time.Second,
 	}, srv.ewmaMgr, func(ev probe.SwitchEvent) {
@@ -441,6 +460,10 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 		}
 		plainReason := probe.FormatPlainSwitchReason(ev.Reason, ev.Emergency, ev)
 		srv.logBuffer.Add("INFO", "EWMA", fmt.Sprintf("微秒闭环选路: 组 [%s] 节点自适应切换: %s -> %s (原因: %s, 紧急: %v)", ev.Group, ev.FromNode, ev.ToNode, plainReason, ev.Emergency))
+		// Other groups may still use this fallback member.
+		if ev.PriorityFallback {
+			return
+		}
 		if srv.staleFlowKiller != nil && ev.FromNode != "" {
 			killed, kErr := srv.staleFlowKiller.KillNodeConnections(context.Background(), ev.FromNode)
 			if kErr != nil {
@@ -463,7 +486,7 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 
 	srv.failOpenCtrl = dataplane.NewFailOpenController(func(state dataplane.FailOpenState, reason string) {
 		if state == dataplane.FailOpenActive {
-			srv.logBuffer.Add("WARN", "FAIL_OPEN", fmt.Sprintf("⚠️ 触发故障保底直通逃生: %s (国内网络0秒断网不受影响)", reason))
+			srv.logBuffer.Add("WARN", "FAIL_OPEN", fmt.Sprintf("已启用 IPv4 标记旁路: %s（DNS 与缓存 Fake-IP 的可用性未保证）", reason))
 		} else {
 			srv.logBuffer.Add("INFO", "FAIL_OPEN", fmt.Sprintf("✅ 代理引擎恢复健康，已切回正常加速: %s", reason))
 		}
@@ -471,7 +494,15 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 	engMgr.SetFaultCallbacks(
 		func(reason string) {
 			if srv.failOpenCtrl != nil {
-				_ = srv.failOpenCtrl.TriggerFailOpen(context.Background(), reason)
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				fakeIPRange := ""
+				if currentIR := srv.engMgr.GetIR(); currentIR != nil {
+					fakeIPRange = currentIR.DNS.FakeIPRange
+				}
+				if err := srv.failOpenCtrl.TriggerFailOpen(ctx, reason, fakeIPRange); err != nil {
+					srv.logBuffer.Add("ERROR", "FAIL_OPEN", fmt.Sprintf("故障旁路未启用: %v", err))
+				}
 			}
 		},
 		func(active schema.EngineType, detail string) {
@@ -502,23 +533,19 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
-		probeGateway := func() bool {
+		probeGateway := func() (bool, bool) {
 			gw := schema.DetectDefaultGateway()
 			if gw == "" {
-				return true
+				return false, false
 			}
+			// Gateway reachability is separate from public WAN connectivity.
 			conn, err := net.DialTimeout("tcp", net.JoinHostPort(gw, "80"), 800*time.Millisecond)
 			if err == nil {
 				_ = conn.Close()
-				return true
 			}
-			connDNS, errDNS := net.DialTimeout("udp", net.JoinHostPort(gw, "53"), 500*time.Millisecond)
-			if errDNS == nil {
-				_ = connDNS.Close()
-				return true
-			}
-			return false
+			return gatewayReachability(err)
 		}
+
 		srv.wanHealer.WatchGatewayTransition(stopCtx, 15*time.Second, probeGateway)
 	})
 
@@ -529,7 +556,9 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 	srv.startConntrackSweeper()
 
 	srv.startDailySubscriptionAutoUpdate()
-	srv.startStartupSubscriptionRefresh()
+	if !inherited {
+		srv.startStartupSubscriptionRefresh()
+	}
 	srv.startSmartHealthPing()
 	SafeGo("DataplaneHealthLoop", func() {
 		srv.startDataplaneHealthLoop(stopCtx)
@@ -598,10 +627,12 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 	)
 
 	// BBRv3 / TCP 拥塞控制静默内核优化
-	SafeGo("BBR_AutoOptimize", func() {
-		time.Sleep(2 * time.Second)
-		_, _ = srv.bbrMgr.Optimize()
-	})
+	if !inherited {
+		SafeGo("BBR_AutoOptimize", func() {
+			time.Sleep(2 * time.Second)
+			_, _ = srv.bbrMgr.Optimize()
+		})
+	}
 
 	// Negative optimization: TimeMachine_Sampler dummy ticker removed for resource conservation
 
@@ -613,12 +644,13 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 
 	})
 
-
 	// 冷启先完成快照指纹校验与四档 TTL 衰减水合，再启动内核，确保第 0 秒编译即享 Tier-0 优选序
-	srv.loadAndApplyHealthSnapshot(cfgIR)
-	if cfgIR != nil && len(cfgIR.Proxies) > 0 {
-		engMgr.UpdateIR(cfgIR)
-		SafeGo("WarmStandbyPostHydrate", engMgr.WarmStandbyConfigs)
+	if !inherited {
+		srv.loadAndApplyHealthSnapshot(cfgIR)
+		if cfgIR != nil && len(cfgIR.Proxies) > 0 {
+			engMgr.UpdateIR(cfgIR)
+			SafeGo("WarmStandbyPostHydrate", engMgr.WarmStandbyConfigs)
+		}
 	}
 
 	// Automatically boot the active engine immediately on daemon startup (Zero-wait cold boot)
@@ -633,7 +665,9 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 
 		}
 
-		if _, err := engMgr.SwitchEngine(activeEng); err != nil {
+		if inherited {
+			log.Printf("[Engine] Inherited live %s (PID %d)", activeEng, corePID)
+		} else if _, err := engMgr.SwitchEngine(activeEng); err != nil {
 			// Early procd / container boot grace retry after brief backoff
 			select {
 			case <-srv.stopCh:
@@ -719,7 +753,6 @@ func NewServer(dir string, listenAddr string) (*Server, error) {
 	return srv, nil
 }
 
-
 type LogEntry struct {
 	ID int64 `json:"id"`
 
@@ -735,7 +768,6 @@ type LogEntry struct {
 }
 
 // RingLogBuffer is a thread-safe in-memory ring buffer with strict capacity gating (<2MB RAM limit).
-
 
 type RingLogBuffer struct {
 	mu      sync.RWMutex
@@ -822,21 +854,17 @@ func (b *RingLogBuffer) Clear() {
 
 // LogBufferWriter captures standard log output and streams it into the ring log buffer.
 
-
 type LogBufferWriter struct {
 	buf *RingLogBuffer
 }
 
-
 var ansiStripRegexGlobal = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]|\x1b\].*?\x07`)
-
 
 func stripANSILog(s string) string {
 
 	return ansiStripRegexGlobal.ReplaceAllString(s, "")
 
 }
-
 
 func (w *LogBufferWriter) Write(p []byte) (n int, err error) {
 
@@ -958,19 +986,16 @@ func (w *LogBufferWriter) Write(p []byte) (n int, err error) {
 
 }
 
-
 type delayCacheEntry struct {
 	result      NodeDelayResult
 	testedAt    time.Time
 	fingerprint string
 }
 
-
 type delayFlightCall struct {
 	wg  sync.WaitGroup
 	val NodeDelayResult
 }
-
 
 type Server struct {
 	workDir string
@@ -995,7 +1020,7 @@ type Server struct {
 
 	rosMgr *ros.Manager
 
-	devMgr *device.Manager
+	devMgr   *device.Manager
 	themeMgr *themes.Manager
 
 	qosScheduler *qos.Scheduler
@@ -1044,7 +1069,7 @@ type Server struct {
 
 	dnsPrefetchMgr *dnsradar.DNSPrefetchManager
 
-	shadowAuditorMgr *host.ShadowAuditorManager
+	shadowAuditorMgr   *host.ShadowAuditorManager
 	sessionAffinityMgr *affinity.SessionAffinityManager
 	memoryConntrackMgr *perf.MemoryConntrackManager
 	happyEyeballsMgr   *happyeyeballs.Manager
@@ -1241,11 +1266,10 @@ func (s *Server) Close() {
 
 // UpdateIRAndReload updates Universal IR in memory and disk, clearing precompiled caches,
 // and schedules a debounced engine hot-reload (default 150ms).
-func (s *Server) UpdateIRAndReload(ir *schema.ConfigIR, debounce time.Duration) {
-	if ir == nil {
-		return
+func (s *Server) UpdateIRAndReload(ir *schema.ConfigIR, debounce time.Duration) error {
+	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		return err
 	}
-	s.engMgr.UpdateIR(ir)
 
 	if debounce <= 0 {
 		debounce = 150 * time.Millisecond
@@ -1267,8 +1291,8 @@ func (s *Server) UpdateIRAndReload(ir *schema.ConfigIR, debounce time.Duration) 
 			debug.FreeOSMemory()
 		}
 	})
+	return nil
 }
-
 
 // SafeGo launches a function in a protected goroutine with automatic panic recovery.
 func SafeGo(name string, fn func()) {
@@ -1277,7 +1301,6 @@ func SafeGo(name string, fn func()) {
 
 // WriteFileAtomic writes data to a temporary file, fsyncs it to disk, and atomically renames
 // it to filename. This guarantees zero-byte file corruptions even during sudden power failure.
-
 
 func WriteFileAtomic(filename string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(filename)
@@ -1310,12 +1333,10 @@ func WriteFileAtomic(filename string, data []byte, perm os.FileMode) error {
 
 // recoveryMiddleware catches any unhandled HTTP panics and returns a structured 500 error.
 
-
 func (w *gzipResponseWriter) Write(b []byte) (int, error) {
 	w.Header().Del("Content-Length")
 	return w.writer.Write(b)
 }
-
 
 func (s *Server) resolveGatewayIP() string {
 	if s.rosMgr != nil {
@@ -1329,7 +1350,6 @@ func (s *Server) resolveGatewayIP() string {
 	}
 	return detectDefaultGateway()
 }
-
 
 func (s *Server) dataDir() string {
 	return config.ResolveStorageLayout(s.workDir).DataDir
@@ -1365,7 +1385,6 @@ func (s *Server) setDelayCacheEntryLocked(key string, entry delayCacheEntry) {
 	s.delayCache[key] = entry
 }
 
-
 func sendJSON(w http.ResponseWriter, data any) {
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1373,7 +1392,6 @@ func sendJSON(w http.ResponseWriter, data any) {
 	_ = json.NewEncoder(w).Encode(data)
 
 }
-
 
 func (s *Server) syncAdblockToEngines() {
 
@@ -1393,7 +1411,10 @@ func (s *Server) syncAdblockToEngines() {
 
 		ir.AdBlockWhitelist = cfg.WhitelistDomains
 
-		_ = s.engMgr.UpdateIRWithErr(ir)
+		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			log.Printf("[Engine] persist IR before reload: %v", err)
+			return
+		}
 
 		SafeGo("AdBlockSyncReload", func() {
 			_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
@@ -1402,7 +1423,6 @@ func (s *Server) syncAdblockToEngines() {
 	}
 
 }
-
 
 // shouldRunROSPatrol returns true only when RouterOS credentials are configured
 // and the active host platform is not explicitly set to another companion router/standalone mode.
@@ -1444,7 +1464,10 @@ func (s *Server) syncDNSRewriteToEngines() {
 
 		ir.DNSRewrites = cfg.Rules
 
-		_ = s.engMgr.UpdateIRWithErr(ir)
+		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			log.Printf("[Engine] persist IR before reload: %v", err)
+			return
+		}
 
 		SafeGo("DNSRewriteSyncReload", func() {
 			_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
@@ -1454,13 +1477,11 @@ func (s *Server) syncDNSRewriteToEngines() {
 
 }
 
-
 func maskHostConfigResponse(cfg host.HostConfig) host.HostConfig {
 	cfg.Password = schema.MaskSecret(cfg.Password)
 	cfg.PrivateKey = schema.MaskSecret(cfg.PrivateKey)
 	return cfg
 }
-
 
 func restoreHostMaskedSecrets(cfg *host.HostConfig, existing host.HostConfig) {
 	if schema.IsMaskedSecret(cfg.Password) {
@@ -1470,7 +1491,6 @@ func restoreHostMaskedSecrets(cfg *host.HostConfig, existing host.HostConfig) {
 		cfg.PrivateKey = existing.PrivateKey
 	}
 }
-
 
 func maskROSConfigResponse(raw map[string]string) map[string]string {
 	out := make(map[string]string, len(raw))
@@ -1482,7 +1502,6 @@ func maskROSConfigResponse(raw map[string]string) map[string]string {
 	}
 	return out
 }
-
 
 func detectOutboundIP() string {
 	return netenv.DetectHostTopology("", "").LocalIP
@@ -1518,7 +1537,6 @@ func buildLinuxStartupNetCmd(enableHostMasquerade bool, defaultIface string) str
 // ============================================================================
 // Model Context Protocol (MCP) GatewayProvider Implementation
 // ============================================================================
-
 
 func (s *Server) detectHostIP() string {
 	if s.rosMgr != nil {
@@ -1642,4 +1660,3 @@ func (s *Server) handleIPv6PrefixChanged(evt netstack.IPv6AddressEvent) bool {
 // ──────────────────────────────────────────────
 // Test v5.5: SLA Quality Matrix & IP Intelligence
 // ──────────────────────────────────────────────
-

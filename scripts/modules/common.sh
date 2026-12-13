@@ -269,31 +269,34 @@ cubex_sha256_file() {
     _csf_f="$1"
     [ -f "$_csf_f" ] || return 1
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$_csf_f" 2>/dev/null | awk '{print $1}' | tr 'A-F' 'a-f'
-        return 0
+        _csf_out=$(sha256sum "$_csf_f" 2>/dev/null) || return 1
+        _csf_sum=$(printf '%s\n' "$_csf_out" | awk 'NR == 1 {print $1}' | tr 'A-F' 'a-f')
     elif command -v openssl >/dev/null 2>&1; then
-        openssl dgst -sha256 "$_csf_f" 2>/dev/null | awk '{print $NF}' | tr 'A-F' 'a-f'
-        return 0
+        _csf_out=$(openssl dgst -sha256 "$_csf_f" 2>/dev/null) || return 1
+        _csf_sum=$(printf '%s\n' "$_csf_out" | awk 'NR == 1 {print $NF}' | tr 'A-F' 'a-f')
     elif command -v python3 >/dev/null 2>&1; then
-        python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest().lower())' "$_csf_f" 2>/dev/null
-        return 0
+        _csf_sum=$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest().lower())' "$_csf_f" 2>/dev/null) || return 1
+    else
+        return 1
     fi
-    return 1
+    [ "${#_csf_sum}" -eq 64 ] || return 1
+    case "$_csf_sum" in *[!0-9a-f]*) return 1 ;; esac
+    printf '%s\n' "$_csf_sum"
 }
 
 cubex_verify_sha256() {
     _cvs_file="$1"
     _cvs_expected=$(printf '%s' "$2" | tr 'A-F' 'a-f' | tr -d ' \r\n')
-    [ -n "$_cvs_expected" ] || return 0
-    _cvs_actual=$(cubex_sha256_file "$_cvs_file" || true)
-    [ -n "$_cvs_actual" ] || return 0
+    [ "${#_cvs_expected}" -eq 64 ] || return 1
+    case "$_cvs_expected" in *[!0-9a-f]*) return 1 ;; esac
+    _cvs_actual=$(cubex_sha256_file "$_cvs_file") || return 1
     [ "$_cvs_actual" = "$_cvs_expected" ]
 }
 
 cubex_fetch_expected_sha256() {
     _cfes_tag="$1"
     _cfes_name="$2"
-    [ -n "$_cfes_tag" ] && [ -n "$_cfes_name" ] || return 0
+    [ -n "$_cfes_tag" ] && [ -n "$_cfes_name" ] || return 1
     _cfes_url="https://github.com/zyeyefyass/CubeX/releases/download/${_cfes_tag}/SHA256SUMS"
     for _cfes_m in $(cubex_ordered_mirrors); do
         if [ "$_cfes_m" != "DIRECT" ]; then
@@ -310,7 +313,7 @@ cubex_fetch_expected_sha256() {
             fi
         fi
     done
-    return 0
+    return 1
 }
 
 cubex_is_html_error_page() {
@@ -365,6 +368,15 @@ cubex_download_with_mirrors() {
         _dwm_expected_sha=$(cubex_fetch_expected_sha256 "$REL_TAG" "$_dwm_fname" || true)
     fi
 
+    if [ "${#_dwm_expected_sha}" -ne 64 ]; then
+        msg "${RED}❌ 缺少发布包 SHA256 摘要，拒绝下载并部署: $(basename "$_dwm_raw_url")${NC}"
+        return 1
+    fi
+    case "$(printf '%s' "$_dwm_expected_sha" | tr 'A-F' 'a-f')" in *[!0-9a-f]*)
+        msg "${RED}❌ 发布包 SHA256 摘要格式无效，拒绝部署: $(basename "$_dwm_raw_url")${NC}"
+        return 1
+    ;; esac
+
     cubex_probe_fastest_mirror
     for _dwm_m in $(cubex_ordered_mirrors); do
         if [ "$_dwm_m" != "DIRECT" ]; then
@@ -407,8 +419,12 @@ cubex_download_with_mirrors() {
         fi
 
         if [ "$_dwm_valid" -eq 1 ]; then
-            mv -f "$_dwm_tmp" "$_dwm_dest"
-            msg "${GREEN}      ✓ 下载成功并通过完整性校验！${NC}"
+            if ! mv -f "$_dwm_tmp" "$_dwm_dest"; then
+                msg "${RED}      ❌ 无法保存已校验的下载包。${NC}"
+                rm -f "$_dwm_tmp" 2>/dev/null || true
+                return 1
+            fi
+            msg "${GREEN}      ✓ 下载成功并通过 SHA256 完整性校验。${NC}"
             return 0
         fi
         rm -f "$_dwm_tmp" 2>/dev/null || true
@@ -739,14 +755,6 @@ cubex_pull_or_load_docker_image() {
             return 1
         fi
         _cpdi_tar="$_cpdi_pkg"
-    else
-        _cpdi_sd="${CURRENT_SCRIPT_DIR:-.}"
-        _cpdi_tar=$(cubex_pick_latest_file \
-            ./CubeX-*-docker-"${_cpdi_arch}".tar.gz \
-            "${_cpdi_sd}/CubeX-"*"-docker-${_cpdi_arch}.tar.gz" \
-            "${_cpdi_sd}/../dist/release/CubeX-"*"-docker-${_cpdi_arch}.tar.gz" \
-            /tmp/CubeX-*-docker-"${_cpdi_arch}".tar.gz \
-            /root/CubeX-*-docker-"${_cpdi_arch}".tar.gz)
     fi
 
     if [ -n "$_cpdi_tar" ] && [ -f "$_cpdi_tar" ] && gzip_is_valid "$_cpdi_tar"; then

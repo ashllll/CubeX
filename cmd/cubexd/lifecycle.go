@@ -23,13 +23,18 @@ import (
 	"time"
 )
 
-func (s *Server) Run(listenAddr string) error {
+func (s *Server) Run(listenAddr string, ln net.Listener) error {
 	mux := http.NewServeMux()
 	s.RegisterRoutes(mux)
 
-	ln, actualAddr, err := bindWithFallback(listenAddr)
-	if err != nil {
-		return err
+	inherited := ln != nil
+	actualAddr := listenAddr
+	if !inherited {
+		var err error
+		ln, actualAddr, err = bindWithFallback(listenAddr)
+		if err != nil {
+			return err
+		}
 	}
 	bootIR := s.engMgr.GetIR()
 	if bootIR == nil {
@@ -50,11 +55,13 @@ func (s *Server) Run(listenAddr string) error {
 	)
 
 	// 安全启用内核快速直通（若非特权容器则平滑降级）
-	ltsSupervisor.EnableKernelFastPathSafely(context.Background(), dataplane.FastPathSpec{
-		TunInterface:  bootIR.Network.TunInterface,
-		DNSListenPort: bootIR.Network.DNSPort,
-		BlockIPv6AAAA: !bootIR.Network.IPv6,
-	})
+	if !inherited {
+		ltsSupervisor.EnableKernelFastPathSafely(context.Background(), dataplane.FastPathSpec{
+			TunInterface:  bootIR.Network.TunInterface,
+			DNSListenPort: bootIR.Network.DNSPort,
+			BlockIPv6AAAA: !bootIR.Network.IPv6,
+		})
+	}
 
 	handler := recoveryMiddleware(gzipMiddleware(corsMiddleware(authMiddleware(s.authMgr, mux))))
 	httpServer := &http.Server{
@@ -237,7 +244,11 @@ func (s *Server) handleReloadConfig(w http.ResponseWriter, r *http.Request) {
 	schema.SyncAllStrategyGroups(ir)
 	s.syncDevicePoliciesToIR(ir)
 
-	s.engMgr.UpdateIR(ir)
+	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
+		return
+	}
 	s.syncKernelFastPath(ir)
 
 	res, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())

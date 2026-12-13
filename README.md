@@ -65,18 +65,20 @@ cd CubeX
 git rev-parse HEAD
 go test ./internal/schema ./internal/sub ./internal/compiler ./internal/netenv ./cmd/cubexd
 out=$(mktemp -d)  # 在仓库外构建，避免未跟踪的产物影响 VCS 标记
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o "$out/cubexd" ./cmd/cubexd
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o "$out/cubex" ./cmd/cubex
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$out/cubexd" ./cmd/cubexd
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$out/cubex" ./cmd/cubex
 go version -m "$out/cubexd"
 ```
 
 以上使用仓库已提交的面板资源，产物是控制面和 CLI，**不包含外部代理内核或完整系统镜像**。若修改 Web 界面，还需按 [前端配置](web/package.json) 构建并更新守护进程嵌入的资源。不要仅凭面板版本或上游 Release 标签判断 Pi 上运行的是哪个提交。
 
-1. **留退路。** 在 UCG 和 Pi 上分别保存可恢复的基线；在 Pi 上保存现用二进制、完整 store、内核/规则资源、服务单元、DHCP、nftables、路由表和策略路由。记录校验和、权限和持久化位置。备份会包含订阅与凭据，限制访问，不放进 Git。保留独立于受管 VLAN 的管理通道。
+1. **留退路。** 在 UCG 和 Pi 上分别保存可恢复的基线；在 Pi 上保存现用二进制、完整 store、与 store 独立的旧 data 和 etc 目录、内核/规则资源、服务单元、DHCP、nftables、路由表和策略路由。记录校验和、权限和持久化位置。备份会包含订阅与凭据，限制访问，不放进 Git。保留独立于受管 VLAN 的管理通道。
 2. **先并行，后切换。** 在隔离目录、备用监听端口验证新构建；首次试跑不接管 TUN，不启动第二个正式 DHCP。原迁移先用 netns 和一台客户端验证 LAN、DNS、直连和代理，再扩大到 VLAN，并设定时回退。历史操作脚本和现场网段不是仓库的通用安装器。
 3. **正式布局。** 将已校验的 `cubexd`、`cubex` 和内核置于部署目录对应位置；保留 store、规则资源和配置所有权。现场服务命令为 `/opt/cubex/bin/cubexd -dir /opt/cubex -listen 0.0.0.0:2026`（实际绑定所有接口，访问权限需单独限制），使用 `CUBEX_STORAGE_MODE=single_store`、`CUBEX_STORE_DIR=/opt/cubex/store`、`CUBEX_MIHOMO_BIN=/opt/cubex/bin/mihomo`、`CUBEX_ENABLE_HOST_MASQUERADE=1`、`CUBEX_DISABLE_MBB=1` 和 systemd 的 `Restart=always`。监听范围应按管理网设置，不能把绑定所有地址当作访问控制。替换和重启安排在维护窗口。
 4. **迁移宿主规则。** 受管 VLAN 的 dnsmasq 只做 DHCP；CubeX 接管 DNS。迁移原先独立运行的 Mihomo、DNS 服务、旧 TUN、透明转发和路由优先级时逐项确认归属；不能为了清理而停掉 CubeX 正在使用的 Mihomo，或清空整机 nftables。现场 VLAN IPv6 与主网配置不同，宿主仍有限制；不要从主网启用 IPv6 推断 VLAN IPv6 已接管或无泄漏。
 5. **保留下载例外。** 现场按专用下载源子网，或 NAS 发布地址与指定 TCP/UDP **源端口**识别一部分直连流量，继而经 `main` 和 `wan0` NAT。接口、源地址及端口按自己的部署确定。不要泛化为“整台 NAS 全直连”；同机的下载中心、独立 qB WebUI、RPC 提交端口和公网 Peer 端口不是同一个对象。
+
+**Linux 控制面交接。** 仅当外部监督程序已经核实同一服务内的进程身份、排空旧面板请求并准备好失败回退时，才可为新进程一次性设置 `CUBEX_INHERIT_MIHOMO_PID`。启动时须传入原面板 TCP 监听套接字（文件描述符 3）及该 Mihomo 标准输出和错误日志管道的读端（4、5）。交接沿用当前运行规则，跳过冷启动的内核拉起、订阅刷新和宿主网络初始化。监督程序须保证同时只有一个控制面处理请求和日志，验证真实健康探测后再更新主进程。原父进程退出会触发 Linux 的父进程死亡信号，在原 Mihomo 退出前必须保留它。常规启动无需设置该变量。
 
 ## 5. 验收：怎样判断配置真的生效
 

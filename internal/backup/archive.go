@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
 
@@ -52,12 +53,12 @@ var allowlistedConfigSet = func() map[string]bool {
 	return m
 }()
 
-// ExportConfigTarGz packs desensitized core configuration files from <rootDir>/data into a .tar.gz stream.
+// ExportConfigTarGz packs desensitized core configuration files from the active data directory into a .tar.gz stream.
 func ExportConfigTarGz(rootDir string, w io.Writer) error {
 	if w == nil {
 		return fmt.Errorf("output writer is nil")
 	}
-	dataDir := filepath.Join(rootDir, "data")
+	dataDir := config.ResolveStorageLayout(rootDir).DataDir
 
 	gw, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
 	if err != nil {
@@ -225,7 +226,7 @@ func validateArchiveEntryName(rawName string, isDir bool) (string, error) {
 }
 
 // ImportConfigTarGz strictly validates a .tar.gz backup stream in memory (rejecting path traversal,
-// symlinks, oversized payloads, and invalid JSON) and atomically writes restored config files to <rootDir>/data.
+// symlinks, oversized payloads, and invalid JSON) and atomically writes restored config files to the active data directory.
 func ImportConfigTarGz(rootDir string, r io.Reader, maxCompressedBytes int64) ([]string, error) {
 	if r == nil {
 		return nil, fmt.Errorf("empty backup stream")
@@ -299,8 +300,7 @@ func ImportConfigTarGz(rootDir string, r io.Reader, maxCompressedBytes int64) ([
 			return nil, fmt.Errorf("archive entry %q contains invalid JSON", targetName)
 		}
 		if targetName == "config.ir.json" {
-			var ir schema.ConfigIR
-			if err := json.Unmarshal(payload, &ir); err != nil {
+			if _, err := DecodeBackupIR(payload); err != nil {
 				return nil, fmt.Errorf("invalid config.ir.json schema: %w", err)
 			}
 		}
@@ -312,7 +312,7 @@ func ImportConfigTarGz(rootDir string, r io.Reader, maxCompressedBytes int64) ([
 		return nil, fmt.Errorf("backup archive contains no restorable configuration files")
 	}
 
-	dataDir := filepath.Join(rootDir, "data")
+	dataDir := config.ResolveStorageLayout(rootDir).DataDir
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return nil, fmt.Errorf("create data directory: %w", err)
 	}

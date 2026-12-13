@@ -45,14 +45,16 @@ type AutoSyncGuard struct {
 	mu             sync.Mutex
 	lastDigest     string
 	lastValidCount int
-	minRetainRatio float64 // 默认 0.30（新节点数低于原节点数的 30% 且原节点数>=10时触发熔断保护）
 }
 
 // NewAutoSyncGuard 创建订阅防抖与熔断守卫
 func NewAutoSyncGuard() *AutoSyncGuard {
-	return &AutoSyncGuard{
-		minRetainRatio: 0.30,
-	}
+	return &AutoSyncGuard{}
+}
+
+// NodeCountCollapsed compares the unrounded retention ratio for both individual and combined pools.
+func NodeCountCollapsed(previous, current int) bool {
+	return previous >= 10 && int64(current)*10 < int64(previous)*3
 }
 
 // SetInitialState 初始化现有已加载节点的指纹与数量
@@ -90,7 +92,7 @@ func (g *AutoSyncGuard) EvaluateAndSync(
 	}
 
 	// [防坑门禁 2：节点暴跌熔断] 若原先节点 >= 10 个，而本次拉取暴跌超过 70%（且非手动强制刷新），触发熔断
-	if !forceReload && prevCount >= 10 && float64(newCount) < float64(prevCount)*g.minRetainRatio {
+	if !forceReload && NodeCountCollapsed(prevCount, newCount) {
 		return &SyncExecutionReport{
 			Outcome:       OutcomeCircuitBroken,
 			PrevNodeCount: prevCount,

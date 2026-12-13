@@ -306,14 +306,6 @@ EOF
                 exit 1
             fi
             LOCAL_ZIP="$CUSTOM_PKG"
-        else
-            LOCAL_ZIP=$(cubex_pick_latest_file \
-                "$CURRENT_SCRIPT_DIR/../dist/release/CubeX-"*"-linux-$TARGET_ARCH.zip" \
-                "$CURRENT_SCRIPT_DIR/../dist/CubeX-"*"-linux-$TARGET_ARCH.zip" \
-                "./dist/release/CubeX-"*"-linux-$TARGET_ARCH.zip" \
-                "./dist/CubeX-"*"-linux-$TARGET_ARCH.zip" \
-                "/root/CubeX-"*"-linux-$TARGET_ARCH.zip" \
-                "/tmp/CubeX-"*"-linux-$TARGET_ARCH.zip")
         fi
         if [ -n "$LOCAL_ZIP" ] && [ -f "$LOCAL_ZIP" ] && zip_is_valid "$LOCAL_ZIP"; then
             msg "${GREEN}📦 发现本地发行归档包 (${LOCAL_ZIP})，直接 0 秒解压部署...${NC}"
@@ -325,16 +317,6 @@ EOF
             cubex_converge_single_store_links "$INSTALL_DIR" "$NATIVE_STORE_DIR" || true
             cubex_extract_native_into_store "$LOCAL_ZIP" "$INSTALL_DIR" "$NATIVE_STORE_DIR"
             NEED_DOWNLOAD=0
-        elif [ -f "$CURRENT_SCRIPT_DIR/../dist/cubexd-linux-$TARGET_ARCH" ]; then
-            if command -v systemctl >/dev/null 2>&1; then systemctl stop cubex cubexd 2>/dev/null || true; fi
-            if command -v rc-service >/dev/null 2>&1; then rc-service cubex stop 2>/dev/null || rc-service cubexd stop 2>/dev/null || true; fi
-            pkill -x cubexd 2>/dev/null || killall cubexd 2>/dev/null || true
-            pkill -x mihomo 2>/dev/null || killall mihomo 2>/dev/null || true
-            pkill -x sing-box 2>/dev/null || killall sing-box 2>/dev/null || true
-            cubex_converge_single_store_links "$INSTALL_DIR" "$NATIVE_STORE_DIR" || true
-            rm -f "$INSTALL_DIR/bin/cubexd" 2>/dev/null || true
-            cp "$CURRENT_SCRIPT_DIR/../dist/cubexd-linux-$TARGET_ARCH" "$INSTALL_DIR/bin/cubexd"
-            NEED_DOWNLOAD=0
         fi
 
         if [ "$NEED_DOWNLOAD" -eq 1 ] && [ "${OFFLINE_MODE:-0}" -ne 1 ]; then
@@ -344,14 +326,8 @@ EOF
             ZIP_URL="https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/${ZIP_NAME}"
             TMP_ZIP="/tmp/${ZIP_NAME}"
 
-            if [ -s "$TMP_ZIP" ] && zip_is_valid "$TMP_ZIP"; then
-                msg "${GREEN}📦 发现本地已缓存的完整归档: ${TMP_ZIP}，秒级解压部署...${NC}"
-            else
-                msg "${CYAN}   -> 正在通过国内多级高速镜像源智能轮询下载 ${ZIP_NAME} (无代理极速拉取)...${NC}"
-                cubex_download_with_mirrors "$ZIP_URL" "$TMP_ZIP" "zip_is_valid" "1200" "0" || true
-            fi
-
-            if [ -s "$TMP_ZIP" ] && zip_is_valid "$TMP_ZIP"; then
+            msg "${CYAN}   -> 正在通过国内多级高速镜像源下载并校验 ${ZIP_NAME}...${NC}"
+            if cubex_download_with_mirrors "$ZIP_URL" "$TMP_ZIP" "zip_is_valid" "1200" "0"; then
                 if command -v systemctl >/dev/null 2>&1; then systemctl stop cubex cubexd 2>/dev/null || true; fi
                 if command -v rc-service >/dev/null 2>&1; then rc-service cubex stop 2>/dev/null || rc-service cubexd stop 2>/dev/null || true; fi
                 pkill -x cubexd 2>/dev/null || killall cubexd 2>/dev/null || true
@@ -359,15 +335,21 @@ EOF
                 pkill -x sing-box 2>/dev/null || killall sing-box 2>/dev/null || true
                 cubex_converge_single_store_links "$INSTALL_DIR" "$NATIVE_STORE_DIR" || true
                 cubex_extract_native_into_store "$TMP_ZIP" "$INSTALL_DIR" "$NATIVE_STORE_DIR"
+                NEED_DOWNLOAD=0
                 msg "${GREEN}✅ 完整归档已成功释放至 ${INSTALL_DIR} (单卷 store: ${NATIVE_STORE_DIR})${NC}"
             else
-                msg "${RED}❌ 完整离线包 (${ZIP_NAME}) 全部镜像源拉取失败！（已保留现有服务与配置不变）${NC}"
+                msg "${RED}❌ 完整离线包 (${ZIP_NAME}) 下载或 SHA256 校验失败！（已保留现有服务与配置不变）${NC}"
                 msg "${YELLOW}👉 国内无代理环境离线部署指引:${NC}"
                 msg "   1. 从 GitHub Releases（或国内镜像）下载完整发布包: ${BOLD}${ZIP_NAME}${NC}"
                 msg "   2. 将其上传放置到宿主机 ${BOLD}/tmp/${ZIP_NAME}${NC} 或 ${BOLD}/root/${ZIP_NAME}${NC}"
                 msg "   3. 执行离线安装: ${CYAN}sh install.sh --platform=linux --native --pkg=/tmp/${ZIP_NAME} --offline${NC}"
                 exit 1
             fi
+        fi
+
+        if [ "$NEED_DOWNLOAD" -eq 1 ]; then
+            msg "${RED}❌ 离线模式必须使用 --pkg 指定本地发布包；不会自动复用未校验的缓存或 dist 文件。${NC}"
+            exit 1
         fi
 
         cubex_converge_single_store_links "$INSTALL_DIR" "$NATIVE_STORE_DIR" || true

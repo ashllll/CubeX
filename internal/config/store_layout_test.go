@@ -309,3 +309,29 @@ func TestV10_MigrationSnapshotDualPathConflictAndRollback(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreSnapshotOnlyForActualMigration(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CUBEX_STORE_DIR", filepath.Join(root, "store"))
+	if err := WriteFileAtomic(filepath.Join(root, "data", "config.ir.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []bool{true, false} {
+		l, err := EnsureStoreLayout(root)
+		if err != nil || (l.MigrationSnapshotPath != "") != want {
+			t.Fatalf("snapshot wanted %t, got %q (%v)", want, l.MigrationSnapshotPath, err)
+		}
+	}
+}
+
+func TestStoreCannotRecursivelyCopyItsOwnSnapshots(t *testing.T) {
+	root := t.TempDir()
+	legacy := filepath.Join(root, "data")
+	t.Setenv("CUBEX_STORE_DIR", filepath.Join(legacy, "store"))
+	if err := WriteFileAtomic(filepath.Join(legacy, "config.ir.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureStoreLayout(root); err == nil {
+		t.Fatal("must not copy a store into its own migration source")
+	}
+}

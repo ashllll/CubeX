@@ -278,31 +278,34 @@ cubex_sha256_file() {
     _csf_f="$1"
     [ -f "$_csf_f" ] || return 1
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$_csf_f" 2>/dev/null | awk '{print $1}' | tr 'A-F' 'a-f'
-        return 0
+        _csf_out=$(sha256sum "$_csf_f" 2>/dev/null) || return 1
+        _csf_sum=$(printf '%s\n' "$_csf_out" | awk 'NR == 1 {print $1}' | tr 'A-F' 'a-f')
     elif command -v openssl >/dev/null 2>&1; then
-        openssl dgst -sha256 "$_csf_f" 2>/dev/null | awk '{print $NF}' | tr 'A-F' 'a-f'
-        return 0
+        _csf_out=$(openssl dgst -sha256 "$_csf_f" 2>/dev/null) || return 1
+        _csf_sum=$(printf '%s\n' "$_csf_out" | awk 'NR == 1 {print $NF}' | tr 'A-F' 'a-f')
     elif command -v python3 >/dev/null 2>&1; then
-        python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest().lower())' "$_csf_f" 2>/dev/null
-        return 0
+        _csf_sum=$(python3 -c 'import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest().lower())' "$_csf_f" 2>/dev/null) || return 1
+    else
+        return 1
     fi
-    return 1
+    [ "${#_csf_sum}" -eq 64 ] || return 1
+    case "$_csf_sum" in *[!0-9a-f]*) return 1 ;; esac
+    printf '%s\n' "$_csf_sum"
 }
 
 cubex_verify_sha256() {
     _cvs_file="$1"
     _cvs_expected=$(printf '%s' "$2" | tr 'A-F' 'a-f' | tr -d ' \r\n')
-    [ -n "$_cvs_expected" ] || return 0
-    _cvs_actual=$(cubex_sha256_file "$_cvs_file" || true)
-    [ -n "$_cvs_actual" ] || return 0
+    [ "${#_cvs_expected}" -eq 64 ] || return 1
+    case "$_cvs_expected" in *[!0-9a-f]*) return 1 ;; esac
+    _cvs_actual=$(cubex_sha256_file "$_cvs_file") || return 1
     [ "$_cvs_actual" = "$_cvs_expected" ]
 }
 
 cubex_fetch_expected_sha256() {
     _cfes_tag="$1"
     _cfes_name="$2"
-    [ -n "$_cfes_tag" ] && [ -n "$_cfes_name" ] || return 0
+    [ -n "$_cfes_tag" ] && [ -n "$_cfes_name" ] || return 1
     _cfes_url="https://github.com/zyeyefyass/CubeX/releases/download/${_cfes_tag}/SHA256SUMS"
     for _cfes_m in $(cubex_ordered_mirrors); do
         if [ "$_cfes_m" != "DIRECT" ]; then
@@ -319,7 +322,7 @@ cubex_fetch_expected_sha256() {
             fi
         fi
     done
-    return 0
+    return 1
 }
 
 cubex_is_html_error_page() {
@@ -374,6 +377,15 @@ cubex_download_with_mirrors() {
         _dwm_expected_sha=$(cubex_fetch_expected_sha256 "$REL_TAG" "$_dwm_fname" || true)
     fi
 
+    if [ "${#_dwm_expected_sha}" -ne 64 ]; then
+        msg "${RED}❌ 缺少发布包 SHA256 摘要，拒绝下载并部署: $(basename "$_dwm_raw_url")${NC}"
+        return 1
+    fi
+    case "$(printf '%s' "$_dwm_expected_sha" | tr 'A-F' 'a-f')" in *[!0-9a-f]*)
+        msg "${RED}❌ 发布包 SHA256 摘要格式无效，拒绝部署: $(basename "$_dwm_raw_url")${NC}"
+        return 1
+    ;; esac
+
     cubex_probe_fastest_mirror
     for _dwm_m in $(cubex_ordered_mirrors); do
         if [ "$_dwm_m" != "DIRECT" ]; then
@@ -416,8 +428,12 @@ cubex_download_with_mirrors() {
         fi
 
         if [ "$_dwm_valid" -eq 1 ]; then
-            mv -f "$_dwm_tmp" "$_dwm_dest"
-            msg "${GREEN}      ✓ 下载成功并通过完整性校验！${NC}"
+            if ! mv -f "$_dwm_tmp" "$_dwm_dest"; then
+                msg "${RED}      ❌ 无法保存已校验的下载包。${NC}"
+                rm -f "$_dwm_tmp" 2>/dev/null || true
+                return 1
+            fi
+            msg "${GREEN}      ✓ 下载成功并通过 SHA256 完整性校验。${NC}"
             return 0
         fi
         rm -f "$_dwm_tmp" 2>/dev/null || true
@@ -748,14 +764,6 @@ cubex_pull_or_load_docker_image() {
             return 1
         fi
         _cpdi_tar="$_cpdi_pkg"
-    else
-        _cpdi_sd="${CURRENT_SCRIPT_DIR:-.}"
-        _cpdi_tar=$(cubex_pick_latest_file \
-            ./CubeX-*-docker-"${_cpdi_arch}".tar.gz \
-            "${_cpdi_sd}/CubeX-"*"-docker-${_cpdi_arch}.tar.gz" \
-            "${_cpdi_sd}/../dist/release/CubeX-"*"-docker-${_cpdi_arch}.tar.gz" \
-            /tmp/CubeX-*-docker-"${_cpdi_arch}".tar.gz \
-            /root/CubeX-*-docker-"${_cpdi_arch}".tar.gz)
     fi
 
     if [ -n "$_cpdi_tar" ] && [ -f "$_cpdi_tar" ] && gzip_is_valid "$_cpdi_tar"; then
@@ -2735,14 +2743,6 @@ EOF
                 exit 1
             fi
             LOCAL_ZIP="$CUSTOM_PKG"
-        else
-            LOCAL_ZIP=$(cubex_pick_latest_file \
-                "$CURRENT_SCRIPT_DIR/../dist/release/CubeX-"*"-linux-$TARGET_ARCH.zip" \
-                "$CURRENT_SCRIPT_DIR/../dist/CubeX-"*"-linux-$TARGET_ARCH.zip" \
-                "./dist/release/CubeX-"*"-linux-$TARGET_ARCH.zip" \
-                "./dist/CubeX-"*"-linux-$TARGET_ARCH.zip" \
-                "/root/CubeX-"*"-linux-$TARGET_ARCH.zip" \
-                "/tmp/CubeX-"*"-linux-$TARGET_ARCH.zip")
         fi
         if [ -n "$LOCAL_ZIP" ] && [ -f "$LOCAL_ZIP" ] && zip_is_valid "$LOCAL_ZIP"; then
             msg "${GREEN}📦 发现本地发行归档包 (${LOCAL_ZIP})，直接 0 秒解压部署...${NC}"
@@ -2754,16 +2754,6 @@ EOF
             cubex_converge_single_store_links "$INSTALL_DIR" "$NATIVE_STORE_DIR" || true
             cubex_extract_native_into_store "$LOCAL_ZIP" "$INSTALL_DIR" "$NATIVE_STORE_DIR"
             NEED_DOWNLOAD=0
-        elif [ -f "$CURRENT_SCRIPT_DIR/../dist/cubexd-linux-$TARGET_ARCH" ]; then
-            if command -v systemctl >/dev/null 2>&1; then systemctl stop cubex cubexd 2>/dev/null || true; fi
-            if command -v rc-service >/dev/null 2>&1; then rc-service cubex stop 2>/dev/null || rc-service cubexd stop 2>/dev/null || true; fi
-            pkill -x cubexd 2>/dev/null || killall cubexd 2>/dev/null || true
-            pkill -x mihomo 2>/dev/null || killall mihomo 2>/dev/null || true
-            pkill -x sing-box 2>/dev/null || killall sing-box 2>/dev/null || true
-            cubex_converge_single_store_links "$INSTALL_DIR" "$NATIVE_STORE_DIR" || true
-            rm -f "$INSTALL_DIR/bin/cubexd" 2>/dev/null || true
-            cp "$CURRENT_SCRIPT_DIR/../dist/cubexd-linux-$TARGET_ARCH" "$INSTALL_DIR/bin/cubexd"
-            NEED_DOWNLOAD=0
         fi
 
         if [ "$NEED_DOWNLOAD" -eq 1 ] && [ "${OFFLINE_MODE:-0}" -ne 1 ]; then
@@ -2773,14 +2763,8 @@ EOF
             ZIP_URL="https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/${ZIP_NAME}"
             TMP_ZIP="/tmp/${ZIP_NAME}"
 
-            if [ -s "$TMP_ZIP" ] && zip_is_valid "$TMP_ZIP"; then
-                msg "${GREEN}📦 发现本地已缓存的完整归档: ${TMP_ZIP}，秒级解压部署...${NC}"
-            else
-                msg "${CYAN}   -> 正在通过国内多级高速镜像源智能轮询下载 ${ZIP_NAME} (无代理极速拉取)...${NC}"
-                cubex_download_with_mirrors "$ZIP_URL" "$TMP_ZIP" "zip_is_valid" "1200" "0" || true
-            fi
-
-            if [ -s "$TMP_ZIP" ] && zip_is_valid "$TMP_ZIP"; then
+            msg "${CYAN}   -> 正在通过国内多级高速镜像源下载并校验 ${ZIP_NAME}...${NC}"
+            if cubex_download_with_mirrors "$ZIP_URL" "$TMP_ZIP" "zip_is_valid" "1200" "0"; then
                 if command -v systemctl >/dev/null 2>&1; then systemctl stop cubex cubexd 2>/dev/null || true; fi
                 if command -v rc-service >/dev/null 2>&1; then rc-service cubex stop 2>/dev/null || rc-service cubexd stop 2>/dev/null || true; fi
                 pkill -x cubexd 2>/dev/null || killall cubexd 2>/dev/null || true
@@ -2788,15 +2772,21 @@ EOF
                 pkill -x sing-box 2>/dev/null || killall sing-box 2>/dev/null || true
                 cubex_converge_single_store_links "$INSTALL_DIR" "$NATIVE_STORE_DIR" || true
                 cubex_extract_native_into_store "$TMP_ZIP" "$INSTALL_DIR" "$NATIVE_STORE_DIR"
+                NEED_DOWNLOAD=0
                 msg "${GREEN}✅ 完整归档已成功释放至 ${INSTALL_DIR} (单卷 store: ${NATIVE_STORE_DIR})${NC}"
             else
-                msg "${RED}❌ 完整离线包 (${ZIP_NAME}) 全部镜像源拉取失败！（已保留现有服务与配置不变）${NC}"
+                msg "${RED}❌ 完整离线包 (${ZIP_NAME}) 下载或 SHA256 校验失败！（已保留现有服务与配置不变）${NC}"
                 msg "${YELLOW}👉 国内无代理环境离线部署指引:${NC}"
                 msg "   1. 从 GitHub Releases（或国内镜像）下载完整发布包: ${BOLD}${ZIP_NAME}${NC}"
                 msg "   2. 将其上传放置到宿主机 ${BOLD}/tmp/${ZIP_NAME}${NC} 或 ${BOLD}/root/${ZIP_NAME}${NC}"
                 msg "   3. 执行离线安装: ${CYAN}sh install.sh --platform=linux --native --pkg=/tmp/${ZIP_NAME} --offline${NC}"
                 exit 1
             fi
+        fi
+
+        if [ "$NEED_DOWNLOAD" -eq 1 ]; then
+            msg "${RED}❌ 离线模式必须使用 --pkg 指定本地发布包；不会自动复用未校验的缓存或 dist 文件。${NC}"
+            exit 1
         fi
 
         cubex_converge_single_store_links "$INSTALL_DIR" "$NATIVE_STORE_DIR" || true
@@ -3661,28 +3651,6 @@ MIGRATE_EOF
             exit 1
         fi
         CHOSEN_ZIP="$CUSTOM_PKG"
-    else
-        _pve_sd="${CURRENT_SCRIPT_DIR:-.}"
-        if [ -n "${CUSTOM_VER:-}" ]; then
-            LOCAL_PKG=$(cubex_pick_latest_file \
-                "${_pve_sd}/../dist/release/CubeX-${CUSTOM_VER}"*"-linux-${PVE_ARCH}.zip" \
-                "dist/release/CubeX-${CUSTOM_VER}"*"-linux-${PVE_ARCH}.zip" \
-                "/tmp/CubeX-${CUSTOM_VER}"*"-linux-${PVE_ARCH}.zip" \
-                "/root/CubeX-${CUSTOM_VER}"*"-linux-${PVE_ARCH}.zip")
-        else
-            LOCAL_PKG=$(cubex_pick_latest_file \
-                "${_pve_sd}/../dist/release/CubeX-"*"-linux-${PVE_ARCH}.zip" \
-                "dist/release/CubeX-"*"-linux-${PVE_ARCH}.zip" \
-                "/tmp/CubeX-"*"-linux-${PVE_ARCH}.zip" \
-                "/root/CubeX-"*"-linux-${PVE_ARCH}.zip")
-        fi
-        if [ -n "$LOCAL_PKG" ] && [ -s "$LOCAL_PKG" ]; then
-            if zip_is_valid "$LOCAL_PKG"; then
-                CHOSEN_ZIP="$LOCAL_PKG"
-            else
-                msg "${YELLOW}⚠️ 本地缓存包损坏或格式异常，已拦截拒绝使用: ${LOCAL_PKG}${NC}"
-            fi
-        fi
     fi
 
     if [ -z "$CHOSEN_ZIP" ] && [ "${OFFLINE_MODE:-0}" -ne 1 ]; then
@@ -3769,7 +3737,7 @@ with zipfile.ZipFile(zpath, "r") as z:
     fi
 
     if [ "$UNPACKED_OK" -eq 0 ] && [ "${OFFLINE_MODE:-0}" -ne 1 ]; then
-        msg "${RED}❌ 完整离线包 (CubeX-${REL_TAG:-latest}-linux-${PVE_ARCH}.zip) 全部镜像源拉取失败！（已中止写入，未损坏现有容器）${NC}"
+        msg "${RED}❌ 完整发布包 (CubeX-${REL_TAG:-latest}-linux-${PVE_ARCH}.zip) 下载或 SHA256 校验失败！（已中止写入，未损坏现有容器）${NC}"
         msg "${YELLOW}👉 国内无代理环境离线部署指引:${NC}"
         msg "   1. 从 GitHub Releases（或国内镜像）下载完整发布包: ${BOLD}CubeX-${REL_TAG:-latest}-linux-${PVE_ARCH}.zip${NC}"
         msg "   2. 将其上传放置到 PVE 宿主机 ${BOLD}/tmp/${NC} 或 ${BOLD}/root/${NC} 目录"
@@ -3778,12 +3746,8 @@ with zipfile.ZipFile(zpath, "r") as z:
     fi
 
     if [ "$UNPACKED_OK" -eq 0 ]; then
-        if [ -f "dist/cubexd-linux-${PVE_ARCH}" ]; then
-            msg "${BLUE}注入本地最新构建的控制面: dist/cubexd-linux-${PVE_ARCH}...${NC}"
-            pct push "$CT_ID" "dist/cubexd-linux-${PVE_ARCH}" /opt/cubex/bin/cubexd -perms 755
-        elif [ -f "/opt/cubex/bin/cubexd" ]; then
-            pct push "$CT_ID" /opt/cubex/bin/cubexd /opt/cubex/bin/cubexd -perms 755
-        fi
+        msg "${RED}❌ 未获得可解包的发布包；部署尚未开始。请提供 --pkg 离线包。${NC}"
+        exit 1
     fi
 
     pct exec "$CT_ID" -- sh -s << 'EOF'
@@ -4247,6 +4211,7 @@ if [ -n "$CUSTOM_PKG" ]; then
         msg "${RED}❌ 指定的离线安装包不存在、不可读或为空: $CUSTOM_PKG${NC}" >&2
         exit 1
     fi
+    msg "${YELLOW}⚠️ 使用了用户显式指定的离线包；未提供独立 SHA256 时，此包仅通过格式检查，未经 SHA256 验证。${NC}"
 fi
 
 [ -z "$CUSTOM_VER" ] && CUSTOM_VER="${CUBEX_VERSION:-}"

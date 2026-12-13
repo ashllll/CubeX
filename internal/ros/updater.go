@@ -246,14 +246,15 @@ func DetectDefaultGatewayIP() string {
 }
 
 func NewManager(rootDir string) *Manager {
+	dataDir := config.ResolveStorageLayout(rootDir).DataDir
 	defaultHost := DetectDefaultGatewayIP()
 
 	m := &Manager{
 		rootDir:    rootDir,
 		binDir:     filepath.Join(rootDir, "bin"),
-		dataDir:    filepath.Join(rootDir, "data"),
+		dataDir:    dataDir,
 		metaFile:   filepath.Join(rootDir, "meta.json"),
-		configFile: filepath.Join(rootDir, "data", "ros-config.json"),
+		configFile: filepath.Join(dataDir, "ros-config.json"),
 		config:     ROSConfig{Host: defaultHost, Port: "80", User: "", Password: ""},
 		stopCh:     make(chan struct{}),
 	}

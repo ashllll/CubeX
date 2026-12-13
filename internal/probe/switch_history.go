@@ -11,13 +11,14 @@ const defaultSwitchHistoryCap = 64
 
 // SwitchHistoryRecord 为前端展示设计的定长切线记录，含大白话中文归因
 type SwitchHistoryRecord struct {
-	Timestamp time.Time `json:"timestamp"`
-	TimeText  string    `json:"time_text"`
-	Group     string    `json:"group"`
-	FromNode  string    `json:"from_node"`
-	ToNode    string    `json:"to_node"`
-	Reason    string    `json:"reason"`
-	Emergency bool      `json:"emergency"`
+	Timestamp        time.Time `json:"timestamp"`
+	TimeText         string    `json:"time_text"`
+	Group            string    `json:"group"`
+	FromNode         string    `json:"from_node"`
+	ToNode           string    `json:"to_node"`
+	Reason           string    `json:"reason"`
+	Emergency        bool      `json:"emergency"`
+	PriorityFallback bool      `json:"priority_fallback,omitempty"`
 }
 
 // SwitchHistoryRing 是并发安全、固定容量的换线记录环形缓冲区 (默认 64 条，绝不无限膨胀)
@@ -53,13 +54,14 @@ func (r *SwitchHistoryRing) Record(ev SwitchEvent) {
 		ts = time.Now()
 	}
 	rec := SwitchHistoryRecord{
-		Timestamp: ts,
-		TimeText:  ts.Format("15:04:05"),
-		Group:     strings.TrimSpace(ev.Group),
-		FromNode:  strings.TrimSpace(ev.FromNode),
-		ToNode:    strings.TrimSpace(ev.ToNode),
-		Reason:    FormatPlainSwitchReason(ev.Reason, ev.Emergency, ev),
-		Emergency: ev.Emergency,
+		Timestamp:        ts,
+		TimeText:         ts.Format("15:04:05"),
+		Group:            strings.TrimSpace(ev.Group),
+		FromNode:         strings.TrimSpace(ev.FromNode),
+		ToNode:           strings.TrimSpace(ev.ToNode),
+		Reason:           FormatPlainSwitchReason(ev.Reason, ev.Emergency, ev),
+		Emergency:        ev.Emergency,
+		PriorityFallback: ev.PriorityFallback,
 	}
 
 	r.mu.Lock()
@@ -112,6 +114,9 @@ func (r *SwitchHistoryRing) Count() int {
 
 // FormatPlainSwitchReason 将调度器内部原因转化为大白话纯中文说明，屏蔽 EWMA/SRTT 等晦涩术语
 func FormatPlainSwitchReason(raw string, emergency bool, ev SwitchEvent) string {
+	if ev.PriorityFallback {
+		return fmt.Sprintf("按主备优先级切换至首个健康线路「%s」", ev.ToNode)
+	}
 	trimmed := strings.TrimSpace(raw)
 	low := strings.ToLower(trimmed)
 

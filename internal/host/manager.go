@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/ikuai"
 	"github.com/zyeyefyass/CubeX/internal/netenv"
 	"github.com/zyeyefyass/CubeX/internal/openwrt"
@@ -109,7 +110,6 @@ type FirewallResult struct {
 
 // Manager orchestrates host-level system maintenance and Docker companion tasks.
 type Manager struct {
-	rootDir    string
 	configFile string
 	mu         sync.RWMutex
 	config     HostConfig
@@ -125,8 +125,7 @@ type Manager struct {
 // NewManager creates a new host Manager.
 func NewManager(rootDir string) *Manager {
 	m := &Manager{
-		rootDir:    rootDir,
-		configFile: filepath.Join(rootDir, "data", "host-config.json"),
+		configFile: filepath.Join(config.ResolveStorageLayout(rootDir).DataDir, "host-config.json"),
 		config: HostConfig{
 			Enabled: false,
 			Host:    "",
@@ -879,7 +878,7 @@ func (m *Manager) TestSSH(cfg HostConfig) (map[string]any, error) {
 }
 
 func (m *Manager) syncToROSConfig(cfg HostConfig) error {
-	rosFile := filepath.Join(m.rootDir, "data", "ros-config.json")
+	rosFile := filepath.Join(filepath.Dir(m.configFile), "ros-config.json")
 	var rosCfg map[string]string
 	data, err := os.ReadFile(rosFile)
 	if err == nil {
@@ -957,7 +956,7 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 	targetUser := cfg.User
 	targetPass := cfg.Password
 	if targetHost == "" {
-		rosFile := filepath.Join(m.rootDir, "data", "ros-config.json")
+		rosFile := filepath.Join(filepath.Dir(m.configFile), "ros-config.json")
 		if data, err := os.ReadFile(rosFile); err == nil {
 			var rosCfg map[string]string
 			if json.Unmarshal(data, &rosCfg) == nil && rosCfg["host"] != "" && rosCfg["user"] != "" && rosCfg["user"] != "admin" {

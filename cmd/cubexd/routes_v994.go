@@ -144,12 +144,11 @@ func (s *Server) handleConfigFakeIPFilter(w http.ResponseWriter, r *http.Request
 		ir.DNS.FakeIPFilter = normalized
 		ir.UpdatedAt = time.Now()
 
-		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		if err := s.UpdateIRAndReload(ir, 50*time.Millisecond); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			sendJSON(w, map[string]any{"error": "failed to persist IR: " + err.Error()})
 			return
 		}
-		s.UpdateIRAndReload(ir, 50*time.Millisecond)
 
 		if s.logBuffer != nil {
 			s.logBuffer.Add("INFO", "DNS", fmt.Sprintf("Fake-IP 兼容白名单已更新 (builtin=%v, builtin_count=%d, custom=%d)",
@@ -767,15 +766,24 @@ func (s *Server) handleSystemBackupImport(w http.ResponseWriter, r *http.Request
 	}
 	if hasIR && s.engMgr != nil {
 		irPath := filepath.Join(s.dataDir(), "config.ir.json")
-		if raw, rErr := os.ReadFile(irPath); rErr == nil {
-			var restoredIR schema.ConfigIR
-			if json.Unmarshal(raw, &restoredIR) == nil {
-				restoredIR.NormalizeDefaults()
-				schema.SyncAllStrategyGroups(&restoredIR)
-				if uErr := s.engMgr.UpdateIRWithErr(&restoredIR); uErr == nil {
-					s.UpdateIRAndReload(s.engMgr.GetIR(), 50*time.Millisecond)
-				}
-			}
+		raw, rErr := os.ReadFile(irPath)
+		if rErr != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			sendJSON(w, map[string]any{"ok": false, "error": "failed to read restored IR: " + rErr.Error()})
+			return
+		}
+		var restoredIR schema.ConfigIR
+		if err := json.Unmarshal(raw, &restoredIR); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			sendJSON(w, map[string]any{"ok": false, "error": "invalid restored IR: " + err.Error()})
+			return
+		}
+		restoredIR.NormalizeDefaults()
+		schema.SyncAllStrategyGroups(&restoredIR)
+		if err := s.UpdateIRAndReload(&restoredIR, 50*time.Millisecond); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			sendJSON(w, map[string]any{"ok": false, "error": "failed to persist restored IR: " + err.Error()})
+			return
 		}
 	}
 	if s.devMgr != nil {

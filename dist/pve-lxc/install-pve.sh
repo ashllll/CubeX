@@ -231,6 +231,183 @@ else
     DNS_ARG="--nameserver 223.5.5.5"
 fi
 
+# PVE release archive verification helpers. Tests extract this bounded block and use local fixtures.
+pve_valid_release_tag() {
+    [[ "$1" =~ ^v?[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+}
+
+pve_normalize_release_tag() {
+    local _tag="$1"
+    [ -n "$_tag" ] || return 0
+    [[ "$_tag" != v* ]] && _tag="v$_tag"
+    pve_valid_release_tag "$_tag" || return 1
+    printf '%s\n' "$_tag"
+}
+
+pve_valid_sha256() {
+    local _hash="$(printf '%s' "$1" | tr 'A-F' 'a-f')"
+    [ "${#_hash}" -eq 64 ] || return 1
+    case "$_hash" in *[!0-9a-f]*) return 1 ;; esac
+}
+
+pve_sha256_file() {
+    local _file="$1" _output _hash
+    [ -s "$_file" ] || return 1
+    if command -v sha256sum >/dev/null 2>&1; then
+        _output=$(sha256sum "$_file") || return 1
+        _hash="${_output%% *}"
+    elif command -v openssl >/dev/null 2>&1; then
+        _output=$(openssl dgst -sha256 "$_file") || return 1
+        _hash="${_output##* }"
+    else
+        return 1
+    fi
+    pve_valid_sha256 "$_hash" || return 1
+    printf '%s\n' "$(printf '%s' "$_hash" | tr 'A-F' 'a-f')"
+}
+
+pve_manifest_hash_for() {
+    local _archive="$1" _manifest="$2" _name
+    _name=$(basename "$_archive")
+    [ -s "$_manifest" ] || return 1
+    awk -v name="$_name" '$2 == name || $2 == ("*" name) { count++; hash=$1 } END { if (count != 1) exit 1; print hash }' "$_manifest"
+}
+
+pve_zip_is_valid() {
+    local _zip="$1"
+    [ -s "$_zip" ] || return 1
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -tq "$_zip" >/dev/null 2>&1
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); sys.exit(1 if z.testzip() else 0)' "$_zip" >/dev/null 2>&1
+    else
+        return 1
+    fi
+}
+
+pve_verify_release_zip() {
+    local _zip="$1" _manifest="$2" _expected _actual
+    _expected=$(pve_manifest_hash_for "$_zip" "$_manifest") || return 1
+    pve_valid_sha256 "$_expected" || return 1
+    _expected=$(printf '%s' "$_expected" | tr 'A-F' 'a-f')
+    _actual=$(pve_sha256_file "$_zip") || return 1
+    [ "$_actual" = "$_expected" ] || return 1
+    pve_zip_is_valid "$_zip"
+}
+
+pve_resolve_release_tag() {
+    local _requested="$1" _json _tag
+    if [ -n "$_requested" ]; then
+        pve_normalize_release_tag "$_requested"
+        return $?
+    fi
+    command -v curl >/dev/null 2>&1 || return 1
+    _json=$(curl -4 --http1.1 -fsSL --connect-timeout 5 --max-time 15 \
+        https://api.github.com/repos/zyeyefyass/CubeX/releases/latest) || return 1
+    _tag=$(printf '%s\n' "$_json" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | cut -d '"' -f 4)
+    pve_normalize_release_tag "$_tag"
+}
+
+pve_find_local_release() {
+    local _dir="$1" _requested="$2" _arch="$3" _zip _tag
+    [ -d "$_dir" ] || return 1
+    shopt -s nullglob
+    local _candidates=("$_dir"/CubeX-*-linux-"$_arch".zip)
+    shopt -u nullglob
+    [ "${#_candidates[@]}" -gt 0 ] || return 1
+    while IFS= read -r _zip; do
+        _tag="${_zip##*/CubeX-}"
+        _tag="${_tag%-linux-${_arch}.zip}"
+        pve_valid_release_tag "$_tag" || continue
+        [ -z "$_requested" ] || [ "$_tag" = "$_requested" ] || continue
+        pve_verify_release_zip "$_zip" "$_dir/SHA256SUMS" || continue
+        printf '%s\n' "$_zip"
+        return 0
+    done < <(printf '%s\n' "${_candidates[@]}" | sort -V -r)
+    return 1
+}
+
+pve_fetch_release_zip() {
+    local _tag="$1" _arch="$2" _dir="$3" _name _manifest _url _prefix _tmp_dir _tmp
+    pve_valid_release_tag "$_tag" || return 1
+    command -v curl >/dev/null 2>&1 || return 1
+    _name="CubeX-${_tag}-linux-${_arch}.zip"
+    _manifest="$_dir/SHA256SUMS"
+    _url="https://github.com/zyeyefyass/CubeX/releases/download/${_tag}"
+    curl -4 --http1.1 -fsSL --connect-timeout 8 --max-time 30 -o "$_manifest" "${_url}/SHA256SUMS" || return 1
+    pve_manifest_hash_for "$_name" "$_manifest" >/dev/null || return 1
+    _tmp_dir=$(mktemp -d "${_dir}/.pve-release.XXXXXX") || return 1
+    _tmp="${_tmp_dir}/${_name}"
+    for _prefix in "https://gh-proxy.com/" "https://ghproxy.net/" ""; do
+        rm -f "$_tmp"
+        if curl -4 --http1.1 -fLsS --connect-timeout 8 --max-time 120 -o "$_tmp" "${_prefix}${_url}/${_name}" && \
+            pve_verify_release_zip "$_tmp" "$_manifest"; then
+            mv -f "$_tmp" "$_dir/${_name}" || { rm -rf "$_tmp_dir"; return 1; }
+            rmdir "$_tmp_dir"
+            printf '%s\n' "$_dir/${_name}"
+            return 0
+        fi
+    done
+    rm -rf "$_tmp_dir"
+    return 1
+}
+# END PVE release package verification helpers
+
+echo -e "   -> ${BOLD}[5.4/5.4] 正在获取并校验 CubeX 完整发布包 (${PVE_ARCH})...${NC}"
+PVE_SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PVE_RELEASE_DIR="${PVE_SCRIPT_DIR}/../release"
+PVE_WORK_DIR=$(mktemp -d /var/tmp/cubex-pve-release.XXXXXX) || {
+    echo -e "${RED}❌ 无法创建发布包临时目录，安装已停止。${NC}" >&2
+    exit 1
+}
+trap 'rm -rf "$PVE_WORK_DIR"' EXIT
+
+REQUESTED_RELEASE_TAG=$(pve_normalize_release_tag "$CUSTOM_VER") || {
+    echo -e "${RED}❌ 指定的 CubeX 版本格式无效: ${CUSTOM_VER}${NC}" >&2
+    exit 1
+}
+CHOSEN_ZIP=$(pve_find_local_release "$PVE_RELEASE_DIR" "$REQUESTED_RELEASE_TAG" "$PVE_ARCH" || true)
+if [ -n "$CHOSEN_ZIP" ]; then
+    echo -e "${GREEN}✓ 本地可信发行目录中的 ZIP 与 SHA256SUMS 校验通过: ${CHOSEN_ZIP}${NC}"
+    CHOSEN_SUMS="${PVE_RELEASE_DIR}/SHA256SUMS"
+    RELEASE_TAG="${CHOSEN_ZIP##*/CubeX-}"
+    RELEASE_TAG="${RELEASE_TAG%-linux-${PVE_ARCH}.zip}"
+else
+    RELEASE_TAG=$(pve_resolve_release_tag "$REQUESTED_RELEASE_TAG") || {
+        echo -e "${RED}❌ 无法解析有效的 CubeX Release 版本；不会使用过期版本回退或独立二进制。${NC}" >&2
+        exit 1
+    }
+    CHOSEN_ZIP=$(pve_find_local_release "$PVE_RELEASE_DIR" "$RELEASE_TAG" "$PVE_ARCH" || true)
+    if [ -n "$CHOSEN_ZIP" ]; then
+        CHOSEN_SUMS="${PVE_RELEASE_DIR}/SHA256SUMS"
+    else
+        CHOSEN_ZIP=$(pve_fetch_release_zip "$RELEASE_TAG" "$PVE_ARCH" "$PVE_WORK_DIR") || {
+            echo -e "${RED}❌ CubeX ${RELEASE_TAG} 发布包缺少 SHA256 清单、下载失败或完整性校验未通过；安装已停止。${NC}" >&2
+            exit 1
+        }
+        CHOSEN_SUMS="${PVE_WORK_DIR}/SHA256SUMS"
+    fi
+fi
+
+if [ "$CHOSEN_SUMS" = "${PVE_RELEASE_DIR}/SHA256SUMS" ]; then
+    ZIP_NAME="$(basename "$CHOSEN_ZIP")"
+    cp "$CHOSEN_ZIP" "${PVE_WORK_DIR}/${ZIP_NAME}" || {
+        echo -e "${RED}❌ 无法暂存已校验的本地 ZIP；安装已停止。${NC}" >&2
+        exit 1
+    }
+    cp "$CHOSEN_SUMS" "${PVE_WORK_DIR}/SHA256SUMS" || {
+        echo -e "${RED}❌ 无法暂存本地 SHA256SUMS；安装已停止。${NC}" >&2
+        exit 1
+    }
+    CHOSEN_ZIP="${PVE_WORK_DIR}/${ZIP_NAME}"
+    CHOSEN_SUMS="${PVE_WORK_DIR}/SHA256SUMS"
+fi
+
+if ! pve_verify_release_zip "$CHOSEN_ZIP" "$CHOSEN_SUMS"; then
+    echo -e "${RED}❌ 完整发布包 SHA256 或 ZIP 校验失败；未向容器释放文件。${NC}" >&2
+    exit 1
+fi
+
 # 检查容器 ID 冲突自愈 (如已存在同 ID 容器或旧损坏沙盒，先安全停止并清理)
 if pct status "$CT_ID" >/dev/null 2>&1 || [ -f "/etc/pve/lxc/${CT_ID}.conf" ]; then
     echo -e "${YELLOW}⚠️ 检测到容器 CT ${CT_ID} 已存在，正在安全重置旧沙盒...${NC}"
@@ -419,130 +596,30 @@ fi
 rc-update add cubexd default >/dev/null 2>&1
 EOF
 
-echo -e "   -> ${BOLD}[5.4/5.4] 正在拉取并释放 CubeX ${CUSTOM_VER:-v9.9.2} 双核完整发布包 (${PVE_ARCH})...${NC}"
-# 10. 推送或下载 CubeX 完整发布包 (优先检测宿主本地安装包，0 秒直推免下载)
-if [ -n "$CUSTOM_VER" ]; then
-    LOCAL_PKG=$(ls dist/release/CubeX-${CUSTOM_VER}*-linux-${PVE_ARCH}.zip 2>/dev/null | sort -V | tail -n1 || true)
-    CACHE_PKG=$(ls /tmp/CubeX-${CUSTOM_VER}*-linux-${PVE_ARCH}.zip 2>/dev/null | sort -V | tail -n1 || true)
-    ROOT_PKG=$(ls /root/CubeX-${CUSTOM_VER}*-linux-${PVE_ARCH}.zip 2>/dev/null | sort -V | tail -n1 || true)
-else
-    LOCAL_PKG=$(ls dist/release/CubeX-*-linux-${PVE_ARCH}.zip 2>/dev/null | sort -V | tail -n1 || true)
-    CACHE_PKG=$(ls /tmp/CubeX-*-linux-${PVE_ARCH}.zip 2>/dev/null | sort -V | tail -n1 || true)
-    ROOT_PKG=$(ls /root/CubeX-*-linux-${PVE_ARCH}.zip 2>/dev/null | sort -V | tail -n1 || true)
-fi
+echo -e "   -> ${BOLD}[5.4/5.4] 正在释放已校验的 CubeX 完整发布包 (${PVE_ARCH})...${NC}"
+echo -e "${GREEN}✓ 完整发布包已通过 SHA256 与 ZIP 校验，开始传入容器...${NC}"
+ZIP_NAME="$(basename "$CHOSEN_ZIP")"
+pct push "$CT_ID" "$CHOSEN_ZIP" "/tmp/${ZIP_NAME}"
+pct push "$CT_ID" "$CHOSEN_SUMS" /tmp/CubeX.SHA256SUMS
 
-CHOSEN_ZIP=""
-if [ -n "$LOCAL_PKG" ] && [ -f "$LOCAL_PKG" ]; then
-    CHOSEN_ZIP="$LOCAL_PKG"
-elif [ -n "$CACHE_PKG" ] && [ -s "$CACHE_PKG" ]; then
-    CHOSEN_ZIP="$CACHE_PKG"
-elif [ -n "$ROOT_PKG" ] && [ -s "$ROOT_PKG" ]; then
-    CHOSEN_ZIP="$ROOT_PKG"
+{
+    declare -f pve_valid_sha256 pve_sha256_file pve_manifest_hash_for pve_zip_is_valid pve_verify_release_zip
+    cat <<'REMOTE_EOF'
+set -e
+REMOTE_ZIP="$1"
+trap 'rm -f "$REMOTE_ZIP" /tmp/CubeX.SHA256SUMS /tmp/cubex-verify-and-extract.sh' EXIT
+if ! pve_verify_release_zip "$REMOTE_ZIP" /tmp/CubeX.SHA256SUMS; then
+    echo "❌ 容器内 SHA256 或 ZIP 复核失败，拒绝释放。" >&2
+    exit 1
 fi
-
-if [ -n "$CHOSEN_ZIP" ]; then
-    echo -e "${GREEN}✓ 检测到宿主机本地完整发布包 (${CHOSEN_ZIP})，直接 0 秒直推至容器，跳过网络下载！${NC}"
-    pct push "$CT_ID" "$CHOSEN_ZIP" /tmp/CubeX.zip
-    pct exec "$CT_ID" -- sh -s << 'EOF'
-unzip -q -o /tmp/CubeX.zip -d /opt/CubeX/
+unzip -q -o "$REMOTE_ZIP" -d /opt/CubeX/
 chmod +x /opt/CubeX/bin/* 2>/dev/null || true
 ln -sf /opt/CubeX/bin/cubex /usr/local/bin/cubex 2>/dev/null || true
-rm -f /tmp/CubeX.zip
-EOF
-else
-    pct exec "$CT_ID" -- sh -s "$PVE_ARCH" "$CUSTOM_VER" << 'EOF'
-    set +e
-    ARCH="$1"
-    TARGET_VER="$2"
-    echo "🌐 正在从 GitHub Releases 拉取完整发布包 (${ARCH} 双内核 + 105套规则集 + 控制面)..."
-    REL_TAG="$TARGET_VER"
-    if [ -z "$REL_TAG" ]; then
-        for MIRROR in "https://gh-proxy.com" "https://mirror.ghproxy.com" "https://github.boki.moe" "https://ghproxy.net" ""; do
-            PREFIX="${MIRROR:+$MIRROR/}"
-            LATEST_JSON=$(curl -4 --http1.1 -fsSL --connect-timeout 4 -m 8 "${PREFIX}https://api.github.com/repos/zyeyefyass/CubeX/releases/latest" 2>/dev/null || true)
-            if [ -n "$LATEST_JSON" ]; then
-                REL_TAG=$(echo "$LATEST_JSON" | grep -o '"tag_name": *"[^"]*"' | head -n1 | cut -d'"' -f4)
-                [ -n "$REL_TAG" ] && break
-            fi
-            REL_TAG=$(curl -4 --http1.1 -sSL --connect-timeout 4 -m 6 -I "${PREFIX}https://github.com/zyeyefyass/CubeX/releases/latest" 2>/dev/null | grep -i "location:" | grep -oE 'tag/[^/ \r\n]+' | cut -d/ -f2 | tr -d '\r\n')
-            [ -n "$REL_TAG" ] && break
-        done
-    fi
-    [ -z "$REL_TAG" ] && REL_TAG="v9.9.3"
-
-    ZIP_NAME="CubeX-${REL_TAG}-linux-${ARCH}.zip"
-    TMP_ZIP="/tmp/${ZIP_NAME}"
-    rm -f "$TMP_ZIP"
-
-    DOWNLOAD_SUCCESS=0
-    DOWNLOAD_URLS="https://gh-proxy.com/https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/${ZIP_NAME} https://mirror.ghproxy.com/https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/${ZIP_NAME} https://github.boki.moe/https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/${ZIP_NAME} https://ghproxy.net/https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/${ZIP_NAME} https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/${ZIP_NAME}"
-
-    for DL_URL in $DOWNLOAD_URLS; do
-        echo "   -> 尝试节点: ${DL_URL} ..."
-        if curl -4 --http1.1 -fL --progress-bar --connect-timeout 8 -m 120 -o "$TMP_ZIP" "$DL_URL" && [ -s "$TMP_ZIP" ]; then
-            if unzip -t "$TMP_ZIP" >/dev/null 2>&1; then
-                DOWNLOAD_SUCCESS=1
-                break
-            else
-                rm -f "$TMP_ZIP"
-            fi
-        fi
-        rm -f "$TMP_ZIP"
-    done
-
-    if [ "$DOWNLOAD_SUCCESS" = "1" ] && [ -s "$TMP_ZIP" ]; then
-        unzip -q -o "$TMP_ZIP" -d /opt/CubeX/ >/dev/null 2>&1
-        chmod +x /opt/CubeX/bin/* 2>/dev/null || true
-        ln -sf /opt/CubeX/bin/cubex /usr/local/bin/cubex 2>/dev/null || true
-        rm -f "$TMP_ZIP"
-        echo "✅ 完整发布包释放完成！"
-    else
-        echo "⚠️ 完整归档网络拉取受阻，启用智能降级策略：独立极速拉取控制面与引擎核心..."
-        BIN_URL="https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/cubexd-linux-${ARCH}"
-        for MIRROR in "https://gh-proxy.com" "https://ghproxy.net" ""; do
-            FULL_BIN_URL="${MIRROR:+$MIRROR/}$BIN_URL"
-            if curl -4 --http1.1 -fsSL --connect-timeout 8 -m 60 -o /opt/CubeX/bin/cubexd "$FULL_BIN_URL" 2>/dev/null && [ -s /opt/CubeX/bin/cubexd ]; then
-                chmod 755 /opt/CubeX/bin/cubexd
-                break
-            fi
-        done
-
-        # 尝试拉取 sing-box 核心
-        if [ ! -f /opt/CubeX/bin/sing-box ]; then
-            SB_URL="https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/sing-box-linux-${ARCH}"
-            for MIRROR in "https://gh-proxy.com" "https://ghproxy.net" ""; do
-                FULL_SB_URL="${MIRROR:+$MIRROR/}$SB_URL"
-                if curl -4 --http1.1 -fsSL --connect-timeout 8 -m 60 -o /opt/CubeX/bin/sing-box "$FULL_SB_URL" 2>/dev/null && [ -s /opt/CubeX/bin/sing-box ]; then
-                    chmod 755 /opt/CubeX/bin/sing-box
-                    break
-                fi
-            done
-        fi
-        # 尝试拉取 mihomo 核心
-        if [ ! -f /opt/CubeX/bin/mihomo ]; then
-            MH_URL="https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/mihomo-linux-${ARCH}"
-            for MIRROR in "https://gh-proxy.com" "https://ghproxy.net" ""; do
-                FULL_MH_URL="${MIRROR:+$MIRROR/}$MH_URL"
-                if curl -4 --http1.1 -fsSL --connect-timeout 8 -m 60 -o /opt/CubeX/bin/mihomo "$FULL_MH_URL" 2>/dev/null && [ -s /opt/CubeX/bin/mihomo ]; then
-                    chmod 755 /opt/CubeX/bin/mihomo
-                    break
-                fi
-            done
-        fi
-    fi
-EOF
-fi
-
-# 增量升级校验：如宿主有更新的独立 cubexd 控制面二进制，无缝增量推送覆盖
-if [ -f "dist/cubexd-linux-${PVE_ARCH}" ]; then
-    echo -e "${BLUE}注入本地最新构建的控制面: dist/cubexd-linux-${PVE_ARCH}...${NC}"
-    pct push "$CT_ID" "dist/cubexd-linux-${PVE_ARCH}" /opt/CubeX/bin/cubexd -perms 755
-elif [ -f "/root/cubexd" ]; then
-    echo -e "${BLUE}注入宿主机最新控制面: /root/cubexd...${NC}"
-    pct push "$CT_ID" /root/cubexd /opt/CubeX/bin/cubexd -perms 755
-elif [ -f "/opt/cubex/bin/cubexd" ]; then
-    pct push "$CT_ID" /opt/cubex/bin/cubexd /opt/CubeX/bin/cubexd -perms 755
-fi
+REMOTE_EOF
+} > "${PVE_WORK_DIR}/verify-and-extract.sh"
+pct push "$CT_ID" "${PVE_WORK_DIR}/verify-and-extract.sh" /tmp/cubex-verify-and-extract.sh
+pct exec "$CT_ID" -- sh /tmp/cubex-verify-and-extract.sh "/tmp/${ZIP_NAME}"
+pct exec "$CT_ID" -- rm -f /tmp/cubex-verify-and-extract.sh
 
 pct exec "$CT_ID" -- sh -s << 'EOF'
 if [ ! -f /opt/CubeX/bin/cubexd ] || [ ! -s /opt/CubeX/bin/cubexd ]; then
@@ -591,7 +668,5 @@ PVECLI
     echo -e "  3. 点击【⚡ 一键全栈自愈】，CubeX 将自动完成策略路由表创建、Fake-IP 回指与 0 秒逃生编排！"
     echo -e "${GREEN}${BOLD}═════════════════════════════════════════════════════════════════${NC}\n"
 else
-    echo -e "${YELLOW}⚠️ 容器已就绪，但尚未下载到 CubeX 二进制文件。可通过命令手动推送:${NC}"
-    echo -e "  pct push ${CT_ID} dist/cubexd-linux-amd64 /opt/CubeX/bin/cubexd -perms 755"
-    echo -e "  pct exec ${CT_ID} -- rc-service cubexd start"
+    echo -e "${YELLOW}⚠️ 容器已就绪，但 CubeX 未启动。请使用带有效 SHA256SUMS 的完整发布 ZIP 重试；脚本不会推送散装二进制。${NC}"
 fi

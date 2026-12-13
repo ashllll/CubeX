@@ -41,13 +41,10 @@ type Manager struct {
 
 // NewManagerFromWorkDir derives theme and wallpaper storage paths from workDir dynamically.
 func NewManagerFromWorkDir(workDir string) (*Manager, error) {
-	workDir = strings.TrimSpace(workDir)
-	if workDir == "" {
-		workDir = config.ResolveDefaultWorkDir()
-	}
+	dataDir := config.ResolveStorageLayout(workDir).DataDir
 	return NewManager(
-		filepath.Join(workDir, "data", "themes"),
-		filepath.Join(workDir, "data", "wallpapers"),
+		filepath.Join(dataDir, "themes"),
+		filepath.Join(dataDir, "wallpapers"),
 	)
 }
 
@@ -55,10 +52,9 @@ func NewManagerFromWorkDir(workDir string) (*Manager, error) {
 func NewManager(baseDir, wallpapersDir string) (*Manager, error) {
 	baseDir = strings.TrimSpace(baseDir)
 	wallpapersDir = strings.TrimSpace(wallpapersDir)
-	defaultWorkDir := config.ResolveDefaultWorkDir()
 
 	if baseDir == "" {
-		baseDir = filepath.Join(defaultWorkDir, "data", "themes")
+		baseDir = filepath.Join(config.ResolveStorageLayout("").DataDir, "themes")
 	}
 	if wallpapersDir == "" {
 		cleanBase := filepath.Clean(baseDir)

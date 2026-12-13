@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -207,14 +208,26 @@ func EnsureStoreLayout(workDir string) (StoreLayout, error) {
 	if layout.Mode == StorageModeSingleStore {
 		legacyData := filepath.Join(layout.WorkDir, "data")
 		legacyEtc := filepath.Join(layout.WorkDir, "etc")
-		if snap, sErr := CreateMigrationSnapshot(layout.WorkDir); sErr == nil && snap != nil && len(snap.Files) > 0 {
-			layout.MigrationSnapshotPath = snap.SnapshotDir
+		// Snapshot once, immediately before copying the first missing file.
+		beforeCopy := func() error {
+			if layout.MigrationSnapshotPath != "" {
+				return nil
+			}
+			snap, err := CreateMigrationSnapshot(layout.WorkDir)
+			if err != nil {
+				return err
+			}
+			if snap != nil {
+				layout.MigrationSnapshotPath = snap.SnapshotDir
+			}
+			return nil
 		}
-		if filepath.Clean(legacyData) != filepath.Clean(layout.DataDir) && !isSymlink(legacyData) {
-			_ = copyMissingFiles(legacyData, layout.DataDir)
-		}
-		if filepath.Clean(legacyEtc) != filepath.Clean(layout.EtcDir) && !isSymlink(legacyEtc) {
-			_ = copyMissingFiles(legacyEtc, layout.EtcDir)
+		for _, pair := range [][2]string{{legacyData, layout.DataDir}, {legacyEtc, layout.EtcDir}} {
+			if pair[0] != pair[1] && !isSymlink(pair[0]) {
+				if err := copyMissingFiles(pair[0], pair[1], beforeCopy); err != nil {
+					return layout, err
+				}
+			}
 		}
 		if conflict := DetectDualPathConflict(layout.WorkDir); conflict != nil && conflict.HasConflict {
 			layout.Conflict = conflict
@@ -292,7 +305,7 @@ func CreateMigrationSnapshot(workDir string) (*MigrationSnapshot, error) {
 			return
 		}
 		_ = filepath.WalkDir(base, func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+			if err != nil || !d.Type().IsRegular() {
 				return nil
 			}
 			rel, relErr := filepath.Rel(base, path)
@@ -310,19 +323,25 @@ func CreateMigrationSnapshot(workDir string) (*MigrationSnapshot, error) {
 
 	ts := time.Now().UTC().Format("20060102-150405.000000000")
 	snapDir := filepath.Join(storeDir, "migrations", "pre-v10-"+ts)
-	if err := os.MkdirAll(snapDir, 0755); err != nil {
+	if err := os.MkdirAll(snapDir, 0700); err != nil {
 		return nil, err
 	}
 	if dirExists(legacyData) && !isSymlink(legacyData) {
-		_ = copyMissingFiles(legacyData, filepath.Join(snapDir, "data"))
+		if err := copyMissingFiles(legacyData, filepath.Join(snapDir, "data"), nil); err != nil {
+			return nil, err
+		}
 	}
 	if dirExists(legacyEtc) && !isSymlink(legacyEtc) {
-		_ = copyMissingFiles(legacyEtc, filepath.Join(snapDir, "etc"))
+		if err := copyMissingFiles(legacyEtc, filepath.Join(snapDir, "etc"), nil); err != nil {
+			return nil, err
+		}
 	}
 	legacyManifest := filepath.Join(layout.WorkDir, ManifestFileName)
 	if fileExists(legacyManifest) {
 		if rawMf, rErr := os.ReadFile(legacyManifest); rErr == nil {
-			_ = WriteFileAtomic(filepath.Join(snapDir, ManifestFileName), rawMf, 0644)
+			if err := WriteFileAtomic(filepath.Join(snapDir, ManifestFileName), rawMf, 0600); err != nil {
+				return nil, err
+			}
 			candidateFiles = append(candidateFiles, ManifestFileName)
 		}
 	}
@@ -541,28 +560,44 @@ func dirHasEntries(p string) bool {
 	return err == nil && len(entries) > 0
 }
 
-func copyMissingFiles(srcDir, dstDir string) error {
+func copyMissingFiles(srcDir, dstDir string, beforeCopy func() error) error {
 	if !dirExists(srcDir) {
 		return nil
 	}
+	srcAbs, err := filepath.Abs(srcDir)
+	if err != nil {
+		return err
+	}
+	dstAbs, err := filepath.Abs(dstDir)
+	if err != nil {
+		return err
+	}
+	if rel, err := filepath.Rel(srcAbs, dstAbs); err == nil && filepath.IsLocal(rel) {
+		return fmt.Errorf("migration destination %s is inside source %s", dstDir, srcDir)
+	}
 	return filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return err
 		}
 		rel, relErr := filepath.Rel(srcDir, path)
 		if relErr != nil || rel == "." {
 			return nil
 		}
 		target := filepath.Join(dstDir, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0755)
+		if d.IsDir() && isSymlink(target) {
+			return fmt.Errorf("migration destination is a symbolic link: %s", target)
 		}
-		if fileExists(target) {
+		if !d.Type().IsRegular() || fileExists(target) {
 			return nil
+		}
+		if beforeCopy != nil {
+			if err := beforeCopy(); err != nil {
+				return err
+			}
 		}
 		raw, readErr := os.ReadFile(path)
 		if readErr != nil {
-			return nil
+			return readErr
 		}
 		info, statErr := d.Info()
 		perm := os.FileMode(0644)

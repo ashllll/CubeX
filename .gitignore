@@ -1,3 +1,4 @@
+/.cubex-parallel/
 # Binaries and executable outputs
 *.exe
 *.exe~
@@ -63,6 +64,7 @@ oppo-dv-mkv*/
 Thumbs.db
 .idea/
 .vscode/
+dist/.build-*/
 dist/release/
 dist/docker/
 dist-fpk/

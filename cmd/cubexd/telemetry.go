@@ -1397,22 +1397,29 @@ func (s *Server) SetDeviceMode(ip, mode string) error {
 func (s *Server) TriggerSelfHeal() (string, error) {
 	ir := s.engMgr.GetIR()
 	result := security.AutoRemediateAll(ir)
-	s.engMgr.UpdateIR(ir)
+	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		return "", err
+	}
 
 	cached := s.hostMgr.GetCachedHostInfo()
 	hostCfg := s.hostMgr.GetConfig()
 	isROS := (cached != nil && cached.PlatformID == "routeros") || hostCfg.PlatformType == "routeros"
 
 	if isROS && s.rosMgr != nil && s.rosMgr.IsConnected() {
-		if _, err := s.rosMgr.CleanAndReapplyRouting(""); err == nil {
-			result.RemediatedItems = append(result.RemediatedItems, "MikroTik RouterOS 策略路由 table cubex 与 Netwatch 逃生探针已加固")
+		if _, err := s.rosMgr.CleanAndReapplyRouting(""); err != nil {
+			return "", err
 		}
+		result.RemediatedItems = append(result.RemediatedItems, "MikroTik RouterOS 策略路由 table cubex 与 Netwatch 逃生探针已加固")
 	} else if s.hostMgr != nil && hostCfg.Enabled && hostCfg.Host != "" {
-		_, _ = s.hostMgr.ApplyFirewall("permissive", true)
+		if _, err := s.hostMgr.ApplyFirewall("permissive", true); err != nil {
+			return "", err
+		}
 		result.RemediatedItems = append(result.RemediatedItems, "伴生宿主防火墙放行与回指路由已加固")
 	}
 
-	_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+	if _, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine()); err != nil {
+		return "", err
+	}
 
 	out := fmt.Sprintf("已成功完成 %d 项全链路自愈加固：\n", len(result.RemediatedItems))
 	for i, item := range result.RemediatedItems {

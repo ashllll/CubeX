@@ -72,6 +72,12 @@ func runEngineTestHelper() {
 			_ = json.NewEncoder(w).Encode(map[string]any{"proxies": map[string]any{}})
 		})
 		mux.HandleFunc("/proxies/", func(w http.ResponseWriter, r *http.Request) {
+			if path := os.Getenv("CUBEX_FAKE_RESTORED"); path != "" && r.Method == http.MethodPut && r.URL.Path == "/proxies/Proxy" {
+				var selection struct{ Name string }
+				if json.NewDecoder(r.Body).Decode(&selection) == nil {
+					_ = os.WriteFile(path, []byte(selection.Name), 0600)
+				}
+			}
 			w.WriteHeader(http.StatusNoContent)
 		})
 		mux.HandleFunc("/connections", func(w http.ResponseWriter, r *http.Request) {
@@ -677,10 +683,17 @@ func TestTriggerAllCoresDown_ClearsStateAndInvokesCallback(t *testing.T) {
 	}
 	var gotReason string
 	mgr.SetFaultCallbacks(func(reason string) {
+		_ = mgr.GetIR() // The fail-open callback reads the configured Fake-IP range.
 		gotReason = reason
 	}, nil)
 
-	mgr.triggerAllCoresDown("both cores failed")
+	mgr.mu.Lock()
+	notify := mgr.markAllCoresDownLocked("both cores failed")
+	mgr.mu.Unlock()
+	if notify == nil {
+		t.Fatal("missing failure notification")
+	}
+	notify()
 	if mgr.GetActiveEngine() != "" {
 		t.Fatalf("expected activeEngine cleared, got %q", mgr.GetActiveEngine())
 	}
@@ -691,6 +704,8 @@ func TestTriggerAllCoresDown_ClearsStateAndInvokesCallback(t *testing.T) {
 
 func setupFakeCoreBinaries(t *testing.T, workDir string) {
 	t.Helper()
+	// Mock cores inherit -race; its exit sleep is not part of the rollback deadline.
+	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 	exePath, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable failed: %v", err)
@@ -711,6 +726,10 @@ func setupFakeCoreBinaries(t *testing.T, workDir string) {
 	}
 	for _, name := range []string{"mihomo" + ext, "sing-box" + ext} {
 		dstPath := filepath.Join(binDir, name)
+		// Reuse the verified test executable so loading a fresh copy does not dominate rollback timing.
+		if os.Link(exePath, dstPath) == nil {
+			continue
+		}
 		if _, err := src.Seek(0, 0); err != nil {
 			t.Fatal(err)
 		}
@@ -748,6 +767,8 @@ func TestSwitchEngine_ProbeFailRollbackRestoresWithoutDeadlock(t *testing.T) {
 
 	t.Setenv("CUBEX_ENGINE_TEST_HELPER", "1")
 	t.Setenv("CUBEX_FAKE_MODE", "rollback-deadlock")
+	restored := filepath.Join(workDir, "selection")
+	t.Setenv("CUBEX_FAKE_RESTORED", restored)
 	t.Setenv("CUBEX_FAKE_CLASH_ADDR", clashAddr)
 
 	ir := schema.NewDefaultIR()
@@ -790,6 +811,9 @@ func TestSwitchEngine_ProbeFailRollbackRestoresWithoutDeadlock(t *testing.T) {
 	}
 	if !mgr.IsCoreReady() {
 		t.Fatalf("expected IsCoreReady() == true after successful rollback (GO-08)")
+	}
+	if choice, err := os.ReadFile(restored); err != nil || string(choice) != "DIRECT" {
+		t.Fatalf("rollback did not restore Proxy selection, got %q, %v", choice, err)
 	}
 }
 
@@ -964,3 +988,26 @@ func TestConcurrentSwitchEngineAndReload_SerializedWithoutRaceOrPostStopLeak(t *
 
 
 
+
+func TestIRWriteFailureKeepsPublishedVersion(t *testing.T) {
+	t.Setenv("CUBEX_STORE_DIR", t.TempDir())
+	m := NewManager(t.TempDir(), schema.NewDefaultIR())
+	m.Stop()
+	before := m.GetIR()
+	version := m.irVersion.Load()
+	path := filepath.Join(m.storageLayout().DataDir, "config.ir.json")
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ir := before.Clone()
+	ir.Network.QUICPolicy = "block"
+	if err := m.UpdateIRWithErr(ir); err == nil {
+		t.Fatal("expected rename failure")
+	}
+	if m.irVersion.Load() != version || m.GetIR().Network.QUICPolicy != before.Network.QUICPolicy {
+		t.Fatal("failed update published the new version")
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
 
@@ -60,7 +61,7 @@ type connDelta struct {
 
 // MonthlyLedger 纯 Go 轻量、极简、无 CGO 依赖的当月代理出站累计流量账本
 type MonthlyLedger struct {
-	workDir string
+	dataDir string
 
 	uplink   atomic.Uint64
 	downlink atomic.Uint64
@@ -72,8 +73,10 @@ type MonthlyLedger struct {
 	connMu    sync.Mutex
 	connBytes map[string]connDelta
 
-	timeNow func() time.Time
-	stopCh  chan struct{}
+	timeNow  func() time.Time
+	stopCh   chan struct{}
+	done     chan struct{}
+	stopOnce sync.Once
 }
 
 func (l *MonthlyLedger) now() time.Time {
@@ -86,7 +89,7 @@ func (l *MonthlyLedger) now() time.Time {
 // NewMonthlyLedger 创建并初始化当月流量账本
 func NewMonthlyLedger(workDir string) *MonthlyLedger {
 	l := &MonthlyLedger{
-		workDir:   workDir,
+		done:      make(chan struct{}),
 		timeNow:   time.Now,
 		connBytes: make(map[string]connDelta, 256),
 		stopCh:    make(chan struct{}),
@@ -96,7 +99,10 @@ func NewMonthlyLedger(workDir string) *MonthlyLedger {
 	l.currMonth = fmt.Sprintf("%04d-%02d", n.Year(), int(n.Month()))
 	l.lastReset = n.Unix()
 
-	l.loadFromDisk()
+	if workDir != "" {
+		l.dataDir = config.ResolveStorageLayout(workDir).DataDir
+		l.loadFromDisk(filepath.Join(workDir, "data"))
+	}
 
 	// 启动后台 1 分钟低频跨月巡检与 5 分钟定时刷盘协程
 	go l.backgroundWorker()
@@ -105,18 +111,25 @@ func NewMonthlyLedger(workDir string) *MonthlyLedger {
 }
 
 // loadFromDisk 从 data/traffic_monthly.json 加载持久化数据
-func (l *MonthlyLedger) loadFromDisk() {
-	if l.workDir == "" {
-		return
-	}
-	filePath := filepath.Join(l.workDir, "data", "traffic_monthly.json")
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return
-	}
-
+func (l *MonthlyLedger) loadFromDisk(legacyDir string) {
 	var rec MonthlyRecord
-	if err := json.Unmarshal(data, &rec); err != nil {
+	for _, dir := range []string{l.dataDir, legacyDir} {
+		raw, err := os.ReadFile(filepath.Join(dir, "traffic_monthly.json"))
+		var candidate MonthlyRecord
+		if err != nil || json.Unmarshal(raw, &candidate) != nil {
+			continue
+		}
+		if _, err := time.Parse("2006-01", candidate.YearMonth); err != nil {
+			continue
+		}
+		if rec.YearMonth == "" || candidate.UpdatedAt > rec.UpdatedAt {
+			rec = candidate
+		}
+		if legacyDir == l.dataDir {
+			break
+		}
+	}
+	if rec.YearMonth == "" {
 		return
 	}
 
@@ -148,7 +161,7 @@ func (l *MonthlyLedger) checkMonthRolloverLocked(now time.Time) bool {
 	oldDown := l.downlink.Load()
 
 	// 1. 自动归档旧月历史记录至 data/traffic_history_YYYY-MM.json，保障账目可追溯
-	if l.workDir != "" && oldMonth != "" && (oldUp > 0 || oldDown > 0) {
+	if l.dataDir != "" && oldMonth != "" && (oldUp > 0 || oldDown > 0) {
 		historyRec := MonthlyRecord{
 			YearMonth: oldMonth,
 			Uplink:    oldUp,
@@ -158,7 +171,7 @@ func (l *MonthlyLedger) checkMonthRolloverLocked(now time.Time) bool {
 			UpdatedAt: now.Unix(),
 		}
 		if histData, err := json.MarshalIndent(historyRec, "", "  "); err == nil {
-			histFile := filepath.Join(l.workDir, "data", fmt.Sprintf("traffic_history_%s.json", oldMonth))
+			histFile := filepath.Join(l.dataDir, fmt.Sprintf("traffic_history_%s.json", oldMonth))
 			_ = schema.WriteFileAtomicSecure(histFile, histData)
 		}
 	}
@@ -297,7 +310,7 @@ func (l *MonthlyLedger) Flush() error {
 
 // saveToDiskLocked 内部保存方法（调用方持有 monthMu）
 func (l *MonthlyLedger) saveToDiskLocked() error {
-	if l.workDir == "" {
+	if l.dataDir == "" {
 		return nil
 	}
 	up := l.uplink.Load()
@@ -317,13 +330,12 @@ func (l *MonthlyLedger) saveToDiskLocked() error {
 		return err
 	}
 
-	dir := filepath.Join(l.workDir, "data")
-	_ = os.MkdirAll(dir, 0700)
-	return schema.WriteFileAtomicSecure(filepath.Join(dir, "traffic_monthly.json"), data)
+	return schema.WriteFileAtomicSecure(filepath.Join(l.dataDir, "traffic_monthly.json"), data)
 }
 
 // backgroundWorker 后台 1 分钟跨月巡检及 5 分钟定时刷盘
 func (l *MonthlyLedger) backgroundWorker() {
+	defer close(l.done)
 	ticker := time.NewTicker(1 * time.Minute)
 	defer ticker.Stop()
 	flushTicks := 0
@@ -350,11 +362,8 @@ func (l *MonthlyLedger) backgroundWorker() {
 
 // Close 停止后台定时器并执行最终落盘
 func (l *MonthlyLedger) Close() {
-	select {
-	case <-l.stopCh:
-	default:
-		close(l.stopCh)
-	}
+	l.stopOnce.Do(func() { close(l.stopCh) })
+	<-l.done
 }
 
 func formatBytesHuman(b uint64) string {

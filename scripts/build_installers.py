@@ -165,6 +165,7 @@ if [ -n "$CUSTOM_PKG" ]; then
         msg "${{RED}}❌ 指定的离线安装包不存在、不可读或为空: $CUSTOM_PKG${{NC}}" >&2
         exit 1
     fi
+    msg "${{YELLOW}}⚠️ 使用了用户显式指定的离线包；未提供独立 SHA256 时，此包仅通过格式检查，未经 SHA256 验证。${{NC}}"
 fi
 
 [ -z "$CUSTOM_VER" ] && CUSTOM_VER="${{CUBEX_VERSION:-}}"

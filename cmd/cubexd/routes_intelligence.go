@@ -884,7 +884,11 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 				ForceProxyDomains:  cleanSpec.ForceProxyDomains,
 				ForceRejectDomains: cleanSpec.ForceRejectDomains,
 			}
-			s.engMgr.UpdateIR(ir)
+			if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
+				return
+			}
 		}
 	}
 

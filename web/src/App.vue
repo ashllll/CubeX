@@ -4269,8 +4269,8 @@ const fetchAutoPilotStatus = async () => {
 
 const topbarStatusText = computed(() => {
   try {
-    if (isFailOpenActive.value) {
-      return '⚠️ 故障保底不断网模式已启动（国内正常使用）'
+    if (autopilotStatus.value?.fail_open?.last_error || isFailOpenActive.value) {
+      return autopilotStatus.value.fail_open.status_text
     }
     const uptimeSec = Number(systemOverview.value?.uptime_seconds || 0)
     const heals = Number(systemOverview.value?.auto_healed_count || 0) + Number(autopilotStatus.value?.circuit_breaker?.quarantined_count || 0)
@@ -4487,8 +4487,10 @@ const cockpitStatusTiles = computed(() => {
   let failSafe = { dotColor: 'var(--cbx-text-muted)', text: '状态同步中' }
   if (!isBackendOnline.value) {
     failSafe = { dotColor: 'var(--cbx-danger-fg)', text: '控制台离线' }
+  } else if (autopilotStatus.value?.fail_open?.last_error) {
+    failSafe = { dotColor: 'var(--cbx-danger-fg)', text: autopilotStatus.value.fail_open.status_text }
   } else if (isFailOpenActive.value) {
-    failSafe = { dotColor: 'var(--cbx-warn-fg)', text: '已开启直连逃生' }
+    failSafe = { dotColor: 'var(--cbx-warn-fg)', text: autopilotStatus.value.fail_open.status_text }
   } else if (healthRadarLoaded.value && healthRadar.value?.metrics?.failover) {
     const fo = healthRadar.value.metrics.failover
     failSafe = {

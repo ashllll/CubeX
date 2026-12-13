@@ -280,12 +280,16 @@ func NewManager(workDir string, initialIR *schema.ConfigIR) *Manager {
 
 	}
 
+	return newManagerWithIR(workDir, initialIR, bootLKG)
+}
+
+func newManagerWithIR(workDir string, initialIR, bootLKG *schema.ConfigIR) *Manager {
 	apiAddr := config.ResolveClashAPIBase(initialIR.Network.ClashAPIPort)
 	now := time.Now()
 
 	mgr := &Manager{
 
-		ir: initialIR,
+		ir: initialIR.Clone(),
 
 		lastKnownGoodIR: bootLKG,
 
@@ -758,42 +762,33 @@ func (m *Manager) GetIR() *schema.ConfigIR {
 
 }
 
-// UpdateIRWithErr safely updates the configuration IR in memory, increments irVersion,
-// immediately invalidates stale precompiled configs under lock, persists atomically to disk,
-// and asynchronously prewarms the standby engine for the new irVersion.
+// UpdateIRWithErr publishes a new IR and invalidates the standby cache only after the atomic write succeeds.
 func (m *Manager) UpdateIRWithErr(newIR *schema.ConfigIR) error {
 	if newIR == nil {
 		return fmt.Errorf("cannot update engine with nil ConfigIR")
 	}
 
 	m.mu.Lock()
-	curVer := m.irVersion.Add(1)
-
-	m.precompiledMu.Lock()
-	m.precompiledConfig = make(map[schema.EngineType][]byte)
-	m.precompiledMu.Unlock()
-
 	cloned := newIR.Clone()
 	if cloned.Meta.ActiveEngine == "" && m.activeEngine != "" {
 		cloned.Meta.ActiveEngine = schema.NormalizeEngineType(m.activeEngine)
 	} else if cloned.Meta.ActiveEngine != "" {
 		cloned.Meta.ActiveEngine = schema.NormalizeEngineType(cloned.Meta.ActiveEngine)
 	}
+	data, err := json.MarshalIndent(cloned, "", "  ")
+	if err == nil {
+		err = schema.WriteFileAtomicSecure(filepath.Join(m.storageLayout().DataDir, "config.ir.json"), data)
+	}
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	m.precompiledMu.Lock()
+	curVer := m.irVersion.Add(1)
 	m.ir = cloned
-
-	layout := m.storageLayout()
-	_ = os.MkdirAll(layout.DataDir, 0700)
-	var persistErr error
-	if data, err := json.MarshalIndent(cloned, "", "  "); err != nil {
-		persistErr = err
-	} else if err := schema.WriteFileAtomicSecure(filepath.Join(layout.DataDir, "config.ir.json"), data); err != nil {
-		persistErr = err
-	}
+	m.precompiledConfig = make(map[schema.EngineType][]byte)
+	m.precompiledMu.Unlock()
 	m.mu.Unlock()
-
-	if persistErr != nil {
-		return persistErr
-	}
 
 	netutil.SafeGo("PrewarmStandbyVersion", func() {
 		m.prewarmStandbyVersion(curVer)
@@ -1865,7 +1860,8 @@ func (m *Manager) rollback(eng schema.EngineType, etcDir string, snapshot map[st
 	return false
 }
 
-func (m *Manager) triggerAllCoresDown(reason string) {
+// markAllCoresDownLocked returns the notification to run after releasing m.mu.
+func (m *Manager) markAllCoresDownLocked(reason string) func() {
 	m.coreReady.Store(false)
 	m.activeEngine = ""
 	m.currentProc = nil
@@ -1875,9 +1871,10 @@ func (m *Manager) triggerAllCoresDown(reason string) {
 	m.cbMu.RLock()
 	cb := m.onAllCoresDown
 	m.cbMu.RUnlock()
-	if cb != nil {
-		cb(reason)
+	if cb == nil {
+		return nil
 	}
+	return func() { cb(reason) }
 }
 
 // ReloadActiveEngine atomically reloads the currently active engine under switchMu/mu without TOCTOU races.
@@ -1948,6 +1945,7 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		Timestamp: startTime,
 	}
 
+	var notifyFailure func()
 	defer func() {
 		m.switching.Store(false)
 		if res.Success {
@@ -1957,6 +1955,9 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 			m.switchingGraceDeadline.Store(0)
 		}
 		m.mu.Unlock()
+		if notifyFailure != nil {
+			notifyFailure()
+		}
 	}()
 
 	if fromEngine != "" && m.currentProc != nil {
@@ -2195,7 +2196,7 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		if fromEngine != "" && m.rollback(fromEngine, etcDir, snapshot, rollbackPrev) {
 			res.RolledBack = true
 		} else {
-			m.triggerAllCoresDown(res.ErrorMessage)
+			notifyFailure = m.markAllCoresDownLocked(res.ErrorMessage)
 		}
 		res.Success = false
 		res.LifecycleState = m.GetLifecycleState()
@@ -2239,7 +2240,7 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		if fromEngine != "" && m.rollback(fromEngine, etcDir, snapshot, rollbackPrev) {
 			res.RolledBack = true
 		} else {
-			m.triggerAllCoresDown(res.ErrorMessage)
+			notifyFailure = m.markAllCoresDownLocked(res.ErrorMessage)
 		}
 		res.Success = false
 		res.LifecycleState = m.GetLifecycleState()

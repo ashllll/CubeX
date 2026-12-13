@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/zyeyefyass/CubeX/internal/config"
 )
 
 const (
@@ -64,7 +66,7 @@ func NewPortableAuthGuard(workDir string) *PortableAuthGuard {
 		attempts: make(map[string]*failRecord, 64),
 	}
 	if strings.TrimSpace(workDir) != "" {
-		g.filePath = filepath.Join(workDir, "data", "portable_export.json")
+		g.filePath = filepath.Join(config.ResolveStorageLayout(workDir).DataDir, "portable_export.json")
 	}
 	g.loadOrInit()
 	return g

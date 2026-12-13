@@ -99,9 +99,14 @@ func TestV1024_SubAutoUpdateToggleAndCronSkip(t *testing.T) {
 	}
 
 	// Manual UpdateAllSubscriptions still syncs enabled sub even when auto_update=false
-	_, _, err = srv.UpdateAllSubscriptions()
-	if err != nil {
-		t.Fatalf("manual UpdateAllSubscriptions failed: %v", err)
+	mgr.Stop() // Exercise persistence and a rejected reload without starting a real core.
+	n, _, err := srv.UpdateAllSubscriptions()
+	if n != 1 || err == nil || !strings.Contains(err.Error(), "engine manager is stopping") {
+		t.Fatalf("expected one fetch and a rejected reload, got %d, %v", n, err)
+	}
+	nodes := collectSubProxies(mgr.GetIR().Proxies, "sub_lock")
+	if len(nodes) != 1 || nodes[0].Server != "198.51.100.77" {
+		t.Fatal("manual refresh did not persist the new node")
 	}
 	if atomic.LoadInt32(&hits) != 1 {
 		t.Fatalf("expected manual sync to fetch sub once, got hits=%d", hits)

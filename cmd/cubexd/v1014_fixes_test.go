@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,11 +27,12 @@ func TestV1014_PublicNodeServerAndSuspectLowDelayMarking(t *testing.T) {
 		}
 	}
 
-	var fakeDelay int = 2
+	var fakeDelay atomic.Int64
+	fakeDelay.Store(2)
 	clashSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/proxies/") && strings.HasSuffix(r.URL.Path, "/delay"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"delay": fakeDelay})
+			_ = json.NewEncoder(w).Encode(map[string]any{"delay": fakeDelay.Load()})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -58,7 +60,7 @@ func TestV1014_PublicNodeServerAndSuspectLowDelayMarking(t *testing.T) {
 		t.Fatalf("expected private node with 2ms to stay ok, got %+v", resPriv)
 	}
 
-	fakeDelay = 48
+	fakeDelay.Store(48)
 	resNormal := srv.executeNodeRealDelayProbe(pubNode, clashPort, "")
 	if resNormal.Delay != 48 || resNormal.Status != "ok" {
 		t.Fatalf("expected public node with 48ms to stay ok, got %+v", resNormal)
@@ -66,7 +68,7 @@ func TestV1014_PublicNodeServerAndSuspectLowDelayMarking(t *testing.T) {
 }
 
 func TestV1014_SmartPingPrefersRealNodeOverSuspectLowDelay(t *testing.T) {
-	var switchedTo string
+	var switchedTo atomic.Value
 	clashSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "Bad-Active"):
@@ -79,7 +81,7 @@ func TestV1014_SmartPingPrefersRealNodeOverSuspectLowDelay(t *testing.T) {
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/proxies/"):
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			switchedTo = body["name"]
+			switchedTo.Store(body["name"])
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -121,7 +123,11 @@ func TestV1014_SmartPingPrefersRealNodeOverSuspectLowDelay(t *testing.T) {
 		if g.Name == "🌐 其它自动" || g.Name == "PROXY" {
 			verifiedGroup = true
 			if g.Now != "Real-65ms" {
-				t.Fatalf("expected SmartPing group %s to prefer Real-65ms over Suspect-2ms, got %q (clashPUT=%q)", g.Name, g.Now, switchedTo)
+				var switched string
+				if value := switchedTo.Load(); value != nil {
+					switched = value.(string)
+				}
+				t.Fatalf("expected SmartPing group %s to prefer Real-65ms over Suspect-2ms, got %q (clashPUT=%q)", g.Name, g.Now, switched)
 			}
 		}
 	}

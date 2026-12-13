@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/netutil"
 )
 
@@ -72,7 +73,7 @@ const BaseSystemPrompt = `你是 CubeX 智能网关 Copilot，由阿里云通义
 func NewCopilot(rootDir string, compiler, inspector, telemetry any, reloadFn func() error) *Copilot {
 	c := &Copilot{
 		rootDir:    rootDir,
-		configFile: filepath.Join(rootDir, "data", "ai-config.json"),
+		configFile: filepath.Join(config.ResolveStorageLayout(rootDir).DataDir, "ai-config.json"),
 		compiler:   compiler,
 		inspector:  inspector,
 		telemetry:  telemetry,

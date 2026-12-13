@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"time"
 
+	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
 
@@ -34,7 +36,7 @@ func NewManager(rootDir string) *Manager {
 
 // ExportBackup packs all configuration states into a single BackupData struct.
 func (m *Manager) ExportBackup(version string) (*BackupData, error) {
-	dataDir := filepath.Join(m.rootDir, "data")
+	dataDir := config.ResolveStorageLayout(m.rootDir).DataDir
 
 	b := &BackupData{
 		Version:   version,
@@ -140,13 +142,25 @@ func (m *Manager) ExportDesensitizedBackup(version string) (*BackupData, error) 
 	return b, nil
 }
 
+// DecodeBackupIR rejects empty or unrelated JSON before any live files are replaced.
+func DecodeBackupIR(payload []byte) (*schema.ConfigIR, error) {
+	var ir schema.ConfigIR
+	if err := json.Unmarshal(payload, &ir); err != nil {
+		return nil, err
+	}
+	if reflect.ValueOf(ir).IsZero() {
+		return nil, fmt.Errorf("empty backup configuration")
+	}
+	return &ir, nil
+}
+
 // ImportBackup parses and restores configuration states from a BackupData struct.
 func (m *Manager) ImportBackup(b *BackupData) error {
 	if b == nil || (len(b.IR) == 0 && len(b.State) == 0) {
 		return fmt.Errorf("无效的备份文件：缺失核心配置状态")
 	}
 
-	dataDir := filepath.Join(m.rootDir, "data")
+	dataDir := config.ResolveStorageLayout(m.rootDir).DataDir
 	if err := os.MkdirAll(dataDir, 0755); err != nil {
 		return fmt.Errorf("无法创建数据目录: %w", err)
 	}

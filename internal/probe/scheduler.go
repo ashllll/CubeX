@@ -15,42 +15,44 @@ import (
 
 // SchedulerConfig defines parameters for closed-loop EWMA route arbitration.
 type SchedulerConfig struct {
-	ClashAPIBase      string        // e.g. "http://127.0.0.1:9090"
-	ClashAPISecret    string        // optional Bearer Token
-	ProbeTargetURL    string        // default "https://www.gstatic.com/generate_204"
-	TickInterval      time.Duration // scheduling cycle, default 12s
-	ProbeTimeout      time.Duration // per-node probe timeout, default 2500ms
-	MaxConcurrency    int           // maximum concurrent active probes, default 4 (keeps memory ~35MB)
-	HotStandbyCount   int           // T1 hot-standby top candidates count, default 3
-	ColdBatchSize     int           // T2 cold-pool sweep count per tick, default 2
-	SwitchMarginMs    int           // proactive absolute improvement margin, default 25ms
-	SwitchMarginRatio float64       // proactive relative improvement ratio, default 0.18 (18%)
-	SwitchCooldown    time.Duration // per-group proactive switch cooldown, default 60s
-	ManagedGroups     []string      // explicit groups to manage (empty = auto-detect non-excluded URLTest/Fallback groups only)
-	ReadinessCheck    func() bool   // optional startup readiness gate; skips probing cleanly until true
-	StartupGrace      time.Duration // grace period suppressing transient startup connection errors (default 30s)
+	ClashAPIBase      string          // e.g. "http://127.0.0.1:9090"
+	ClashAPISecret    string          // optional Bearer Token
+	ProbeTargetURL    string          // default "https://www.gstatic.com/generate_204"
+	TickInterval      time.Duration   // scheduling cycle, default 12s
+	ProbeTimeout      time.Duration   // per-node probe timeout, default 2500ms
+	MaxConcurrency    int             // maximum concurrent active probes, default 4 (keeps memory ~35MB)
+	HotStandbyCount   int             // T1 hot-standby top candidates count, default 3
+	ColdBatchSize     int             // T2 cold-pool sweep count per tick, default 2
+	SwitchMarginMs    int             // proactive absolute improvement margin, default 25ms
+	SwitchMarginRatio float64         // proactive relative improvement ratio, default 0.18 (18%)
+	SwitchCooldown    time.Duration   // per-group proactive switch cooldown, default 60s
+	ManagedGroups     []string        // explicit groups to manage (empty = auto-detect non-excluded URLTest/Fallback groups only)
+	FallbackGroups    func() []string // names of fallback selectors in the active sing-box IR
+	ReadinessCheck    func() bool     // optional startup readiness gate; skips probing cleanly until true
+	StartupGrace      time.Duration   // grace period suppressing transient startup connection errors (default 30s)
 }
 
 // SwitchEvent records an audited closed-loop proxy routing transition.
 type SwitchEvent struct {
-	Timestamp time.Time `json:"timestamp"`
-	Group     string    `json:"group"`
-	FromNode  string    `json:"from_node"`
-	ToNode    string    `json:"to_node"`
-	Reason    string    `json:"reason"`
-	Emergency bool      `json:"emergency"`
+	Timestamp        time.Time `json:"timestamp"`
+	Group            string    `json:"group"`
+	FromNode         string    `json:"from_node"`
+	ToNode           string    `json:"to_node"`
+	Reason           string    `json:"reason"`
+	Emergency        bool      `json:"emergency"`
+	PriorityFallback bool      `json:"priority_fallback,omitempty"` // keep connections using shared members intact
 }
 
 // EWMAScheduler provides microsecond-precision adaptive closed-loop route optimization.
 type EWMAScheduler struct {
-	cfg            SchedulerConfig
-	ewma           *EWMAManager
-	api            *clashapi.Client
-	sem            chan struct{}
-	mu            sync.Mutex
-	coldCursors   map[string]int       // tracks ring cursor position per policy group
-	groupSwitchAt map[string]time.Time // tracks last switch timestamp per policy group
-	penalizedUntil map[string]time.Time // tracks temporary blackhole penalty expiration per node (default 300s)
+	cfg              SchedulerConfig
+	ewma             *EWMAManager
+	api              *clashapi.Client
+	sem              chan struct{}
+	mu               sync.Mutex
+	coldCursors      map[string]int       // tracks ring cursor position per policy group
+	groupSwitchAt    map[string]time.Time // tracks last switch timestamp per policy group
+	penalizedUntil   map[string]time.Time // tracks temporary blackhole penalty expiration per node (default 300s)
 	pausedUntil      atomic.Int64         // kernel switchover silence barrier timestamp (UnixNano)
 	startedAt        time.Time
 	consecutiveFails int
@@ -236,6 +238,7 @@ func (s *EWMAScheduler) runSingleCycle(ctx context.Context) {
 	if len(proxies) == 0 {
 		return
 	}
+	fallbackSamples := s.runFallbackCycle(ctx, proxies)
 
 	// Step 1: Collect managed groups and build deduplicated nodes to probe
 	targetGroups := s.filterManagedGroups(proxies)
@@ -280,8 +283,11 @@ func (s *EWMAScheduler) runSingleCycle(ctx context.Context) {
 				return
 			}
 
-			delayMs, ok := s.probeNodeDelay(ctx, node)
-			s.ewma.RecordSample(node, delayMs, ok)
+			result, sampled := fallbackSamples[node]
+			if !sampled {
+				result.delayMs, result.healthy = s.probeNodeDelay(ctx, node)
+			}
+			s.ewma.RecordSample(node, result.delayMs, result.healthy)
 		}(nodeName)
 	}
 	wg.Wait()
@@ -393,7 +399,7 @@ func (s *EWMAScheduler) EvaluateAndSwitchGroup(ctx context.Context, groupName, c
 		if err := s.switchClashGroup(ctx, groupName, best.NodeName); err != nil {
 			s.logErrorThrottled(fmt.Sprintf("紧急切换策略组 [%s -> %s] 失败", groupName, best.NodeName), err)
 		} else {
-			s.recordSwitch(groupName, currentActive, best.NodeName, reason, true)
+			s.recordSwitch(groupName, currentActive, best.NodeName, reason, true, false)
 		}
 		return
 	}
@@ -420,11 +426,11 @@ func (s *EWMAScheduler) EvaluateAndSwitchGroup(ctx context.Context, groupName, c
 	if err := s.switchClashGroup(ctx, groupName, best.NodeName); err != nil {
 		s.logErrorThrottled(fmt.Sprintf("主动优化切换策略组 [%s -> %s] 失败", groupName, best.NodeName), err)
 	} else {
-		s.recordSwitch(groupName, currentActive, best.NodeName, reason, false)
+		s.recordSwitch(groupName, currentActive, best.NodeName, reason, false, false)
 	}
 }
 
-func (s *EWMAScheduler) recordSwitch(group, from, to, reason string, emergency bool) {
+func (s *EWMAScheduler) recordSwitch(group, from, to, reason string, emergency, priorityFallback bool) {
 	s.mu.Lock()
 	s.groupSwitchAt[group] = time.Now()
 	s.mu.Unlock()
@@ -432,12 +438,13 @@ func (s *EWMAScheduler) recordSwitch(group, from, to, reason string, emergency b
 	s.ewma.MarkGroupSwitched(to)
 	if s.onSwitch != nil {
 		s.onSwitch(SwitchEvent{
-			Timestamp: time.Now(),
-			Group:     group,
-			FromNode:  from,
-			ToNode:    to,
-			Reason:    reason,
-			Emergency: emergency,
+			Timestamp:        time.Now(),
+			Group:            group,
+			FromNode:         from,
+			ToNode:           to,
+			Reason:           reason,
+			Emergency:        emergency,
+			PriorityFallback: priorityFallback,
 		})
 	}
 }
@@ -474,6 +481,7 @@ func isExcludedFromEWMA(name string) bool {
 }
 
 func (s *EWMAScheduler) filterManagedGroups(proxies map[string]clashProxyItem) []clashProxyItem {
+	fallbacks := s.fallbackGroups(proxies)
 	managedSet := make(map[string]struct{}, len(s.cfg.ManagedGroups))
 	for _, g := range s.cfg.ManagedGroups {
 		managedSet[g] = struct{}{}
@@ -481,6 +489,9 @@ func (s *EWMAScheduler) filterManagedGroups(proxies map[string]clashProxyItem) [
 
 	out := make([]clashProxyItem, 0, 4)
 	for name, item := range proxies {
+		if fallbacks[name] {
+			continue
+		}
 		if isExcludedFromEWMA(name) {
 			continue
 		}
@@ -666,7 +677,7 @@ func (s *EWMAScheduler) PenalizeAndRotateNode(nodeName, reason string, cooldown 
 			s.logErrorThrottled(fmt.Sprintf("被动熔断切换策略组 [%s -> %s] 失败", g.Name, chosen), err)
 			continue
 		}
-		s.recordSwitch(g.Name, nodeName, chosen, reason, true)
+		s.recordSwitch(g.Name, nodeName, chosen, reason, true, false)
 		rotatedGroups = append(rotatedGroups, g.Name)
 		if nextNode == "" {
 			nextNode = chosen
@@ -756,11 +767,10 @@ func (s *EWMAScheduler) PenalizeAndRotateActive(reason string) (prevNode, nextNo
 			if err := s.switchClashGroup(ctx, g.Name, nextNode); err != nil {
 				s.logErrorThrottled(fmt.Sprintf("黑洞惩罚切换策略组 [%s -> %s] 失败", g.Name, nextNode), err)
 			} else {
-				s.recordSwitch(g.Name, g.Now, nextNode, reason, true)
+				s.recordSwitch(g.Name, g.Now, nextNode, reason, true, false)
 			}
 			break
 		}
 	}
 	return prevNode, nextNode
 }
-

@@ -467,7 +467,10 @@ func (s *Server) handleSubAdd(w http.ResponseWriter, r *http.Request) {
 
 	schema.SyncAllStrategyGroups(ir)
 
-	s.engMgr.UpdateIR(ir)
+	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	// Re-trigger compilation for active engine
 	resp := map[string]any{
@@ -627,7 +630,10 @@ func (s *Server) handleSubBatchAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	if addedCount > 0 {
 		schema.SyncAllStrategyGroups(ir)
-		s.engMgr.UpdateIR(ir)
+		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		s.reloadActiveEngineWithNotice("批量订阅已保存", resp)
 		s.scheduleBackgroundSubNodesProbe(addedIDs)
 	}
@@ -728,7 +734,10 @@ func (s *Server) handleSubDelete(w http.ResponseWriter, r *http.Request) {
 
 	}
 
-	s.engMgr.UpdateIR(ir)
+	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	if s.subSnapshots != nil {
 		_ = s.subSnapshots.DeleteSubSnapshots(req.ID)
@@ -778,7 +787,10 @@ func (s *Server) handleSubToggle(w http.ResponseWriter, r *http.Request) {
 
 	schema.SyncAllStrategyGroups(ir)
 
-	s.engMgr.UpdateIR(ir)
+	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
 
@@ -909,7 +921,10 @@ func (s *Server) handleNodeAdd(w http.ResponseWriter, r *http.Request) {
 
 	schema.SyncAllStrategyGroups(ir)
 
-	s.engMgr.UpdateIR(ir)
+	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	resp := map[string]any{
 		"ok":   true,
@@ -1052,7 +1067,10 @@ func (s *Server) handleNodeBatchAdd(w http.ResponseWriter, r *http.Request) {
 
 		schema.SyncAllStrategyGroups(ir)
 
-		s.engMgr.UpdateIR(ir)
+		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 
 		_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
 
@@ -1135,7 +1153,10 @@ func (s *Server) handleNodeDelete(w http.ResponseWriter, r *http.Request) {
 
 	}
 
-	s.UpdateIRAndReload(ir, 50*time.Millisecond)
+	if err := s.UpdateIRAndReload(ir, 50*time.Millisecond); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	sendJSON(w, map[string]any{"ok": true, "deleted_name": req.Name})
 
@@ -1194,7 +1215,10 @@ func (s *Server) handleGroupSelect(w http.ResponseWriter, r *http.Request) {
 
 	if updated {
 
-		s.engMgr.UpdateIR(ir)
+		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 
 		clashPort := ir.Network.ClashAPIPort
 		if clashPort <= 0 {
@@ -1280,7 +1304,10 @@ func (s *Server) handleMinimalGroupsToggle(w http.ResponseWriter, r *http.Reques
 	ir := s.engMgr.GetIR()
 	ir.Meta.MinimalGroups = req.MinimalGroups
 	schema.SyncAllStrategyGroups(ir)
-	s.engMgr.UpdateIR(ir)
+	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	notice := "已恢复标准全量地区与业务策略分组"
 	if req.MinimalGroups {
@@ -1453,7 +1480,10 @@ func (s *Server) handleCustomGroupAdd(w http.ResponseWriter, r *http.Request) {
 
 	}
 
-	s.engMgr.UpdateIR(ir)
+	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	resp := map[string]any{"ok": true, "group": newGroup}
 	s.reloadActiveEngineWithNotice("策略组已保存", resp)
@@ -1586,11 +1616,17 @@ func (s *Server) handleSubEdit(w http.ResponseWriter, r *http.Request) {
 
 		if changedName {
 			schema.SyncAllStrategyGroups(ir)
-			s.engMgr.UpdateIR(ir)
+			if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 			s.reloadActiveEngineWithNotice("订阅信息已保存", resp)
 			resp["name"] = ir.Subscriptions[subIdx].Name
 		} else if changedAuto {
-			s.engMgr.UpdateIR(ir)
+			if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 		}
 
 		sendJSON(w, resp)
@@ -1690,7 +1726,10 @@ func (s *Server) handleSubEdit(w http.ResponseWriter, r *http.Request) {
 
 	schema.SyncAllStrategyGroups(ir)
 
-	s.engMgr.UpdateIR(ir)
+	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	resp := map[string]any{
 		"ok":         true,
@@ -1756,7 +1795,10 @@ func (s *Server) handleCustomGroupDelete(w http.ResponseWriter, r *http.Request)
 
 	ir.Rules = newRules
 
-	s.UpdateIRAndReload(ir, 50*time.Millisecond)
+	if err := s.UpdateIRAndReload(ir, 50*time.Millisecond); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	sendJSON(w, map[string]any{"ok": true, "deleted_group": req.Name})
 
@@ -1841,12 +1883,13 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		subFound = true
 		if !nextSubs[i].Enabled || nextSubs[i].URL == "" {
-			continue
+			sendJSON(w, map[string]any{"ok": true, "status": "skipped", "total_nodes": len(ir.Proxies)})
+			return
 		}
 
 		res, err := fetcher.FetchWithContext(r.Context(), nextSubs[i].URL)
 		if err == nil && res != nil && res.NodeCount > 0 && len(res.Nodes) > 0 {
-			if !req.Force && oldSubCount >= 10 && len(res.Nodes) < int(float64(oldSubCount)*0.30) {
+			if !req.Force && sub.NodeCountCollapsed(oldSubCount, len(res.Nodes)) {
 				singleDropMsg = fmt.Sprintf("订阅「%s」节点异常暴跌 (%d -> %d)，已触发单订阅熔断并保留现有节点", nextSubs[i].Name, oldSubCount, len(res.Nodes))
 				if s.logBuffer != nil {
 					s.logBuffer.Add("WARN", "SUB_GUARD", singleDropMsg)
@@ -1909,7 +1952,10 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if singleDropMsg != "" {
 		ir.Subscriptions = nextSubs
-		s.engMgr.UpdateIR(ir)
+		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		sendJSON(w, map[string]any{
 			"ok":          true,
 			"status":      "circuit_broken",
@@ -1920,7 +1966,10 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if singleFetchErr != nil {
 		ir.Subscriptions = nextSubs
-		s.engMgr.UpdateIR(ir)
+		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		sendJSON(w, map[string]any{
 			"ok":             false,
 			"status":         "fetch_failed",
@@ -1952,7 +2001,9 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 				ir.Proxies = validNodes
 				s.invalidateChangedNodeHealth(ir)
 				schema.SyncAllStrategyGroups(ir)
-				s.engMgr.UpdateIR(ir)
+				if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+					return err
+				}
 				_, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
 				return err
 			},
@@ -1971,7 +2022,10 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 				outcomeStatus = "skipped_unchanged"
 				s.logBuffer.Add("INFO", "SUB_GUARD", fmt.Sprintf("单订阅防抖静默跳过: %s", report.Message))
 				ir.Subscriptions = nextSubs
-				s.engMgr.UpdateIR(ir)
+				if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
 			case sub.OutcomeAppliedAndReload:
 				outcomeStatus = "updated"
 				s.logBuffer.Add("INFO", "SUB_GUARD", fmt.Sprintf("单订阅更新已平滑生效: %s", report.Message))
@@ -1992,7 +2046,10 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 		ir.Proxies = updatedProxies
 		s.invalidateChangedNodeHealth(ir)
 		schema.SyncAllStrategyGroups(ir)
-		s.engMgr.UpdateIR(ir)
+		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		s.reloadActiveEngineWithNotice("订阅更新已保存", resp)
 	}
 	if outcomeStatus == "updated" {
@@ -2035,7 +2092,7 @@ func (s *Server) updateAllSubscriptionsWithOptions(isAutoCron bool) (int, int, [
 
 	oldBySub := make(map[string][]schema.ProxyNode, len(nextSubs))
 	for _, p := range ir.Proxies {
-		if p.Type == "direct" || p.Type == "block" || p.Type == "reject" || p.SubID == "custom" {
+		if p.Type == "direct" || p.Type == "block" || p.Type == "reject" || p.SubID == "custom" || p.SubID == "" {
 			updatedProxies = append(updatedProxies, p)
 		} else if p.SubID != "" {
 			oldBySub[p.SubID] = append(oldBySub[p.SubID], p)
@@ -2055,10 +2112,7 @@ func (s *Server) updateAllSubscriptionsWithOptions(isAutoCron bool) (int, int, [
 	updatedSubIDs := make([]string, 0, len(nextSubs))
 
 	for i := range nextSubs {
-		if !nextSubs[i].Enabled || nextSubs[i].URL == "" {
-			continue
-		}
-		if isAutoCron && !nextSubs[i].IsAutoUpdateEnabled() {
+		if !nextSubs[i].Enabled || nextSubs[i].URL == "" || (isAutoCron && !nextSubs[i].IsAutoUpdateEnabled()) {
 			for _, p := range oldBySub[nextSubs[i].ID] {
 				updatedProxies = append(updatedProxies, p)
 				totalNodes++
@@ -2070,7 +2124,7 @@ func (s *Server) updateAllSubscriptionsWithOptions(isAutoCron bool) (int, int, [
 		oldNodes := oldBySub[nextSubs[i].ID]
 		prevCount := len(oldNodes)
 		if err == nil && res != nil && res.NodeCount > 0 && len(res.Nodes) > 0 {
-			if prevCount >= 10 && len(res.Nodes) < int(float64(prevCount)*0.30) {
+			if sub.NodeCountCollapsed(prevCount, len(res.Nodes)) {
 				msg := fmt.Sprintf("订阅「%s」节点数异常暴跌 (%d -> %d)，已自动保留原节点与元数据", nextSubs[i].Name, prevCount, len(res.Nodes))
 				log.Printf("🛡️ [SubGuard] %s", msg)
 				if s.logBuffer != nil {
@@ -2144,11 +2198,11 @@ func (s *Server) updateAllSubscriptionsWithOptions(isAutoCron bool) (int, int, [
 	}
 
 	if subsUpdated == 0 {
+		if len(failedItems) == 0 {
+			return 0, len(ir.Proxies), nil, nil
+		}
 		ir.Subscriptions = nextSubs
-		s.engMgr.UpdateIR(ir)
-		runtime.GC()
-		debug.FreeOSMemory()
-		return subsUpdated, len(ir.Proxies), failedItems, nil
+		return 0, len(ir.Proxies), failedItems, s.engMgr.UpdateIRWithErr(ir)
 	}
 
 	if s.autoSyncGuard != nil {
@@ -2163,32 +2217,30 @@ func (s *Server) updateAllSubscriptionsWithOptions(isAutoCron bool) (int, int, [
 				ir.Proxies = validNodes
 				s.invalidateChangedNodeHealth(ir)
 				schema.SyncAllStrategyGroups(ir)
-				s.engMgr.UpdateIR(ir)
+				if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+					return err
+				}
 				_, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
 				return err
 			},
 		)
 		if guardErr != nil {
-			ir.Subscriptions = nextSubs
-			s.engMgr.UpdateIR(ir)
 			return subsUpdated, totalNodes, failedItems, guardErr
 		}
 		if report != nil {
 			switch report.Outcome {
 			case sub.OutcomeCircuitBroken:
-				s.logBuffer.Add("WARN", "SUB_GUARD", fmt.Sprintf("定时订阅触发熔断拦截: %s", report.Message))
+				s.logBuffer.Add("WARN", "SUB_GUARD", fmt.Sprintf("批量订阅触发熔断拦截，%s", report.Message))
 				log.Printf("🛡️ [SubGuard] %s", report.Message)
 				ir.Subscriptions = nextSubs
-				s.engMgr.UpdateIR(ir)
-				return subsUpdated, len(ir.Proxies), failedItems, nil
+				return subsUpdated, len(ir.Proxies), failedItems, s.engMgr.UpdateIRWithErr(ir)
 			case sub.OutcomeSkippedUnchanged:
-				s.logBuffer.Add("INFO", "SUB_GUARD", fmt.Sprintf("定时订阅无变更防抖静默跳过: %s", report.Message))
+				s.logBuffer.Add("INFO", "SUB_GUARD", fmt.Sprintf("批量订阅无变更，跳过重载，%s", report.Message))
 				log.Printf("🛡️ [SubGuard] %s", report.Message)
 				ir.Subscriptions = nextSubs
-				s.engMgr.UpdateIR(ir)
-				return subsUpdated, len(ir.Proxies), failedItems, nil
+				return subsUpdated, len(ir.Proxies), failedItems, s.engMgr.UpdateIRWithErr(ir)
 			case sub.OutcomeAppliedAndReload:
-				s.logBuffer.Add("INFO", "SUB_GUARD", fmt.Sprintf("定时订阅更新平滑生效: %s", report.Message))
+				s.logBuffer.Add("INFO", "SUB_GUARD", fmt.Sprintf("批量订阅已加载，%s", report.Message))
 				log.Printf("✅ [SubGuard] %s", report.Message)
 				s.scheduleBackgroundSubNodesProbe(updatedSubIDs)
 			}
@@ -2199,8 +2251,12 @@ func (s *Server) updateAllSubscriptionsWithOptions(isAutoCron bool) (int, int, [
 		ir.Proxies = updatedProxies
 		s.invalidateChangedNodeHealth(ir)
 		schema.SyncAllStrategyGroups(ir)
-		s.engMgr.UpdateIR(ir)
-		_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			return subsUpdated, totalNodes, failedItems, err
+		}
+		if _, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine()); err != nil {
+			return subsUpdated, totalNodes, failedItems, err
+		}
 		s.scheduleBackgroundSubNodesProbe(updatedSubIDs)
 	}
 
@@ -2332,7 +2388,10 @@ func (s *Server) handleSubRollback(w http.ResponseWriter, r *http.Request) {
 
 	ir.Proxies = newProxies
 	schema.SyncAllStrategyGroups(ir)
-	s.engMgr.UpdateIR(ir)
+	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	_, switchErr := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
 	if s.autoSyncGuard != nil {
 		s.autoSyncGuard.SetInitialState(ir.Proxies)
@@ -2402,23 +2461,7 @@ func (s *Server) startDailySubscriptionAutoUpdate() {
 
 				log.Println("⏰ [Sub-Cron] 订阅同步周期已到达：正在全自动拉取更新所有订阅...")
 
-				subsCount, nodesCount, _, err := s.updateAllSubscriptionsWithOptions(true)
-
-				if err != nil {
-
-					log.Printf("⚠️ [Sub-Cron] 每 12 小时 (00:00 / 12:00) 自动同步异常: %v", err)
-
-					s.logBuffer.Add("WARN", "SUB", fmt.Sprintf("每 12 小时订阅自动同步异常: %v", err))
-
-				} else {
-
-					msg := fmt.Sprintf("每 12 小时 (00:00 / 12:00) 定时同步完成: 成功同步 %d 个订阅，装载 %d 个节点，引擎热重载完毕", subsCount, nodesCount)
-
-					log.Println("✅ [Sub-Cron]", msg)
-
-					s.logBuffer.Add("INFO", "SUB", msg)
-
-				}
+				s.runAutomaticSubRefresh("每 12 小时定时订阅更新")
 
 			}
 
@@ -2428,8 +2471,7 @@ func (s *Server) startDailySubscriptionAutoUpdate() {
 
 }
 
-// startStartupSubscriptionRefresh 在启动后台等待内核就绪后，对所有已启用订阅做一次首轮更新：
-// 成功即写回 IR 并热重载；任一步失败/单订阅失败则保留缓存节点，不阻塞启动。
+// 开机首轮刷新在后台运行，遵守订阅的自动更新设置。
 func (s *Server) startStartupSubscriptionRefresh() {
 	SafeGo("StartupSubRefresh", func() {
 		select {
@@ -2443,48 +2485,46 @@ func (s *Server) startStartupSubscriptionRefresh() {
 
 // refreshStartupSubscriptions 是首轮更新的同步主体，独立出来便于无网络测试。
 func (s *Server) refreshStartupSubscriptions() {
-	addLog := func(level, msg string) {
-		if s.logBuffer != nil {
-			s.logBuffer.Add(level, "SUB", msg)
-		}
-	}
-
-	ir := s.engMgr.GetIR()
-	hasEnabled := false
-	if ir != nil {
-		for _, sub := range ir.Subscriptions {
-			if sub.Enabled && sub.URL != "" {
-				hasEnabled = true
-				break
+	if ir := s.engMgr.GetIR(); ir != nil {
+		for _, item := range ir.Subscriptions {
+			if item.Enabled && item.URL != "" {
+				s.runAutomaticSubRefresh("开机首轮订阅自动更新")
+				return
 			}
 		}
 	}
-	if !hasEnabled {
-		addLog("INFO", "开机首轮订阅更新: 无已启用订阅，跳过")
-		return
+	if s.logBuffer != nil {
+		s.logBuffer.Add("INFO", "SUB", "开机首轮订阅更新跳过，无已启用订阅")
 	}
-
-	// 开机刷新属于后台自动同步：必须与 12 小时定时任务一样尊重订阅的 auto_update=false（仅手动）。
-	subsCount, nodesCount, failedItems, err := s.updateAllSubscriptionsWithOptions(true)
-	if err != nil {
-		msg := fmt.Sprintf("开机首轮订阅自动更新异常: %v (已保留缓存节点)", err)
-		log.Printf("⚠️ [Sub] %s", msg)
-		addLog("WARN", msg)
-		return
-	}
-	// 单订阅拉取失败时 updateAllSubscriptionsWithOptions 返回 nil error，只能据 failedItems 判定。
-	if len(failedItems) > 0 {
-		msg := fmt.Sprintf("开机首轮订阅自动更新部分失败: 成功 %d 个订阅, 失败 %d 个 (已保留缓存节点)", subsCount, len(failedItems))
-		log.Printf("⚠️ [Sub] %s", msg)
-		addLog("WARN", msg)
-		return
-	}
-
-	msg := fmt.Sprintf("开机首轮订阅自动更新完成: %d 个订阅, %d 个节点", subsCount, nodesCount)
-	log.Printf("✅ [Sub] %s", msg)
-	addLog("INFO", msg)
 }
 
+func (s *Server) runAutomaticSubRefresh(label string) {
+	count, nodes, failures, err := s.updateAllSubscriptionsWithOptions(true)
+	level, msg := "INFO", ""
+	switch {
+	case err != nil:
+		level, msg = "WARN", fmt.Sprintf("异常，%v", err)
+	case len(failures) > 0:
+		protected := 0
+		for _, item := range failures {
+			if item.Category == "circuit_broken" {
+				protected++
+			}
+		}
+		level = "WARN"
+		msg = fmt.Sprintf("拉取成功 %d 个，保护拦截 %d 个，其他失败 %d 个", count, protected, len(failures)-protected)
+	case count == 0:
+		msg = "跳过，没有符合自动更新条件的订阅"
+	case s.autoSyncGuard != nil:
+		return // SUB_GUARD already logged the actual apply, skip or rejection.
+	default:
+		msg = fmt.Sprintf("已加载 %d 个订阅，共 %d 个节点", count, nodes)
+	}
+	log.Printf("[Sub] %s%s", label, msg)
+	if s.logBuffer != nil {
+		s.logBuffer.Add(level, "SUB", label+msg)
+	}
+}
 
 type NodeDelayResult struct {
 	Delay      int    `json:"delay"`
@@ -3015,7 +3055,11 @@ subSpeedLoop:
 	}
 
 	prevGroups := cloneStrategyGroupsSnapshot(ir.Groups)
-	groupsChanged := s.syncGroupsAndReloadIfChanged(ir, prevGroups, "订阅批量测速刷新")
+	groupsChanged, saveErr := s.syncGroupsAndReloadIfChanged(ir, prevGroups, "订阅批量测速刷新")
+	if saveErr != nil {
+		http.Error(w, saveErr.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	resp := map[string]any{
 		"ok":             true,
@@ -3215,7 +3259,11 @@ proxiesSpeedLoop:
 	}
 
 	prevGroups := cloneStrategyGroupsSnapshot(ir.Groups)
-	groupsChanged := s.syncGroupsAndReloadIfChanged(ir, prevGroups, "节点测速刷新")
+	groupsChanged, saveErr := s.syncGroupsAndReloadIfChanged(ir, prevGroups, "节点测速刷新")
+	if saveErr != nil {
+		http.Error(w, saveErr.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	if req.Group != "" && ir.Network.ClashAPIPort > 0 {
 		grp, port := req.Group, ir.Network.ClashAPIPort
@@ -3941,7 +3989,10 @@ func (s *Server) handleFakeIPFilter(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ir.DNS.FakeIPFilter = newFilters
-	s.engMgr.UpdateIR(ir)
+	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
 	s.logBuffer.Add("INFO", "DNS", fmt.Sprintf("Fake-IP 白名单已更新并持久化，当前自定义项: %d", len(newFilters)))
 
@@ -4234,7 +4285,10 @@ func (s *Server) handleRuleOverrides(w http.ResponseWriter, r *http.Request) {
 					ForceProxyDomains:  cleanSpec.ForceProxyDomains,
 					ForceRejectDomains: cleanSpec.ForceRejectDomains,
 				}
-				s.engMgr.UpdateIR(ir)
+				if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
 			}
 		}
 		SafeGo("UserOverridesSyncReload", func() {
@@ -4343,26 +4397,26 @@ func computeStrategyGroupsDigest(groups []schema.StrategyGroup) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-func (s *Server) syncGroupsAndReloadIfChanged(ir *schema.ConfigIR, prevGroups []schema.StrategyGroup, reason string) bool {
+func (s *Server) syncGroupsAndReloadIfChanged(ir *schema.ConfigIR, prevGroups []schema.StrategyGroup, reason string) (bool, error) {
 	if ir == nil {
-		return false
+		return false, nil
 	}
 	prevDigest := computeStrategyGroupsDigest(prevGroups)
 	schema.SyncAllStrategyGroups(ir)
-	newDigest := computeStrategyGroupsDigest(ir.Groups)
-	changed := prevDigest != newDigest
-
-	if s != nil && s.engMgr != nil {
-		if changed {
-			if s.logBuffer != nil && reason != "" {
-				s.logBuffer.Add("INFO", "ROUTING", fmt.Sprintf("%s: 策略组健康排序已实质变化，触发单次防抖平滑重载", reason))
-			}
-			s.UpdateIRAndReload(ir, 150*time.Millisecond)
-		} else {
-			s.engMgr.UpdateIR(ir)
-		}
+	changed := prevDigest != computeStrategyGroupsDigest(ir.Groups)
+	if s == nil || s.engMgr == nil {
+		return changed, nil
 	}
-	return changed
+	if !changed {
+		return false, s.engMgr.UpdateIRWithErr(ir)
+	}
+	if err := s.UpdateIRAndReload(ir, 150*time.Millisecond); err != nil {
+		return false, err
+	}
+	if s.logBuffer != nil && reason != "" {
+		s.logBuffer.Add("INFO", "ROUTING", reason+"，策略组顺序有变化，已安排重载")
+	}
+	return true, nil
 }
 
 func (s *Server) scheduleBackgroundSubNodesProbe(subIDs []string) {
@@ -4439,7 +4493,9 @@ func (s *Server) scheduleBackgroundSubNodesProbe(subIDs []string) {
 					latestIR.Proxies[i].DelayText = res.StatusText
 				}
 			}
-			s.syncGroupsAndReloadIfChanged(latestIR, prevGroups, "订阅后异步测速排序同步")
+			if _, err := s.syncGroupsAndReloadIfChanged(latestIR, prevGroups, "订阅后异步测速排序同步"); err != nil {
+				log.Printf("[Sub] 保存测速排序失败，%v", err)
+			}
 		}
 		s.subSyncMu.Unlock()
 

@@ -160,12 +160,26 @@ func main() {
 		return
 	}
 
-	srv, err := NewServer(dir, *listenAddr)
+	var listener net.Listener
+	var corePID int
+	if raw, ok := os.LookupEnv("CUBEX_INHERIT_MIHOMO_PID"); ok {
+		os.Unsetenv("CUBEX_INHERIT_MIHOMO_PID")
+		pid, err := strconv.Atoi(raw)
+		if runtime.GOOS != "linux" || err != nil || pid <= 1 {
+			log.Fatal("Invalid Linux Mihomo handoff")
+		}
+		corePID = pid
+		listener, err = inheritedListener(os.NewFile(3, "panel"), *listenAddr)
+		if err != nil {
+			log.Fatalf("Panel handoff failed: %v", err)
+		}
+	}
+	srv, err := NewServer(dir, corePID)
 	if err != nil {
 		log.Fatalf("Fatal server initialization error: %v", err)
 	}
 
-	if err := srv.Run(*listenAddr); err != nil && err != http.ErrServerClosed {
+	if err := srv.Run(*listenAddr, listener); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("Server exited with error: %v", err)
 	}
 }

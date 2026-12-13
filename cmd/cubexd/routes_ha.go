@@ -806,7 +806,11 @@ func (s *Server) handleSecurityRemediate(w http.ResponseWriter, r *http.Request)
 
 	result := security.AutoRemediateAll(ir)
 
-	s.engMgr.UpdateIR(ir)
+	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
+		return
+	}
 
 	// 同步联动宿主底层自愈与加固 (RouterOS Netwatch/Table/FastTrack, 爱快静态路由/DHCP 或 Linux 内核转发/防火墙)
 	cached := s.hostMgr.GetCachedHostInfo()
@@ -1207,7 +1211,11 @@ func (s *Server) handleHostFirewallApply(w http.ResponseWriter, r *http.Request)
 
 		secRes := security.AutoRemediateAll(ir)
 
-		s.engMgr.UpdateIR(ir)
+		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
+			return
+		}
 
 		if len(secRes.RemediatedItems) > 0 {
 
@@ -1375,7 +1383,11 @@ func (s *Server) handleROSCleanAndReapply(w http.ResponseWriter, r *http.Request
 
 		secRes := security.AutoRemediateAll(ir)
 
-		s.engMgr.UpdateIR(ir)
+		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
+			return
+		}
 
 		if len(secRes.RemediatedItems) > 0 {
 
@@ -2069,6 +2081,7 @@ func (s *Server) handleDeviceToggle(w http.ResponseWriter, r *http.Request) {
 
 	reloaded, reloadErr := s.applyDevicePolicyAndReload(req.IP, req.MAC, targetMode, boundNode)
 	if reloadErr != nil && !reloaded {
+		w.WriteHeader(http.StatusInternalServerError)
 		sendJSON(w, map[string]any{"status": "error", "error": reloadErr.Error()})
 		return
 	}
@@ -2135,7 +2148,11 @@ func (s *Server) handleDeviceBatch(w http.ResponseWriter, r *http.Request) {
 		ir := s.engMgr.GetIR()
 		if ir != nil {
 			s.syncDevicePoliciesToIR(ir)
-			s.engMgr.UpdateIR(ir)
+			if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
+				return
+			}
 			if _, sErr := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine()); sErr != nil {
 				reloadErr = sErr
 				log.Printf("⚠️ [DeviceBatch] 双核热重载失败 (action=%s updated=%d): %v", req.Action, batchRes.Updated, sErr)

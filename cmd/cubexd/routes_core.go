@@ -1608,45 +1608,39 @@ func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
 
 	}
 
-	if err := s.backupMgr.ImportBackup(&b); err != nil {
-
-		sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
-
+	payload := b.IR
+	if len(payload) == 0 {
+		payload = b.State
+	}
+	restoredIR, err := backup.DecodeBackupIR(payload)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		sendJSON(w, map[string]any{"status": "error", "error": "备份中的核心配置无效"})
 		return
-
+	}
+	if err := s.backupMgr.ImportBackup(&b); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
+		return
 	}
 
-	// Reload IR into running engine manager
-
-	irFile := filepath.Join(s.dataDir(), "config.ir.json")
-
-	var subCount, proxyCount int
-
-	if data, err := os.ReadFile(irFile); err == nil {
-
-		var restoredIR schema.ConfigIR
-
-		if json.Unmarshal(data, &restoredIR) == nil {
-
-			restoredIR.NormalizeDefaults()
-			schema.SyncAllStrategyGroups(&restoredIR)
-
-			_ = s.engMgr.UpdateIRWithErr(&restoredIR)
-			s.syncKernelFastPath(&restoredIR)
-
-			subCount = len(restoredIR.Subscriptions)
-
-			proxyCount = len(restoredIR.Proxies)
-
-			if s.devMgr != nil {
-				s.devMgr.Reload()
-			}
-			if s.engMgr.GetActiveEngine() != "" {
-				_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
-			}
-
+	restoredIR.NormalizeDefaults()
+	schema.SyncAllStrategyGroups(restoredIR)
+	if err := s.engMgr.UpdateIRWithErr(restoredIR); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
+		return
+	}
+	s.syncKernelFastPath(restoredIR)
+	if s.devMgr != nil {
+		s.devMgr.Reload()
+	}
+	if active := s.engMgr.GetActiveEngine(); active != "" {
+		if _, err := s.engMgr.SwitchEngine(active); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			sendJSON(w, map[string]any{"status": "error", "error": "已保存备份，内核加载失败，" + err.Error()})
+			return
 		}
-
 	}
 
 	sendJSON(w, map[string]any{
@@ -1655,9 +1649,9 @@ func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
 
 		"message": "配置快照已成功恢复并装载！",
 
-		"sub_count": subCount,
+		"sub_count": len(restoredIR.Subscriptions),
 
-		"proxy_count": proxyCount,
+		"proxy_count": len(restoredIR.Proxies),
 	})
 
 }

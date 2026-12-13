@@ -39,10 +39,9 @@ func (h *WANHealer) FlushStaleConnections(ctx context.Context, reason string) er
 	return nil
 }
 
-// WatchGatewayTransition 在后台每隔 interval 周期探测网关连通性。
-// 一旦感知到上游网关由“不可达”恢复为“可达”（典型的凌晨 PPPoE 重拨完成或物理链路闪断恢复场景），
-// 全自动调用 FlushStaleConnections 冲刷陈旧连接池，达成 0 秒无感恢复。
-func (h *WANHealer) WatchGatewayTransition(ctx context.Context, interval time.Duration, probeGatewayFn func() bool) {
+// WatchGatewayTransition clears stale connections only after a confirmed down-to-up
+// transition. A probe with known=false leaves the last confirmed state unchanged.
+func (h *WANHealer) WatchGatewayTransition(ctx context.Context, interval time.Duration, probeGatewayFn func() (reachable, known bool)) {
 	if probeGatewayFn == nil {
 		return
 	}
@@ -60,10 +59,13 @@ func (h *WANHealer) WatchGatewayTransition(ctx context.Context, interval time.Du
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			currentReachable := probeGatewayFn()
+			currentReachable, known := probeGatewayFn()
+			if !known {
+				continue
+			}
 			if !lastReachable && currentReachable {
-				// 状态从不可达翻转为可达：主路由已完成重拨或网关自愈
-				if err := h.FlushStaleConnections(ctx, "上游网关PPPoE重拨/闪断后自愈恢复"); err != nil {
+				// Only confirmed reachability recovery warrants clearing stale sockets.
+				if err := h.FlushStaleConnections(ctx, "上游网关从确认不可达恢复为可达"); err != nil {
 					log.Printf("⚠️ [WANHealer] 网关恢复后冲刷陈旧连接失败: %v", err)
 				}
 			}

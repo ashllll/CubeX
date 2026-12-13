@@ -540,28 +540,6 @@ MIGRATE_EOF
             exit 1
         fi
         CHOSEN_ZIP="$CUSTOM_PKG"
-    else
-        _pve_sd="${CURRENT_SCRIPT_DIR:-.}"
-        if [ -n "${CUSTOM_VER:-}" ]; then
-            LOCAL_PKG=$(cubex_pick_latest_file \
-                "${_pve_sd}/../dist/release/CubeX-${CUSTOM_VER}"*"-linux-${PVE_ARCH}.zip" \
-                "dist/release/CubeX-${CUSTOM_VER}"*"-linux-${PVE_ARCH}.zip" \
-                "/tmp/CubeX-${CUSTOM_VER}"*"-linux-${PVE_ARCH}.zip" \
-                "/root/CubeX-${CUSTOM_VER}"*"-linux-${PVE_ARCH}.zip")
-        else
-            LOCAL_PKG=$(cubex_pick_latest_file \
-                "${_pve_sd}/../dist/release/CubeX-"*"-linux-${PVE_ARCH}.zip" \
-                "dist/release/CubeX-"*"-linux-${PVE_ARCH}.zip" \
-                "/tmp/CubeX-"*"-linux-${PVE_ARCH}.zip" \
-                "/root/CubeX-"*"-linux-${PVE_ARCH}.zip")
-        fi
-        if [ -n "$LOCAL_PKG" ] && [ -s "$LOCAL_PKG" ]; then
-            if zip_is_valid "$LOCAL_PKG"; then
-                CHOSEN_ZIP="$LOCAL_PKG"
-            else
-                msg "${YELLOW}⚠️ 本地缓存包损坏或格式异常，已拦截拒绝使用: ${LOCAL_PKG}${NC}"
-            fi
-        fi
     fi
 
     if [ -z "$CHOSEN_ZIP" ] && [ "${OFFLINE_MODE:-0}" -ne 1 ]; then
@@ -648,7 +626,7 @@ with zipfile.ZipFile(zpath, "r") as z:
     fi
 
     if [ "$UNPACKED_OK" -eq 0 ] && [ "${OFFLINE_MODE:-0}" -ne 1 ]; then
-        msg "${RED}❌ 完整离线包 (CubeX-${REL_TAG:-latest}-linux-${PVE_ARCH}.zip) 全部镜像源拉取失败！（已中止写入，未损坏现有容器）${NC}"
+        msg "${RED}❌ 完整发布包 (CubeX-${REL_TAG:-latest}-linux-${PVE_ARCH}.zip) 下载或 SHA256 校验失败！（已中止写入，未损坏现有容器）${NC}"
         msg "${YELLOW}👉 国内无代理环境离线部署指引:${NC}"
         msg "   1. 从 GitHub Releases（或国内镜像）下载完整发布包: ${BOLD}CubeX-${REL_TAG:-latest}-linux-${PVE_ARCH}.zip${NC}"
         msg "   2. 将其上传放置到 PVE 宿主机 ${BOLD}/tmp/${NC} 或 ${BOLD}/root/${NC} 目录"
@@ -657,12 +635,8 @@ with zipfile.ZipFile(zpath, "r") as z:
     fi
 
     if [ "$UNPACKED_OK" -eq 0 ]; then
-        if [ -f "dist/cubexd-linux-${PVE_ARCH}" ]; then
-            msg "${BLUE}注入本地最新构建的控制面: dist/cubexd-linux-${PVE_ARCH}...${NC}"
-            pct push "$CT_ID" "dist/cubexd-linux-${PVE_ARCH}" /opt/cubex/bin/cubexd -perms 755
-        elif [ -f "/opt/cubex/bin/cubexd" ]; then
-            pct push "$CT_ID" /opt/cubex/bin/cubexd /opt/cubex/bin/cubexd -perms 755
-        fi
+        msg "${RED}❌ 未获得可解包的发布包；部署尚未开始。请提供 --pkg 离线包。${NC}"
+        exit 1
     fi
 
     pct exec "$CT_ID" -- sh -s << 'EOF'

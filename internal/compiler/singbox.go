@@ -1909,9 +1909,8 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		if g.Type == "urltest" || g.Type == "url-test" {
 			gType = "urltest"
 			schema.SortNodeNamesByHealthAndQuality(proxies, ir.Proxies)
-		} else if g.Type == "fallback" {
-			schema.SortNodeNamesByHealthAndQuality(proxies, ir.Proxies)
 		}
+		// Fallback selectors retain priority order for the daemon's health scheduler.
 
 		// Guarantee 🎯 国内流量 defaults to direct at index 0 unless explicitly overridden
 		if g.Name == "🎯 国内流量" && (g.Now == "" || strings.EqualFold(g.Now, "DIRECT")) {

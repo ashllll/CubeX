@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/zyeyefyass/CubeX/internal/compiler"
@@ -52,7 +54,7 @@ func (s *Server) startDataplaneHealthLoop(ctx context.Context) {
 		SentinelDomain: compiler.CubexHealthSentinelHost,
 		SentinelIP:     compiler.CubexHealthSentinelIPv4,
 		CheckedAt:      time.Now().Format(time.RFC3339),
-		SuccessStreak:  1,
+		SuccessStreak:  0,
 	}
 	s.dataplaneSnapshot.Store(initSnap)
 
@@ -62,7 +64,7 @@ func (s *Server) startDataplaneHealthLoop(ctx context.Context) {
 	httpClient := netutil.NewBoundedHTTPClient(400 * time.Millisecond)
 
 	failStreak := 0
-	successStreak := 1
+	successStreak := 0
 	isHealthy := true
 	bootStart := time.Now()
 	const bootGrace = 15 * time.Second
@@ -174,6 +176,7 @@ func (s *Server) startDataplaneHealthLoop(ctx context.Context) {
 				ProbeDurationMs: time.Since(tStart).Milliseconds(),
 			}
 			s.dataplaneSnapshot.Store(snap)
+			s.restoreFailOpenIfHealthy(ctx, snap)
 
 			// State transition hook: record human-readable blackbox timeline & trigger iKuai Fail-Open escape/restore
 			if prevHealthy != isHealthy {
@@ -434,6 +437,41 @@ func probeTunInterfaceReady(engMgr *engine.Manager) bool {
 	return iface.Flags&net.FlagUp != 0
 }
 
+// A refusal proves a peer responded; timeouts alone cannot distinguish a
+// filtered management port from an unreachable gateway.
+func gatewayReachability(err error) (reachable, known bool) {
+	switch {
+	case err == nil, errors.Is(err, syscall.ECONNREFUSED):
+		return true, true
+	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+// probeWANConnectivity requires a completed TCP handshake with a public endpoint.
+func probeWANConnectivity(address string, timeout time.Duration) bool {
+	conn, err := net.DialTimeout("tcp", address, timeout)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func (s *Server) restoreFailOpenIfHealthy(ctx context.Context, snap *DataplaneHealthSnapshot) {
+	if s.failOpenCtrl == nil || !snap.Healthy || snap.SuccessStreak < 3 ||
+		!snap.CoreAlive || !snap.ClashAPI || !snap.TunReady || !snap.DNSSentinel {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := s.failOpenCtrl.RestoreNormal(ctx, "数据面连续三次健康探测通过"); err != nil && s.logBuffer != nil {
+		s.logBuffer.Add("ERROR", "FAIL_OPEN", fmt.Sprintf("恢复代理分流失败，将重试: %v", err))
+	}
+}
+
 func (s *Server) onDataplaneHealthTransition(nowHealthy bool, snap *DataplaneHealthSnapshot) {
 	if nowHealthy {
 		summary := fmt.Sprintf("数据面健康哨兵已恢复正常（活跃内核：%s，合成 DNS 探测通过）", snap.ActiveEngine)
@@ -456,7 +494,7 @@ func (s *Server) onDataplaneHealthTransition(nowHealthy bool, snap *DataplaneHea
 		if reasonText == "" {
 			reasonText = "数据面响应异常"
 		}
-		summary := fmt.Sprintf("检测到数据面假活（%s），已通知主路由切换宽带直连逃生", reasonText)
+		summary := fmt.Sprintf("检测到数据面异常（%s），正在请求可用的主路由逃生配置", reasonText)
 		telemetry.GetGlobalFlightRecorder().Record(telemetry.CatHAFailover, "CRIT", summary, snap.ProbeDurationMs)
 	}
 

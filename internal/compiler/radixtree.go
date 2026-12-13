@@ -200,6 +200,13 @@ func OptimizeMihomoRules(rules []string) ([]string, RuleOptimizationStats) {
 			continue
 		}
 
+		// Extended options such as no-resolve change matching semantics.
+		if len(parts) != 3 {
+			seenExact[trimmed] = true
+			optimized = append(optimized, trimmed)
+			continue
+		}
+
 		ruleType := strings.ToUpper(strings.TrimSpace(parts[0]))
 		ruleVal := strings.TrimSpace(parts[1])
 		target := ""
@@ -251,75 +258,46 @@ func OptimizeSingboxRules(rules []map[string]any) ([]map[string]any, RuleOptimiz
 
 	for _, rule := range rules {
 		outbound, _ := rule["outbound"].(string)
-
-		// 1. Optimize domain and domain_suffix lists in rule
-		if domains, ok := rule["domain"].([]string); ok && len(domains) > 0 {
-			var prunedDomains []string
-			for _, d := range domains {
-				if domainTrie.Insert(d, false, outbound) {
-					prunedDomains = append(prunedDomains, d)
-				} else {
-					stats.PrunedCount++
-				}
-			}
-			if len(prunedDomains) == 0 {
-				delete(rule, "domain")
-			} else {
-				rule["domain"] = prunedDomains
-			}
+		// Only a single unconditional match field plus outbound is safe to compare globally.
+		if len(rule) != 2 || outbound == "" {
+			optimized = append(optimized, rule)
+			continue
 		}
-
-		if suffixes, ok := rule["domain_suffix"].([]string); ok && len(suffixes) > 0 {
-			var prunedSuffixes []string
-			for _, s := range suffixes {
-				if domainTrie.Insert(s, true, outbound) {
-					prunedSuffixes = append(prunedSuffixes, s)
-				} else {
-					stats.PrunedCount++
-				}
-			}
-			if len(prunedSuffixes) == 0 {
-				delete(rule, "domain_suffix")
-			} else {
-				rule["domain_suffix"] = prunedSuffixes
-			}
-		}
-
-		// 2. Optimize ip_cidr lists in rule
-		if cidrs, ok := rule["ip_cidr"].([]string); ok && len(cidrs) > 0 {
-			var prunedCIDRs []string
-			for _, c := range cidrs {
-				if strings.Contains(c, ".") {
-					if cidrTrie.InsertCIDR(c, outbound) {
-						prunedCIDRs = append(prunedCIDRs, c)
-					} else {
-						stats.PrunedCount++
-					}
-				} else {
-					prunedCIDRs = append(prunedCIDRs, c)
-				}
-			}
-			if len(prunedCIDRs) == 0 {
-				delete(rule, "ip_cidr")
-			} else {
-				rule["ip_cidr"] = prunedCIDRs
-			}
-		}
-
-		// If a rule had criteria but now has nothing left after pruning, skip it
-		hasCriteria := false
-		for k := range rule {
-			if k != "outbound" && k != "invert" {
-				hasCriteria = true
+		field := ""
+		var values []string
+		for _, key := range []string{"domain", "domain_suffix", "ip_cidr"} {
+			if v, ok := rule[key].([]string); ok && len(v) > 0 {
+				field, values = key, v
 				break
 			}
 		}
-
-		if hasCriteria {
+		if field == "" {
 			optimized = append(optimized, rule)
-		} else if outbound != "" {
-			// Rule with no criteria left is equivalent to a match-all rule; only retain if intentional
+			continue
+		}
+		kept := make([]string, 0, len(values))
+		for _, value := range values {
+			keep := true
+			if field == "ip_cidr" {
+				if _, _, err := net.ParseCIDR(value); err == nil {
+					keep = cidrTrie.InsertCIDR(value, outbound)
+				}
+			} else if value != "" && value == strings.TrimSpace(value) && !strings.HasPrefix(value, ".") {
+				keep = domainTrie.Insert(value, field == "domain_suffix", outbound)
+			}
+			if keep {
+				kept = append(kept, value)
+			} else {
+				stats.PrunedCount++
+			}
+		}
+		if len(kept) == 0 {
+			continue // Removing all match values must remove the rule, never turn it into match-all.
+		}
+		if len(kept) == len(values) {
 			optimized = append(optimized, rule)
+		} else {
+			optimized = append(optimized, map[string]any{field: kept, "outbound": outbound})
 		}
 	}
 

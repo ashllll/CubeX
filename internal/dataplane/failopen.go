@@ -2,126 +2,287 @@ package dataplane
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
 	"os/exec"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
-// FailOpenState 逃生旁路状态
+// FailOpenState reports whether the configured IPv4 bypass was applied.
 type FailOpenState int32
 
 const (
-	FailOpenDisabled FailOpenState = 0 // 正常代理分流态
-	FailOpenActive   FailOpenState = 1 // 逃生直通态 (国内与直连 0 秒断网)
+	FailOpenDisabled FailOpenState = 0
+	FailOpenActive   FailOpenState = 1
 )
 
-// FailOpenController 内核级 Fail-Open 逃生旁路控制器
-// 特性：
-// 1. 当代理核心进程崩溃或异常持续 >= 3 秒时，原子切换底层网络为 Fail-Open 逃生态；
-// 2. 所有内网流量直接 accept/return 直通物理主路由网关，保障看国内视频、智能家居 0 故障断网；
-// 3. 待核心引擎健康恢复稳定持续 5 秒后，自动无缝原子切回正常代理分流。
+// FailOpenController only enables bypass when the host already routes the bypass
+// mark to main. It cannot replace core DNS or recover cached Fake-IP addresses.
 type FailOpenController struct {
-	mu           sync.Mutex
-	state        atomic.Int32
-	lastSwitchAt int64
-	onStateChange func(state FailOpenState, reason string)
+	mu              sync.Mutex
+	state           FailOpenState
+	lastSwitchAt    int64
+	recoveryChecked bool
+	lastError       string
+	onStateChange   func(state FailOpenState, reason string)
+	runCommand      func(context.Context, string, string, ...string) ([]byte, error)
 }
 
-// NewFailOpenController 创建逃生控制器
 func NewFailOpenController(onStateChange func(state FailOpenState, reason string)) *FailOpenController {
-	c := &FailOpenController{
+	return &FailOpenController{
 		onStateChange: onStateChange,
+		runCommand: func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
+			cmd := exec.CommandContext(ctx, name, args...)
+			cmd.Stdin = strings.NewReader(input)
+			return cmd.CombinedOutput()
+		},
 	}
-	c.state.Store(int32(FailOpenDisabled))
-	return c
 }
 
-// IsFailOpenActive 查询当前是否处于逃生状态
 func (c *FailOpenController) IsFailOpenActive() bool {
-	return FailOpenState(c.state.Load()) == FailOpenActive
-}
-
-// TriggerFailOpen 触发逃生旁路 (全部直通主路由)
-func (c *FailOpenController) TriggerFailOpen(ctx context.Context, reason string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.state == FailOpenActive
+}
 
-	if FailOpenState(c.state.Load()) == FailOpenActive {
+func (c *FailOpenController) TriggerFailOpen(ctx context.Context, reason string, fakeIPRanges ...string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state == FailOpenActive {
 		return nil
 	}
-
-	c.state.Store(int32(FailOpenActive))
+	if err := c.execNftFailOpen(ctx, true, fakeIPRanges...); err != nil {
+		c.lastError = err.Error()
+		return err
+	}
+	c.recoveryChecked = true
+	c.state = FailOpenActive
 	c.lastSwitchAt = time.Now().UnixMilli()
-
-	// 执行系统底层 nftables 原子逃生指令 (若支持 nft)
-	_ = c.execNftFailOpen(ctx, true)
-
+	c.lastError = ""
 	if c.onStateChange != nil {
 		go c.onStateChange(FailOpenActive, reason)
 	}
 	return nil
 }
 
-// RestoreNormal 恢复正常代理分流
 func (c *FailOpenController) RestoreNormal(ctx context.Context, reason string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
-	if FailOpenState(c.state.Load()) == FailOpenDisabled {
+	if c.state == FailOpenDisabled && c.recoveryChecked {
+		c.lastError = ""
 		return nil
 	}
-
-	c.state.Store(int32(FailOpenDisabled))
-	c.lastSwitchAt = time.Now().UnixMilli()
-
-	// 撤销 nftables 逃生旁路规则
-	_ = c.execNftFailOpen(ctx, false)
-
-	if c.onStateChange != nil {
+	wasActive := c.state == FailOpenActive
+	if err := c.execNftFailOpen(ctx, false); err != nil {
+		if !wasActive && errors.Is(err, exec.ErrNotFound) {
+			c.recoveryChecked = true
+			c.lastError = ""
+			return nil
+		}
+		c.lastError = err.Error()
+		return err
+	}
+	c.recoveryChecked = true
+	c.state = FailOpenDisabled
+	if wasActive {
+		c.lastSwitchAt = time.Now().UnixMilli()
+	}
+	c.lastError = ""
+	if c.onStateChange != nil && wasActive {
 		go c.onStateChange(FailOpenDisabled, reason)
 	}
 	return nil
 }
 
-func (c *FailOpenController) execNftFailOpen(ctx context.Context, enable bool) error {
-	// 在 Linux 上执行 nft 规则动态注入，使用独立 failopen chain 避免 handle 1 硬编码竞态
-	var ruleCmd string
-	if enable {
-		// 动态创建并挂载 failopen 专用链，首规则打直通标记 return
-		ruleCmd = "nft 'add chain inet cubex_symbiotic failopen; flush chain inet cubex_symbiotic failopen; add rule inet cubex_symbiotic failopen meta mark set 0x1ed4 return; insert rule inet cubex_symbiotic prerouting_fastpath index 0 jump failopen' 2>/dev/null || true"
-	} else {
-		// 恢复时清理 failopen 链与跳转规则，避免硬编码 handle
-		ruleCmd = "nft 'flush chain inet cubex_symbiotic failopen 2>/dev/null; delete rule inet cubex_symbiotic prerouting_fastpath jump failopen 2>/dev/null; delete chain inet cubex_symbiotic failopen 2>/dev/null' 2>/dev/null || true"
+// hasMainBypassRule requires an unrestricted exact-mark lookup before every
+// non-local policy rule; marking packets alone does not change their route.
+func hasMainBypassRule(data []byte) bool {
+	var rules []map[string]json.RawMessage
+	if json.Unmarshal(data, &rules) != nil {
+		return false
 	}
-
-	cmd := exec.CommandContext(ctx, "sh", "-c", ruleCmd)
-	return cmd.Run()
+	priority := int(^uint(0) >> 1)
+	for _, rule := range rules {
+		var mark, mask, src, dst string
+		var p int
+		_ = json.Unmarshal(rule["fwmark"], &mark)
+		_ = json.Unmarshal(rule["fwmask"], &mask)
+		_ = json.Unmarshal(rule["src"], &src)
+		_ = json.Unmarshal(rule["dst"], &dst)
+		if json.Unmarshal(rule["priority"], &p) != nil || p <= 0 || mark != "0x1ed4" || (mask != "" && mask != "0xffffffff") || (src != "" && src != "all") || (dst != "" && dst != "all") {
+			continue
+		}
+		table := string(rule["table"])
+		if table != `"main"` && table != "254" {
+			continue
+		}
+		unrestricted := true
+		for key := range rule {
+			switch key {
+			case "priority", "fwmark", "fwmask", "src", "dst", "table", "protocol":
+			default:
+				unrestricted = false
+			}
+		}
+		if unrestricted && p < priority {
+			priority = p
+		}
+	}
+	if priority == int(^uint(0)>>1) {
+		return false
+	}
+	matchingPriority := 0
+	for _, rule := range rules {
+		var p int
+		if json.Unmarshal(rule["priority"], &p) != nil {
+			return false
+		}
+		if p == priority {
+			matchingPriority++
+		}
+		if p < priority && !(p == 0 && (string(rule["table"]) == `"local"` || string(rule["table"]) == "255")) {
+			return false
+		}
+	}
+	return matchingPriority == 1
 }
 
-// FailOpenStatusReport 供 Web 控制台展示的逃生状态
+// Ownership is checked before replacement or deletion, including after restart.
+func (c *FailOpenController) ownedFailOpenTable(ctx context.Context) (bool, error) {
+	out, err := c.runCommand(ctx, "", "nft", "-j", "list", "tables")
+	if err != nil {
+		return false, fmt.Errorf("inspect fail-open tables: %w", err)
+	}
+	var result struct {
+		NFTables []struct {
+			Table struct{ Family, Name, Comment string } `json:"table"`
+		} `json:"nftables"`
+	}
+	if err := json.Unmarshal(out, &result); err != nil || result.NFTables == nil {
+		return false, errors.New("invalid nft table inventory")
+	}
+	exists := false
+	for _, item := range result.NFTables {
+		if item.Table.Family == "inet" && item.Table.Name == "cubex_failopen" {
+			exists = true
+		}
+	}
+	if !exists {
+		return false, nil
+	}
+	out, err = c.runCommand(ctx, "", "nft", "-j", "list", "table", "inet", "cubex_failopen")
+	if err != nil {
+		return false, fmt.Errorf("inspect fail-open ownership: %w", err)
+	}
+	result.NFTables = nil
+	if err := json.Unmarshal(out, &result); err != nil {
+		return false, err
+	}
+	for _, item := range result.NFTables {
+		if item.Table.Family == "inet" && item.Table.Name == "cubex_failopen" && item.Table.Comment == "cubex-owned-failopen-v1" {
+			return true, nil
+		}
+	}
+	return false, errors.New("refusing to modify cubex_failopen table without CubeX ownership marker")
+}
+
+func (c *FailOpenController) execNftFailOpen(ctx context.Context, enable bool, fakeIPRanges ...string) error {
+	excluded := []string{"198.18.0.0/15"}
+	for _, raw := range fakeIPRanges {
+		if raw == "" || raw == "198.18.0.0/15" {
+			continue
+		}
+		subnet, err := netip.ParsePrefix(raw)
+		if err != nil || !subnet.Addr().Is4() {
+			return fmt.Errorf("unsupported Fake-IP range %q", raw)
+		}
+		subnet = subnet.Masked()
+		covered := false
+		for _, existing := range excluded {
+			prefix, _ := netip.ParsePrefix(existing)
+			if prefix.Bits() <= subnet.Bits() && prefix.Contains(subnet.Addr()) {
+				covered = true
+			}
+		}
+		if covered {
+			continue
+		}
+		kept := excluded[:0]
+		for _, existing := range excluded {
+			prefix, _ := netip.ParsePrefix(existing)
+			if subnet.Bits() > prefix.Bits() || !subnet.Contains(prefix.Addr()) {
+				kept = append(kept, existing)
+			}
+		}
+		excluded = append(kept, subnet.String())
+	}
+	exists, err := c.ownedFailOpenTable(ctx)
+	if err != nil {
+		return err
+	}
+	if !enable && !exists {
+		return nil
+	}
+	if enable {
+		if out, err := c.runCommand(ctx, "", "nft", "list", "chain", "inet", "cubex_symbiotic", "prerouting_fastpath"); err != nil {
+			return fmt.Errorf("fail-open fastpath unavailable: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		out, err := c.runCommand(ctx, "", "ip", "-j", "-4", "rule", "show")
+		if err != nil {
+			return fmt.Errorf("inspect fail-open routing: %w", err)
+		}
+		if !hasMainBypassRule(out) {
+			return errors.New("fail-open unavailable: no unrestricted priority rule routes mark 0x1ed4 to main")
+		}
+	}
+	// The dedicated table gives restoration a stable identity without deleting
+	// rules by expression or changing the host's policy routes.
+	script := "table inet cubex_failopen\ndelete table inet cubex_failopen\n"
+	if enable {
+		script += fmt.Sprintf(`table inet cubex_failopen {
+    comment "cubex-owned-failopen-v1";
+    chain bypass {
+        type filter hook prerouting priority mangle - 6; policy accept;
+        meta l4proto { tcp, udp } th dport { 53, 853 } return
+        udp dport 443 return
+        meta mark 0 ip daddr != { %s } meta mark set 0x1ed4
+    }
+}
+`, strings.Join(excluded, ", "))
+	}
+	out, err := c.runCommand(ctx, script, "nft", "-f", "-")
+	if err != nil {
+		return fmt.Errorf("apply fail-open=%t: %w (%s)", enable, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 type FailOpenStatusReport struct {
 	Active       bool   `json:"active"`
 	StatusText   string `json:"status_text"`
 	CapsuleBadge string `json:"capsule_badge"`
 	LastSwitchAt int64  `json:"last_switch_at"`
+	LastError    string `json:"last_error,omitempty"`
 }
 
-// GetStatusReport 获取当前状态汇报
 func (c *FailOpenController) GetStatusReport() FailOpenStatusReport {
-	active := c.IsFailOpenActive()
-	if active {
-		return FailOpenStatusReport{
-			Active:       true,
-			StatusText:   "代理引擎维护中，已自动开启直连逃生通道（国内网络不受影响）",
-			CapsuleBadge: "amber",
-			LastSwitchAt: c.lastSwitchAt,
-		}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	report := FailOpenStatusReport{
+		Active: c.state == FailOpenActive, StatusText: "未启用故障旁路",
+		CapsuleBadge: "green", LastSwitchAt: c.lastSwitchAt, LastError: c.lastError,
 	}
-	return FailOpenStatusReport{
-		Active:       false,
-		StatusText:   "全链路双核守护正常",
-		CapsuleBadge: "green",
-		LastSwitchAt: c.lastSwitchAt,
+	if report.Active {
+		report.StatusText = "已启用 IPv4 标记旁路；DNS 与缓存 Fake-IP 的可用性未保证"
+		report.CapsuleBadge = "amber"
 	}
+	if c.lastError != "" {
+		report.StatusText = "故障旁路切换失败：" + c.lastError
+		report.CapsuleBadge = "red"
+	}
+	return report
 }
