@@ -132,7 +132,16 @@ func main() {
 	listenAddr := flag.String("listen", ":2026", "Listen address (e.g. :2026 or 0.0.0.0:2026)")
 	workDir := flag.String("dir", "", "Working directory (defaults to current dir, /app, or /opt/cubex)")
 	runMode := flag.String("mode", "", "Runtime mode: daemon (default) or deployer (standalone web deployment wizard)")
+	handoff := flag.Bool("handoff", false, "Receive a supervised Linux controller handoff")
 	flag.Parse()
+	if *handoff && (os.Getenv("CUBEX_HANDOFF_UNIT") == "" || os.Getenv("CUBEX_INHERIT_MIHOMO_PID") == "") {
+		log.Fatal("Missing supervised handoff context")
+	}
+	if unit := os.Getenv("CUBEX_HANDOFF_UNIT"); unit != "" {
+		if err := validateHandoffUnit(unit); err != nil {
+			log.Fatal(err)
+		}
+	}
 
 	if envPort := os.Getenv("CUBEX_PORT"); envPort != "" && *listenAddr == ":2026" {
 		*listenAddr = ":" + envPort
@@ -179,7 +188,7 @@ func main() {
 		log.Fatalf("Fatal server initialization error: %v", err)
 	}
 
-	if err := srv.Run(*listenAddr, listener); err != nil && err != http.ErrServerClosed {
+	if err := srv.Run(*listenAddr, listener, *handoff); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("Server exited with error: %v", err)
 	}
 }

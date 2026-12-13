@@ -509,12 +509,14 @@ func NewServer(dir string, corePID int) (*Server, error) {
 			srv.logBuffer.Add("WARN", "WATCHDOG", fmt.Sprintf("⚠️ 引擎 %s 上游节点链路异常（内核与国内直连正常），交由 EWMA/熔断调度处理: %s", active, detail))
 		},
 	)
-	stopCtx, stopCancel := context.WithCancel(context.Background())
-	SafeGo("StopCtxMonitor", func() {
-		<-srv.stopCh
-		stopCancel()
-	})
+	return srv, nil
+}
 
+func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
+	engMgr, rosMgr, hostMgr := srv.engMgr, srv.rosMgr, srv.hostMgr
+	if inherited {
+		engMgr.ActivateInherited()
+	}
 	srv.memGuard = perf.NewMemoryGuard(0, nil)
 	SafeGo("IdleMemoryScavenger", func() {
 		srv.memGuard.StartIdleScavenger(stopCtx, 3*time.Minute)
@@ -560,9 +562,6 @@ func NewServer(dir string, corePID int) (*Server, error) {
 		srv.startStartupSubscriptionRefresh()
 	}
 	srv.startSmartHealthPing()
-	SafeGo("DataplaneHealthLoop", func() {
-		srv.startDataplaneHealthLoop(stopCtx)
-	})
 
 	// 7x24h 智能哨兵巡检与异常自愈黑匣子
 	srv.sentinel.RegisterHealers(
@@ -636,7 +635,7 @@ func NewServer(dir string, corePID int) (*Server, error) {
 
 	// Negative optimization: TimeMachine_Sampler dummy ticker removed for resource conservation
 
-	adblockMgr.StartScheduler(func(msg string) {
+	srv.adblockMgr.StartScheduler(func(msg string) {
 
 		srv.logBuffer.Add("INFO", "ADBLOCK", msg)
 
@@ -646,6 +645,7 @@ func NewServer(dir string, corePID int) (*Server, error) {
 
 	// 冷启先完成快照指纹校验与四档 TTL 衰减水合，再启动内核，确保第 0 秒编译即享 Tier-0 优选序
 	if !inherited {
+		cfgIR := engMgr.GetIR()
 		srv.loadAndApplyHealthSnapshot(cfgIR)
 		if cfgIR != nil && len(cfgIR.Proxies) > 0 {
 			engMgr.UpdateIR(cfgIR)
@@ -666,7 +666,7 @@ func NewServer(dir string, corePID int) (*Server, error) {
 		}
 
 		if inherited {
-			log.Printf("[Engine] Inherited live %s (PID %d)", activeEng, corePID)
+			log.Printf("[Engine] Inherited live %s (PID %d)", activeEng, engMgr.GetCurrentProcPID())
 		} else if _, err := engMgr.SwitchEngine(activeEng); err != nil {
 			// Early procd / container boot grace retry after brief backoff
 			select {
@@ -750,7 +750,6 @@ func NewServer(dir string, corePID int) (*Server, error) {
 
 	srv.mdnsResponder = mdns.NewResponder(mdns.DefaultHostname, 2026, nil)
 	srv.mdnsResponder.Start(context.Background(), SafeGo)
-	return srv, nil
 }
 
 type LogEntry struct {
@@ -998,6 +997,8 @@ type delayFlightCall struct {
 }
 
 type Server struct {
+	liveUpgrade func() error
+	standby atomic.Bool
 	workDir string
 
 	engMgr *engine.Manager

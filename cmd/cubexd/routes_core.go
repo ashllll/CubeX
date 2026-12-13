@@ -2116,6 +2116,14 @@ func (s *Server) handleUpgradePanel(w http.ResponseWriter, r *http.Request) {
 
 	}
 
+	if s.liveUpgrade != nil {
+		if err := s.liveUpgrade(); err != nil {
+			sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
+			return
+		}
+		sendJSON(w, map[string]any{"status": "upgraded"})
+		return
+	}
 	force := r.URL.Query().Get("force") == "true"
 
 	ver, err := s.rosMgr.UpgradePanel(force, func() error {

@@ -185,6 +185,14 @@ func (s *Server) handleUpstreamUpgrade(w http.ResponseWriter, r *http.Request) {
 	// 代理至 rosMgr 传统升级总线，同时支持四维插件化升级
 	switch req.ProviderID {
 	case "control_plane", "control.cubexd":
+		if s.liveUpgrade != nil {
+			if err := s.liveUpgrade(); err != nil {
+				sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			sendJSON(w, map[string]any{"ok": true, "message": "控制面已交接"})
+			return
+		}
 		msg, err := s.rosMgr.UpgradePanel(true, func() error {
 			return nil
 		})

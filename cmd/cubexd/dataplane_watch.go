@@ -176,6 +176,9 @@ func (s *Server) startDataplaneHealthLoop(ctx context.Context) {
 				ProbeDurationMs: time.Since(tStart).Milliseconds(),
 			}
 			s.dataplaneSnapshot.Store(snap)
+			if s.standby.Load() {
+				continue
+			}
 			s.restoreFailOpenIfHealthy(ctx, snap)
 
 			// State transition hook: record human-readable blackbox timeline & trigger iKuai Fail-Open escape/restore

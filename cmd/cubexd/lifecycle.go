@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-func (s *Server) Run(listenAddr string, ln net.Listener) error {
+func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 	mux := http.NewServeMux()
 	s.RegisterRoutes(mux)
 
@@ -97,11 +97,15 @@ func (s *Server) Run(listenAddr string, ln net.Listener) error {
 		}
 	}
 
+	s.standby.Store(handoff)
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 
 	SafeGo("SignalSupervisor", func() {
 		sig := <-sigCh
+		if s.standby.Load() {
+			os.Exit(1)
+		}
 		log.Printf("🛑 接收到系统终止信号 [%v]，启动 LTS 确定性无阻塞退出序列...\n", sig)
 		// 立即关闭 HTTP 监听套接字，避免重启时新进程因等待引擎退出窗口 (GracefulDrain/Stop) 而误判端口占用并漂移至 2027+
 		httpShutdownCtx, httpCancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
@@ -138,6 +142,22 @@ func (s *Server) Run(listenAddr string, ln net.Listener) error {
 		os.Exit(0)
 	})
 
+	stopCtx, stopCancel := context.WithCancel(context.Background())
+	SafeGo("StopCtxMonitor", func() {
+		<-s.stopCh
+		stopCancel()
+	})
+
+	SafeGo("DataplaneHealthLoop", func() {
+		s.startDataplaneHealthLoop(stopCtx)
+	})
+	if unit := os.Getenv("CUBEX_HANDOFF_UNIT"); unit != "" {
+		if err := s.enableHandoff(unit, listenAddr, ln, handoff); err != nil {
+			return err
+		}
+	}
+	s.standby.Store(false)
+	s.startWorkers(stopCtx, inherited)
 	if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
 		return err
 	}

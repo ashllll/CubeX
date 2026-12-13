@@ -71,11 +71,12 @@ func InheritMihomo(dir string, pid int) (*Manager, error) {
 	defer m.mu.Unlock()
 	done := make(chan struct{})
 	m.currentProc, m.procDone = proc, done
+	m.logPipes = pipes
 	if !m.probeCoreHealth(schema.EngineMihomo, time.Second) || proc.Signal(unix.Signal(0)) != nil {
 		close(m.stopCh)
 		return nil, fmt.Errorf("inherited core is not ready")
 	}
-	// The original parent still owns wait(2). A pidfd also reports exit before reaping.
+	// A pidfd reports exit even if this controller is not the parent.
 	watch := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 	fd = -1
 	netutil.SafeGo("InheritedCore", func() {
@@ -87,7 +88,15 @@ func InheritMihomo(dir string, pid int) (*Manager, error) {
 			}
 		}
 	})
-	for i, pipe := range pipes {
+	m.coreReady.Store(true)
+	m.setLifecycleState(LifecycleRunning, "接管运行中的 Mihomo")
+	return m, nil
+}
+
+// ActivateInherited starts consumers only after the supervisor gives us ownership.
+func (m *Manager) ActivateInherited() {
+	m.startMonitoring()
+	for i, pipe := range m.logPipes {
 		netutil.SafeGo("InheritedLog", func() {
 			defer pipe.Close()
 			m.streamLogPipe(schema.EngineMihomo, []string{"stdout", "stderr"}[i], pipe)
@@ -95,7 +104,31 @@ func InheritMihomo(dir string, pid int) (*Manager, error) {
 			_, _ = io.Copy(io.Discard, pipe)
 		})
 	}
-	m.coreReady.Store(true)
-	m.setLifecycleState(LifecycleRunning, "接管运行中的 Mihomo")
-	return m, nil
+}
+
+// Handoff serializes a control-plane upgrade with engine replacements and shutdown.
+// Success transfers ownership permanently. The outgoing controller must then exit.
+func (m *Manager) Handoff(transfer func(int, [2]*os.File) error) error {
+	if !m.switchMu.TryLock() {
+		return fmt.Errorf("engine switch or handoff in progress")
+	}
+	m.mu.RLock()
+	proc, done, pipes := m.currentProc, m.procDone, m.logPipes
+	ready := !m.stopping && m.activeEngine == schema.EngineMihomo && m.coreReady.Load()
+	m.mu.RUnlock()
+	if !ready || proc == nil || done == nil || pipes[0] == nil || pipes[1] == nil || proc.Signal(unix.Signal(0)) != nil {
+		m.switchMu.Unlock()
+		return fmt.Errorf("live Mihomo and log pipes required")
+	}
+	select {
+	case <-done:
+		m.switchMu.Unlock()
+		return fmt.Errorf("Mihomo has exited")
+	default:
+	}
+	if err := transfer(proc.Pid, pipes); err != nil {
+		m.switchMu.Unlock()
+		return err
+	}
+	return nil
 }

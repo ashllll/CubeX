@@ -78,7 +78,24 @@ go version -m "$out/cubexd"
 4. **迁移宿主规则。** 受管 VLAN 的 dnsmasq 只做 DHCP；CubeX 接管 DNS。迁移原先独立运行的 Mihomo、DNS 服务、旧 TUN、透明转发和路由优先级时逐项确认归属；不能为了清理而停掉 CubeX 正在使用的 Mihomo，或清空整机 nftables。现场 VLAN IPv6 与主网配置不同，宿主仍有限制；不要从主网启用 IPv6 推断 VLAN IPv6 已接管或无泄漏。
 5. **保留下载例外。** 现场按专用下载源子网，或 NAS 发布地址与指定 TCP/UDP **源端口**识别一部分直连流量，继而经 `main` 和 `wan0` NAT。接口、源地址及端口按自己的部署确定。不要泛化为“整台 NAS 全直连”；同机的下载中心、独立 qB WebUI、RPC 提交端口和公网 Peer 端口不是同一个对象。
 
-**Linux 控制面交接。** 仅当外部监督程序已经核实同一服务内的进程身份、排空旧面板请求并准备好失败回退时，才可为新进程一次性设置 `CUBEX_INHERIT_MIHOMO_PID`。启动时须传入原面板 TCP 监听套接字（文件描述符 3）及该 Mihomo 标准输出和错误日志管道的读端（4、5）。交接沿用当前运行规则，跳过冷启动的内核拉起、订阅刷新和宿主网络初始化。监督程序须保证同时只有一个控制面处理请求和日志，验证真实健康探测后再更新主进程。原父进程退出会触发 Linux 的父进程死亡信号，在原 Mihomo 退出前必须保留它。常规启动无需设置该变量。
+### systemd 下升级 CubeX 控制面
+
+适用于 Linux cgroup v2、systemd、单槽 Mihomo（`CUBEX_DISABLE_MBB=1`）。需要支持 pidfd 和原子文件交换的 Linux、curl、flock、sha256sum 和 GNU coreutils。主服务和程序目录由 root 管理，`bin` 目录为 root 所有、权限 0755。服务使用 [cubex-handoff.conf](scripts/systemd/cubex-handoff.conf) 作为 `cubex.service.d/50-live.conf`，由 systemd 管理整个服务组。普通启动保持原有模式，交接功能仅在已启用该配置的兼容控制面生效。
+
+首次启用时，须在启动兼容控制面前安装上述配置并重读 systemd 单元。给正在运行的旧守护进程加配置无法解除已有内核的父进程死亡信号。若原内核由旧控制面启动，必须保留其父进程直至该内核退出。不要手动结束、恢复或按名称清理旧进程。
+
+已启用交接的服务可用 [升级脚本](scripts/systemd/upgrade-controller.sh) 交付可信的新版控制程序。下例在已核实来源的 ARM64 构建目录执行。先独立核对发布来源及预期 SHA-256，再用脚本暂存并触发交接。
+
+```sh
+expected=$(awk '$2 == "dist/cubexd-linux-arm64" {print $1}' SHA256SUMS)
+sudo sh scripts/systemd/upgrade-controller.sh dist/cubexd-linux-arm64 "$expected"
+systemctl show cubex.service -p MainPID -p NRestarts
+curl --fail --silent --show-error http://127.0.0.1:2026/healthz/dataplane
+```
+
+脚本校验文件并执行 `systemctl reload cubex.service`。旧控制面将面板监听套接字和日志管道传给候选进程，候选进程连续三次通过内核、Clash API、TUN 与合成 DNS 健康检查后才允许切换。程序文件原子交换，systemd 确认新主进程后旧控制面退出。接管期间沿用现有运行规则和连接，不触发启动订阅刷新。启用此模式后，两处面板升级入口只激活已暂存的兼容版本。
+
+候选文件位于 `bin/cubexd.next`，校验文件是同名文件加 `.sha256`，仅含十六进制摘要。更新成功后 `cubexd.next` 保留上一版，校验文件移除。校验或启动失败时保留在用控制面，先核查服务日志与暂存文件。手动替换暂存文件前须确认没有进行中的升级。以 systemd 的 `MainPID` 和 `/proc/<PID>/exe` 验证生效版本。常规 restart、重装、重启设备及替换代理内核均不属于此交接流程。
 
 ## 5. 验收：怎样判断配置真的生效
 

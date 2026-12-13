@@ -3,15 +3,17 @@
 package engine
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
 
-// configureSysProcAttr 配置 Linux 专属进程组隔离与父进程崩溃连带清理
+// In managed handoffs systemd owns the service cgroup across controller generations.
 func configureSysProcAttr(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setpgid:   true,            // 创建独立进程组，PGID = PID
-		Pdeathsig: syscall.SIGKILL, // CubeX 主进程意外崩溃时，内核立即杀死子引擎，杜绝孤儿占坑
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	if os.Getenv("CUBEX_HANDOFF_UNIT") != "" && os.Getenv("INVOCATION_ID") != "" &&
+		os.Getenv("NOTIFY_SOCKET") != "" && os.Getenv("CUBEX_DISABLE_MBB") == "1" {
+		cmd.SysProcAttr.Pdeathsig = 0
 	}
 }
 

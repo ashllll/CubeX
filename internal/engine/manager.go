@@ -121,6 +121,7 @@ type Manager struct {
 	activeEngine schema.EngineType
 
 	currentProc *os.Process
+	logPipes [2]*os.File
 
 	procDone chan struct{}
 
@@ -280,7 +281,9 @@ func NewManager(workDir string, initialIR *schema.ConfigIR) *Manager {
 
 	}
 
-	return newManagerWithIR(workDir, initialIR, bootLKG)
+	mgr := newManagerWithIR(workDir, initialIR, bootLKG)
+	mgr.startMonitoring()
+	return mgr
 }
 
 func newManagerWithIR(workDir string, initialIR, bootLKG *schema.ConfigIR) *Manager {
@@ -319,14 +322,13 @@ func newManagerWithIR(workDir string, initialIR, bootLKG *schema.ConfigIR) *Mana
 		lifecycleHistory:   []CoreLifecycleState{LifecycleStopped},
 	}
 
-	netutil.SafeGo("WarmStandbyConfigs", mgr.WarmStandbyConfigs)
-
-	mgr.StartSupervisor()
-
-	mgr.StartEndToEndWatchdog()
-
 	return mgr
+}
 
+func (mgr *Manager) startMonitoring() {
+	netutil.SafeGo("WarmStandbyConfigs", mgr.WarmStandbyConfigs)
+	mgr.StartSupervisor()
+	mgr.StartEndToEndWatchdog()
 }
 
 // SetCoreLogObserver registers a lightweight non-blocking observer for raw core stderr/stdout lines
@@ -1361,6 +1363,8 @@ func (m *Manager) startEngineProcessWithDiag(eng schema.EngineType, cmd *exec.Cm
 
 	}
 
+	m.logPipes[0], _ = stdoutPipe.(*os.File)
+	m.logPipes[1], _ = stderrPipe.(*os.File)
 	var pipeWG sync.WaitGroup
 
 	if stdoutPipe != nil {
