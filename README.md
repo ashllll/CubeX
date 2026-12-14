@@ -1,105 +1,160 @@
-# CubeX：Raspberry Pi 5 网关 × UniFi Cloud Gateway Max
+<div align="center">
 
-[ashllll/CubeX](https://github.com/ashllll/CubeX) 是面向 **Raspberry Pi 5 与 Ubiquiti UniFi Cloud Gateway Max（UCG Max）** 的 CubeX 部署与适配分支。**UCG 继续做主路由；只有接入受管 VLAN 的设备才把 Pi 当网关和 DNS。** 要让一台电脑使用分流，把它接入受管网络即可；不必为了这台电脑，把电视、智能插座和全家的 DNS 一起迁到 Pi。
+<img src="assets/logo.png" width="88" height="88" alt="CubeX">
 
-> 上游对 CubeX 的介绍：“轻量双核透明网关（支持 Mihomo 和 sing-box 两大内核）”。——[zyeyefyass/CubeX，v10.2.5 README](https://github.com/zyeyefyass/CubeX/blob/v10.2.5/README.md)
+# CubeX · 树莓派 5 × UniFi UCG Max
 
-本分支从上游 `v10.2.5`（`a7b5a73`）演进，不是 Ubiquiti 官方产品，也不是在 UCG 上安装另一个代理内核。下文区分**仓库代码、现场配置和实测结果**；上游其他平台的安装包、性能数字和断网恢复承诺不作为本拓扑的验收依据。
+[![CubeX 版本](https://img.shields.io/badge/Version-v10.2.5-007AFF?style=flat-square)](meta.json)
 
-## 1. 网络架构：谁发地址，谁决定出口
+**主网由 UCG 管理，需要分流的设备接入专用 Wi-Fi 或网口。**
 
-| 范围 | 网关与 DNS | 数据实际怎么走 | Pi 停机意味着什么 |
-| --- | --- | --- | --- |
-| 主网：电视、智能家居、普通终端 | UCG 提供 DHCP，默认网关、DNS 自动下发；抽查主网终端两者均为 UCG | 终端到 UCG，再走 UCG 的 WAN；没有把主网指向 Pi 的策略路由或静态路由 | 所查 UCG 配置没有把 Pi 放在必经路径上。未做断电演练；设备自行设定的代理或 DNS 不在此结论内 |
-| 受管网络：VLAN 20 | UniFi 侧为仅 VLAN 网络；Pi 上的 dnsmasq 只发 DHCP（`port=0`），客户端的网关和 DNS 均指向 Pi 的 VLAN 接口 | 客户端经 `proxy20` 到 Pi，CubeX DNS 按规则返回真实 IP 或 Fake-IP；受管流量按宿主路由、TUN 和内核规则直连、代理或拒绝 | 该 VLAN 依赖 Pi；两个订阅间的切换不能替代 DHCP、DNS 或网关，不保证 Pi 离线后自动回到 UCG |
-| 下载直连例外 | 仍在受管网络，不是把整台 NAS 移到主网 | 匹配宿主例外的包查 Linux `main` 路由表，经 Pi 的上联 `wan0` 做 NAT，再交给 UCG。这里的 `wan0` 是 **Pi 的接口**，不是运营商公网接口 | 直连绕过代理节点，不绕过 Pi 或 UCG |
+[网络拓扑](#网络拓扑) · [配套环境](#配套环境) · [分支特性](#分支特性) · [构建与接入](#构建与接入) · [控制面升级](#控制面升级) · [监控与验收](#监控与验收) · [故障定位与回滚](#故障定位与回滚)
 
-**UCG 的职责。** 管理主网、AP/交换端口的 VLAN 归属和互联网出口。已核对的安装有两个 WAN，IPv4/IPv6 DNS 均选“自动”；策略表中策略路由、静态路由、DNS 记录均为 0，两个 WAN 都有主网的源地址转换规则。在线电视、智能插座和智能家居网关列在主网。这说明的是该安装的默认路径，不代表必须有两条宽带，也不代表已读出运营商动态分配的 DNS 地址。
+</div>
 
-**Pi 的职责。** ARM64 Linux 提供受管接口、转发、宿主防火墙和回程 NAT；CubeX 提供 DNS、透明代理与管理面。受管 VLAN 已把 Pi 作为网关，因此不需要为此方案把主网的 `198.18.0.0/15` 指回 Pi。若改成同一子网的按设备接管，必须另外设计 DNS 指向、Fake-IP 回程、ACL 和 IPv6 路径；只加一条静态路由不能接管绕开 DNS 或访问真实 IP 的连接。
+感谢原作者 **[@zyeyefyass](https://github.com/zyeyefyass)** 和 [CubeX 上游项目](https://github.com/zyeyefyass/CubeX) 的贡献者。得益于你们开发的 Web 控制台、订阅管理和规则编译器，用户可以用同一套配置管理 Mihomo 和 sing-box 两种代理内核。
 
-## 2. 软件架构：从配置到一个实际连接
+[ashllll/CubeX](https://github.com/ashllll/CubeX) 基于上游 [v10.2.5](https://github.com/zyeyefyass/CubeX/tree/v10.2.5)。CubeX 运行在树莓派 5 上，配合 UniFi Cloud Gateway Max（UCG Max）使用。电脑连上专用 Wi-Fi 后，树莓派负责解析域名并决定哪些连接直连、哪些走代理。电视和智能家居留在主网，继续使用 UCG。本分支与 Ubiquiti 无官方关联。
 
-| 部件 | 入口 | 职责 |
+## 网络拓扑
+
+主网设备直接使用 UCG Max。需要分流的设备接入独立的虚拟局域网（VLAN 20，下文称为受管网），由树莓派提供网关和 DNS。图中箭头表示设备访问互联网时的流量方向。
+
+![主网设备经交换机或 AP 到达 UCG Max。受管设备通过 VLAN 20 进入树莓派的 proxy20，分流后经同一根网线的 wan0 回到主网，由 UCG Max 选择互联网出口。](assets/network-topology.svg)
+
+**一根网线怎样同时进出？** 树莓派的物理网口 `wan0` 接到交换机。带 VLAN 20 标签的流量由子接口 `proxy20` 接收，CubeX 按规则选择直连或代理，再通过 `wan0` 不带标签地发往 UCG。第二个网口 `lan0` 未启用。
+
+- **域名解析**由 CubeX 按规则返回真实地址或临时映射地址（Fake-IP）。受管设备的网关就是树莓派，访问映射地址时流量自然回到树莓派，主网无需额外设置静态路由。
+- **下载直连**按专用下载源网段，或 NAS 地址与指定 TCP/UDP **源端口**匹配。命中后查 Linux `main` 路由表，经 `wan0` 做 NAT 再交给 UCG。NAS 的其他连接仍按各自规则处理。
+- **IPv6** 在主网上联可用，受管接口 `proxy20` 已关闭 IPv6。要在受管网启用双栈，需单独验证路由通告、DNS、转发和防火墙策略。
+
+> [!IMPORTANT]
+> VLAN 20 依赖树莓派提供 DHCP、DNS 和网关。切换订阅只能更换代理出口。树莓派离线时，受管设备没有自动回到 UCG 的保障。请保留主网管理入口，先用一台设备测试。
+
+## 配套环境
+
+两张网分别通过 DHCP 给设备分配地址、网关和 DNS。下表列出实际使用的设备和软件，以及复用这套接法需要确认的条件。
+
+| 组件 | 当前部署 | 复用时需要确认 |
 | --- | --- | --- |
-| Web 控制台、CLI、守护进程 | [Vue 界面](web/src/)、[cubex](cmd/cubex/)、[cubexd](cmd/cubexd/) | 面板和 CLI 调用同一控制面 API。已构建的面板由 [Go embed](cmd/cubexd/embed.go) 嵌入守护进程，运行面板不要求 Pi 启动 Node.js 服务 |
-| 配置与订阅 | [配置模型](internal/schema/ir.go)、[策略组](internal/schema/groups.go)、[订阅解析器](internal/sub/parser.go) | IR（统一中间表示）保存网络、档位、订阅、节点、组和规则。刷新先解析、净化节点，再同步组成员和规则目标；不要把生成的内核配置当成配置源 |
-| 编译与运行 | [编译器](internal/compiler/)、[引擎管理](internal/engine/manager.go) | 同一份 IR 可生成 Mihomo 或 sing-box 配置。切换有预检：新配置未通过 dry-run 时，不先停正在运行的内核。保存成功不等于运行中内核已经加载成功 |
-| 数据面与主机识别 | [数据面](internal/dataplane/)、[网关指纹](internal/netenv/router_fingerprint.go)、[主路由状态接口](cmd/cubexd/routes_ha.go) | 宿主把需要接管的流量送入 TUN；活动内核按规则选出站。识别 UniFi OS 用于正确显示主路由状态，不会代替管理员向 UCG 下发路由 |
+| 主路由 | UCG Max、UniFi Network、双 WAN | 主网继续由 UCG 提供 DHCP、网关和 DNS。为受管设备建立仅 VLAN 网络，避免两台设备同时发地址 |
+| 交换机与 AP | 主网不带标签，受管网络使用 VLAN 20 | 树莓派上联端口允许带标签的 VLAN 20。给客户端分配对应的 SSID 或无标签接入口 |
+| 网关主机 | Raspberry Pi 5 Model B，8 GB，NVMe，`wan0` 协商速率 2.5 Gb/s | 单根上联网线即可。协商速率仅表示链路速率，代理吞吐量需另测 |
+| 宿主系统 | Debian GNU/Linux 13（trixie），ARM64，内核 `6.18.34+rpt-rpi-2712`，systemd 257 | 启用 `/dev/net/tun` 和 IPv4 转发，配置 VLAN 子接口、nftables、策略路由及回程 NAT |
+| 地址和解析 | dnsmasq 2.91 在 `proxy20` 上只发 DHCP（`port=0`），CubeX 提供 DNS | DHCP 下发树莓派的 VLAN 地址作为网关和 DNS。DNS 的 53 端口留给 CubeX |
+| 控制面 | `cubex.service` 原生运行 `cubexd`，安装于 `/opt/cubex`，配置存于 `/opt/cubex/store` | 通过 systemd 管理进程。面板已嵌入守护进程，运行时无需 Docker 或 Node.js |
+| 代理内核 | Mihomo v1.19.28，`rule` 模式，`gvisor` + `cubex-tun`，DNS 使用 `fake-ip` | 准备对应架构的内核、规则集和地理数据。现场另备 sing-box v1.14.8，下文的分流实测使用 Mihomo |
 
-现场使用 `cubex.service` 管理 `/opt/cubex/bin/cubexd`，工作目录为 `/opt/cubex`，持久配置采用 `single_store`（`/opt/cubex/store`）。Linux 服务、接口名和防火墙规则是这套部署的组成部分，**不是把本仓库克隆到 Pi 后就会生成的配置**。切换记录中的内核为 Mihomo v1.19.28 和备用 sing-box v1.14.8；下文的实流验收针对 Mihomo，不代表两套内核同时处理同一连接。
+8 GB 内存、NVMe、2.5 Gb/s 链路和双 WAN 都是这套部署的选配。VLAN 编号与接口名称也可以按实际网络调整。
 
-该安装的端口：DNS `53`、混合代理 `7890`、重定向 `7892`、TProxy `7893`、内核控制 API `9090`、CubeX 面板/API `2026`。混合代理供显式代理客户端使用，和“整个 VLAN 把 Pi 当网关”是不同入口。端口监听不等于主网能访问；不要把面板、内核控制 API 或开放代理暴露到 WAN。为面板启用鉴权，并在宿主或网络边界限制管理来源。
+## 分支特性
 
-## 3. 分支相对上游改了什么
-
-| 提交 | 改动与边界 |
+| 场景 | 实际行为 |
 | --- | --- |
-| [39a4b5a](https://github.com/ashllll/CubeX/commit/39a4b5a0118babd27c7be98cac460830b540ddd5) | 通过网关 OUI 和 HTTP/HTTPS 指纹识别 UniFi OS，不再把检测到的 UCG 当作 RouterOS 探测；状态页区分旁路模式与 Netwatch。增加当前档位的 QUIC 降级开关和 API、gVisor TUN 默认值、启动后异步订阅刷新，并更新嵌入式面板 |
-| [7b3036a](https://github.com/ashllll/CubeX/commit/7b3036a9e84f3d623728b2ebac30012905ea8e65) | 对齐代码与打包默认配置；修复订阅改名后 AI 组失效、仅含内建目标的空壳组抢占 AI 路由，以及手动订阅被启动刷新拉取的问题；用属性测试锁定这些约束 |
-| [97e5b90](https://github.com/ashllll/CubeX/commit/97e5b90c6f2845e327cb49ed9b7765341ebf714c) | 加入 [Pi 5 切换记录](docs/CUBEX_PI5_DEPLOY_LOG.md)。它是历史快照，记录并行实例、灰度、切换、修复和当时的规模，不是新的默认配置或一键安装脚本 |
-| [5c77fb7](https://github.com/ashllll/CubeX/commit/5c77fb7c7db259a7f5aad98b356c83b594cf7876) | 把结构净化前移到订阅解析层，避免非法条目先计入节点数、IR 和策略组；覆盖 Clash YAML、sing-box JSON 和 URI/编码订阅入口。新增[回归测试](internal/sub/parser_structure_gate_test.go)。该改动已包含在下文记录的 `4293dfe` 部署中 |
+| [识别 UniFi](internal/netenv/router_fingerprint.go) | 结合网关 MAC 厂商信息与 HTTP/HTTPS 特征识别 UniFi OS，供[主路由状态页](cmd/cubexd/routes_ha.go)显示。UCG 的网络设置仍由管理员维护 |
+| [TUN 与 QUIC](cmd/cubexd/routes_core.go) | 新配置默认使用 `gvisor`。在面板保存当前档位时，开启 `quic_block` 对应 `smart`，关闭对应 `direct`。重启保留已有策略。[Mihomo 智能规则](internal/compiler/mihomo.go)允许国内 IP 直连，对特定 YouTube/Google 流量拒绝 UDP 443/8443，让支持回退的客户端改用 TCP |
+| [订阅刷新](internal/sub/auto_sync.go) | 启动约 10 秒后异步刷新已启用、允许自动更新且有地址的订阅。手动订阅沿用缓存。[解析器](internal/sub/parser.go)先过滤无效条目。原有效节点至少 10 个且新数量不足原来的 30% 时，常规更新触发保护。内容未变可跳过重载 |
+| [AI 分组](internal/compiler/quic_ai.go) | 保留仍有效的自选成员。订阅改名等原因导致成员全部失效时，从合适的候选中补组，自动候选排除内地、香港和澳门。只有内建目标的组不会抢占有可用节点的组 |
+| [出口选择](internal/probe/scheduler_fallback.go) | `URLTest` 在组内按探测结果选节点，受管 `fallback` 按优先级取健康成员，`select` 保留手动选择。现场把 AI 和视频分别优先交给两个订阅池，具体出口由首条命中规则与实际组成员决定 |
 
-### QUIC 与 TUN
+<details>
+<summary>从面板保存到流量生效，代码经过哪些环节？</summary>
 
-- 新建配置的 TUN 栈为 `gvisor`，现场接口为 `cubex-tun`。新默认值不是要求覆盖已有安装的手动选择。
-- 系统页控制当前档位的 `quic_block`：[接口](cmd/cubexd/routes_core.go) `GET /api/v1/network/quic-degradation` 可查；显式保存档位或通过该接口 POST 时，开启映射为 `smart`，关闭映射为 `direct`。普通启动读取旧配置不会借此重写已有策略。API 区分已保存、已应用和保存后重载告警。
-- 在此 [Mihomo 编译路径](internal/compiler/mihomo.go) 中，智能模式针对 UDP 443/8443：国内 IP 有直连分支，YouTube/Google 有针对性拒绝规则，让支持回退的客户端改用 TCP。它不是封锁所有 UDP，也不保证所有应用都会回退。现场撤掉了宿主对该 VLAN 这两个端口的一刀切拒绝，否则包会在进入内核规则前被丢弃；未因此取消下载例外或其他防火墙边界。
+1. [Web 面板](web/src/) 和 [CLI](cmd/cubex/) 调用 [cubexd](cmd/cubexd/) 的控制接口。[配置模型](internal/schema/ir.go)保存网络、订阅、节点和规则，[策略组](internal/schema/groups.go)同步成员引用。
+2. [编译器](internal/compiler/)将配置生成 Mihomo 或 sing-box 规则。[引擎管理器](internal/engine/manager.go)先预检候选配置，预检失败时保留在用内核。排查时分别确认保存结果、重载结果和运行中的规则。
+3. [数据面](internal/dataplane/)将需要分流的连接送入虚拟网卡（TUN），活动内核执行规则。可用 `GET /api/v1/network/quic-degradation` 查看当前档位的 QUIC 设置，并用实际连接验证规则命中。
+4. 如果启用了故障直通，CubeX 会在[健康检查](cmd/cubexd/dataplane_watch.go)连续三次通过，且内核、控制 API、TUN 和 DNS 哨兵均就绪后尝试恢复分流。
 
-### 订阅、AI 路由与故障切换
+</details>
 
-- 守护进程启动约 10 秒后异步尝试刷新；后台刷新只拉取已启用、允许自动更新且配置了地址的订阅。仅手动更新的订阅保留缓存，按需从面板刷新。结构清洗会过滤公告、空地址、非法端口、不可用的本地回环目标等，并给重名节点分配不同名称；**不会**通过一次探活删除暂时不通的节点，也不会修改供应方的订阅链接。
-- [同步保护](internal/sub/auto_sync.go)区分空结果、节点数异常下降和内容未变：原有效数至少为 10 且新数低于原数的 30% 时，常规更新触发保护；节点指纹不变可跳过重载。检查日志和生效配置，不要仅凭按钮返回“已保存”判断成功。
-- [AI 分组逻辑](internal/compiler/quic_ai.go)保留仍有效的用户成员。订阅改名导致成员全部失效且有合适候选时才补组；自动候选排除内地、香港、澳门。两个编译器在 `AI 专线`、`AI`、`OpenAI` 等候选中优先选仍有非内建有效成员的组。这里的“有效”是配置能引用，不等于延迟测试通过或某服务保证可用。
-- **现场分流不是项目默认值。** 该安装使用两个订阅池：AI 与主要外网业务优先池 A，下载/视频优先池 B；兜底选择与显式业务规则要分别看。池内 URLTest 周期为 300 秒，保留订阅有效成员，不把某一次测速的胜者写死。跨池主备用 fallback 或现场配置的选择组表达；手动 select 不是自动故障切换。由 CubeX 与当前内核调度，没有另装常驻脚本改组。规则按顺序匹配，同一域名最终去向取决于第一条命中和实际组成员。
+## 构建与接入
 
-## 4. 在 Pi 5 上构建、部署和升级
+### 构建 Linux ARM64 程序
 
-以下为 **Linux arm64** 的构建方式和迁移顺序，不是覆盖现网的无人值守脚本。准备 64 位 Linux、systemd、可用的 `/dev/net/tun`、IP 转发、正确的 VLAN 接口，以及与所选内核版本匹配的二进制、规则集和地理数据。确认 UCG、交换端口和 AP 对受管 VLAN 的标签一致；同一广播域只能保留预期的 DHCP 服务。主网网关和 DNS 不用改。
-
-**构建本分支，而非下载同版本号的上游二进制。** 在干净检出中使用满足 [go.mod](go.mod) 的工具链（声明为 Go 1.26.0），记录提交号：
+使用符合 [go.mod](go.mod) 的 Go 工具链（声明版本为 1.26.0）。在干净工作树中运行，输出写入仓库外的临时目录。
 
 ```sh
 git clone https://github.com/ashllll/CubeX.git
 cd CubeX
 git rev-parse HEAD
-go test ./internal/schema ./internal/sub ./internal/compiler ./internal/netenv ./cmd/cubexd
-out=$(mktemp -d)  # 在仓库外构建，避免未跟踪的产物影响 VCS 标记
+go test ./internal/schema ./internal/sub ./internal/compiler ./internal/netenv ./internal/dataplane ./internal/engine ./cmd/cubexd
+out=$(mktemp -d)
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$out/cubexd" ./cmd/cubexd
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$out/cubex" ./cmd/cubex
 go version -m "$out/cubexd"
 ```
 
-以上使用仓库已提交的面板资源，产物是控制面和 CLI，**不包含外部代理内核或完整系统镜像**。若修改 Web 界面，还需按 [前端配置](web/package.json) 构建并更新守护进程嵌入的资源。不要仅凭面板版本或上游 Release 标签判断 Pi 上运行的是哪个提交。
+`$out/cubexd` 是包含[内嵌面板](cmd/cubexd/embed.go)的守护进程，`$out/cubex` 是 CLI。外部代理内核、订阅、宿主网络和 systemd 服务需要另行准备。
 
-1. **留退路。** 在 UCG 和 Pi 上分别保存可恢复的基线；在 Pi 上保存现用二进制、完整 store、与 store 独立的旧 data 和 etc 目录、内核/规则资源、服务单元、DHCP、nftables、路由表和策略路由。记录校验和、权限和持久化位置。备份会包含订阅与凭据，限制访问，不放进 Git。保留独立于受管 VLAN 的管理通道。
-2. **先并行，后切换。** 在隔离目录、备用监听端口验证新构建；首次试跑不接管 TUN，不启动第二个正式 DHCP。原迁移先用 netns 和一台客户端验证 LAN、DNS、直连和代理，再扩大到 VLAN，并设定时回退。历史操作脚本和现场网段不是仓库的通用安装器。
-3. **正式布局。** 将已校验的 `cubexd`、`cubex` 和内核置于部署目录对应位置；保留 store、规则资源和配置所有权。现场服务命令为 `/opt/cubex/bin/cubexd -dir /opt/cubex -listen 0.0.0.0:2026`（实际绑定所有接口，访问权限需单独限制），使用 `CUBEX_STORAGE_MODE=single_store`、`CUBEX_STORE_DIR=/opt/cubex/store`、`CUBEX_MIHOMO_BIN=/opt/cubex/bin/mihomo`、`CUBEX_ENABLE_HOST_MASQUERADE=1`、`CUBEX_DISABLE_MBB=1` 和 systemd 的 `Restart=always`。监听范围应按管理网设置，不能把绑定所有地址当作访问控制。替换和重启安排在维护窗口。
-4. **迁移宿主规则。** 受管 VLAN 的 dnsmasq 只做 DHCP；CubeX 接管 DNS。迁移原先独立运行的 Mihomo、DNS 服务、旧 TUN、透明转发和路由优先级时逐项确认归属；不能为了清理而停掉 CubeX 正在使用的 Mihomo，或清空整机 nftables。现场 VLAN IPv6 与主网配置不同，宿主仍有限制；不要从主网启用 IPv6 推断 VLAN IPv6 已接管或无泄漏。
-5. **保留下载例外。** 现场按专用下载源子网，或 NAS 发布地址与指定 TCP/UDP **源端口**识别一部分直连流量，继而经 `main` 和 `wan0` NAT。接口、源地址及端口按自己的部署确定。不要泛化为“整台 NAS 全直连”；同机的下载中心、独立 qB WebUI、RPC 提交端口和公网 Peer 端口不是同一个对象。
+<details>
+<summary>修改了 Web 面板时，先重新构建资源</summary>
 
-### systemd 下升级 CubeX 控制面
+在独立工作副本中安装 Node.js、npm 和 Python 3，再从仓库根目录执行以下命令。Vite 会清空并重建 [cmd/cubexd/dist](cmd/cubexd/dist/)，[预压缩脚本](scripts/precompress_dist.py)会改写生成的资源。完成后重新构建 `cubexd`。
 
-适用于 Linux cgroup v2、systemd、单槽 Mihomo（`CUBEX_DISABLE_MBB=1`）。需要支持 pidfd 和原子文件交换的 Linux、curl、flock、sha256sum 和 GNU coreutils。主服务和程序目录由 root 管理，`bin` 目录为 root 所有、权限 0755。服务使用 [cubex-handoff.conf](scripts/systemd/cubex-handoff.conf) 作为 `cubex.service.d/50-live.conf`，由 systemd 管理整个服务组。普通启动保持原有模式，交接功能仅在已启用该配置的兼容控制面生效。
+```sh
+npm --prefix web ci --registry=https://registry.npmmirror.com --ignore-scripts --no-audit --no-fund
+npm --prefix web run build
+python3 scripts/precompress_dist.py
+```
 
-首次启用时，须在启动兼容控制面前安装上述配置并重读 systemd 单元。给正在运行的旧守护进程加配置无法解除已有内核的父进程死亡信号。若原内核由旧控制面启动，必须保留其父进程直至该内核退出。不要手动结束、恢复或按名称清理旧进程。
+示例使用 [锁文件](web/package-lock.json)记录的镜像源。使用其他源时，先确认依赖来源符合本地策略。
 
-已启用交接的服务可用 [升级脚本](scripts/systemd/upgrade-controller.sh) 交付可信的新版控制程序。下例在已核实来源的 ARM64 构建目录执行。先独立核对发布来源及预期 SHA-256，再用脚本暂存并触发交接。
+</details>
+
+### 接入受管网络
+
+1. **留好恢复入口。** 备份 UCG 配置和树莓派的安装目录、独立的 `data` 与 `etc`、服务单元及覆盖配置、DHCP、nftables、路由表和策略路由。记录文件摘要、权限与属主，限制备份访问。订阅、凭据、备份和原始日志留在本地。
+2. **准备网络。** 在 UniFi 配好 VLAN、上联端口和客户端入口。在树莓派上创建相同 VLAN ID 的子接口，配置转发与回程 NAT。核对已有 DHCP、DNS、TUN 和防火墙规则的归属，避免端口冲突和重复接管。
+3. **隔离试跑。** 用独立目录和备用监听端口检查配置、内核与规则文件。首次试跑先不接管生产 TUN。确认管理入口可达后，在维护窗口切换服务，保留定时回退措施。
+4. **逐台接入。** 先让一台测试设备加入专用网络并重新获取租约，按[验收清单](#监控与验收)核对两侧网络，再接入其他设备。
+
+<details>
+<summary>参考部署的服务参数与端口</summary>
+
+`cubex.service` 启动 `/opt/cubex/bin/cubexd -dir /opt/cubex -listen 0.0.0.0:2026`，设置 `Restart=always`。以下是这套安装使用的环境变量。
+
+```ini
+CUBEX_STORAGE_MODE=single_store
+CUBEX_STORE_DIR=/opt/cubex/store
+CUBEX_MIHOMO_BIN=/opt/cubex/bin/mihomo
+CUBEX_ENABLE_HOST_MASQUERADE=1
+CUBEX_DISABLE_MBB=1
+```
+
+| 端口 | 用途 |
+| --- | --- |
+| `53`、`67/udp` | CubeX DNS、dnsmasq DHCP |
+| `7890`、`7892`、`7893` | 显式混合代理、重定向、TProxy |
+| `2026`、`9090` | CubeX 面板与 API、Mihomo 控制 API |
+
+`0.0.0.0` 会监听所有 IPv4 接口。应按管理网选择绑定地址、启用面板鉴权并限制来源，避免向 WAN 开放管理接口或代理端口。
+
+</details>
+
+## 控制面升级
+
+已有兼容服务可在**保留当前 Mihomo 进程和连接**的情况下交接 `cubexd`。这条路径只更新控制面。更换代理内核、普通 `restart` 和整机重启仍可能中断连接。
+
+- 使用 systemd、cgroup v2、单槽 Mihomo（`CUBEX_DISABLE_MBB=1`）及支持 pidfd 和原子文件交换的 Linux。准备 curl、flock、sha256sum 和 GNU coreutils。程序目录由 root 管理，`bin` 权限为 `0755`。
+- 在启动兼容控制面前，将 [cubex-handoff.conf](scripts/systemd/cubex-handoff.conf) 安装为 `/etc/systemd/system/cubex.service.d/50-live.conf`，重读 systemd 单元。确认 `/run/cubex.service.handoff/<MainPID>.sock` 存在。
+- 旧内核如果绑定了父进程退出信号，仅执行 `daemon-reload` 无法解除绑定。保留原父进程直到该内核退出，避免手动结束旧进程。
+
+先通过可信渠道核对候选文件和[校验清单](SHA256SUMS)中的 SHA-256，再使用[升级脚本](scripts/systemd/upgrade-controller.sh)。以下命令针对仓库的 ARM64 预编译文件，**会触发正在运行的服务交接**。
 
 ```sh
 expected=$(awk '$2 == "dist/cubexd-linux-arm64" {print $1}' SHA256SUMS)
 sudo sh scripts/systemd/upgrade-controller.sh dist/cubexd-linux-arm64 "$expected"
 systemctl show cubex.service -p MainPID -p NRestarts
-curl --fail --silent --show-error http://127.0.0.1:2026/healthz/dataplane
+curl -fsS http://127.0.0.1:2026/healthz/dataplane
 ```
 
-脚本校验文件并执行 `systemctl reload cubex.service`。旧控制面将面板监听套接字和日志管道传给候选进程，候选进程连续三次通过内核、Clash API、TUN 与合成 DNS 健康检查后才允许切换。程序文件原子交换，systemd 确认新主进程后旧控制面退出。接管期间沿用现有运行规则和连接，不触发启动订阅刷新。启用此模式后，两处面板升级入口只激活已暂存的兼容版本。
+脚本取得维护锁后校验并暂存 `bin/cubexd.next` 与 `bin/cubexd.next.sha256`，执行 `systemctl reload cubex.service`。候选进程接收监听套接字和日志管道，连续三次通过内核、Clash API、TUN 和合成 DNS 检查后才交换程序文件。成功后 `cubexd.next` 保留上一版。如果维护锁被占用，等当前维护结束后再检查状态。交接失败时先核查日志、暂存文件和 `MainPID`，避免并发替换。
 
-候选文件位于 `bin/cubexd.next`，校验文件是同名文件加 `.sha256`，仅含十六进制摘要。更新成功后 `cubexd.next` 保留上一版，校验文件移除。校验或启动失败时保留在用控制面，先核查服务日志与暂存文件。手动替换暂存文件前须确认没有进行中的升级。以 systemd 的 `MainPID` 和 `/proc/<PID>/exe` 验证生效版本。常规 restart、重装、重启设备及替换代理内核均不属于此交接流程。
+**核对版本时看文件摘要和构建信息。** 树莓派上的 `cubexd` 和 `cubex` 与 [c2d83c3 的 ARM64 校验清单](https://github.com/ashllll/CubeX/blob/c2d83c3331d2918a7456d8e4e34b5d4a0ba11ed0/SHA256SUMS)一致。预编译 `cubexd` 的 `go version -m` 显示 `vcs.modified=true`，仅凭版本号或摘要无法证明它来自当前提交的干净工作树。升级后应核对 `/proc/<MainPID>/exe` 与候选文件的摘要。
 
-## 5. 验收：怎样判断配置真的生效
+## 监控与验收
 
-先在 Pi 本机运行只读检查，再分别从主网和受管 VLAN 测试。按现场设置调整服务名、端口和接口；分享日志前去除订阅、域名访问记录和设备标识。
+先在树莓派上做只读检查。按实际安装调整端口、服务名和接口名。
 
 ```sh
 systemctl is-active cubex.service
@@ -111,36 +166,52 @@ ip route show table main
 ss -lntu
 ```
 
-### 2026-12-11 19:18（UTC+8）｜Pi 5 部署验收
-
-**上线版本：**从 `97e5b90` 升级到部署时的 [main 提交 `4293dfe22308204a1093927fff91e0054069e541`](https://github.com/ashllll/CubeX/commit/4293dfe22308204a1093927fff91e0054069e541)。干净工作树构建 Linux ARM64 产物（`vcs.modified=false`），替换 `cubexd` 和 `cubex`。重启后从运行进程读取的 `cubexd` SHA-256 与构建产物一致：`1872c4cb57aff072711b76ea784bc1de878ded7a8e2c5c63c9028fb2169fd608`。Mihomo 内核文件及 systemd 单元未变，未修改 UCG Max 配置。
-
-| 检查 | 部署后实测结果 |
+| 检查位置 | 通过条件 |
 | --- | --- |
-| 服务健康 | `/healthz` 返回 200 和 `ok`；数据面报告健康，Mihomo、TUN 和内核控制 API 均已就绪。 |
-| 手动更新订阅 | 两个已启用订阅均拉取成功，失败 0；两者更新时间均推进，仍为手动更新。两池分别为 19、48 个节点；67 个节点和 22 个配置组均能在运行内核中找到。数量是本次快照，不是健康阈值。 |
-| 配置与规则 | 持久化网络、DNS、档位和 IR 规则与备份一致；生效配置中 1668 条编译规则的顺序和内容未变，运行内核也报告 1668 条。命中次数和时间戳随流量变化，不参与规则内容比较。 |
-| 双网 DNS 与国内访问 | 同一外部 API 域名在主网得到非 Fake-IP，在受管 VLAN 得到 Fake-IP；两网访问百度均为 HTTP 200。 |
-| AI 分流 | 从受管 VLAN 发起 HTTPS 请求，并按该连接的源端口核对内核记录：OpenAI 命中「AI 专线」，经订阅池 A；未带凭据访问 `/v1/models` 得到预期的 401。这证明请求到达服务端，不代表账号鉴权成功。 |
-| 视频分流 | 用相同方法核对 YouTube 连接：命中「YouTube」组，经订阅池 B，返回 HTTP 200。该结果描述本次连接，不固定今后的出站节点。 |
+| 树莓派 | 服务为 `active`，`/healthz` 返回 `ok`。数据面同时报告内核、API、TUN 和 DNS 健康 |
+| 主网设备 | 租约、默认网关和 DNS 仍来自 UCG，常用站点能正常访问 |
+| VLAN 20 设备 | 网关和 DNS 均为树莓派的 VLAN 地址。分别查询已知直连和代理域名，按规则检查真实地址与 Fake-IP，再验证两类 HTTPS 请求 |
+| 分流与下载 | 按时间、客户端地址和源端口关联实际连接，核对命中规则、策略组与出口。下载例外应在受管接口和上联找到对应连接 |
+| 订阅更新后 | 检查生效节点、组成员和规则顺序。保存成功后仍需确认活动内核已加载配置 |
 
-**当天较早的独立检查，不计入本次升级复测：**UniFi 显示受检电视和 IoT 在主网，主网终端抽样所得网关、DNS 均为 UCG；YouTube UDP/443 与 Google UDP/8443 曾实际命中 REJECT，国内 IP 的 QUIC DIRECT 分支仅确认已加载；飞牛下载中心的一个活跃 Peer 曾在 VLAN 和 `wan0` 上匹配到同一双向连接，未据此认定所有下载或独立 qB 客户端都直出。
+### 可选的 NetPulse 告警
 
-## 6. 故障定位和回滚
+[NetPulse 安装与配置](scripts/netpulse/README.md)适用于有双栈上联的 Linux 网关，需要 Python 3.11+、`ping`、`dig` 和可读的网络计数器。它独立检查网关、公网、DNS、CubeX、直连和代理 HTTPS。公开版本将通知写入标准输出，可用 `journalctl -u cubex-netpulse.service` 查看。探测会产生少量网络流量。
 
-- **面板正常、VLAN 断网：**先看客户端是否拿到正确的 VLAN 网关/DNS、Pi 是否转发、TUN 和接口方向是否正确，再查宿主防火墙是否在内核规则之前丢包。不要通过修改主网 DHCP 来“修复”受管 VLAN。
-- **订阅更新或保存后流量没变：**区分手动模式、解析失败、同步保护和已保存但重载失败。检查活动内核日志及 dry-run；曾遇到缺失 `GeoSite.dat` 后等待下载导致预检超时。应先验证规则/数据文件可用和新配置能编译，而不是先停止可用内核。
+脚本约每秒采样一次。TCP 重传量至少 20 段且达到同期 `OutSegs` 增量的 8% 才记为异常。同一事件累计 10 个异常样本时提醒一次，连续两次正常结束该段异常。已告警事件在恢复后观察 60 秒，期间复发会合并汇总。这个比值不能直接换算为线路丢包率。DNS、HTTPS 和 CubeX 故障仍独立提醒，脚本不会改路由或重启服务。
 
-- **已知未验证项：**两个订阅同时故障、Pi 断电后的全设备表现、受管 VLAN 全量 IPv6、独立 qB 的所有连接以及两套内核的完全等价行为。升级会中断部分连接；控制面预检或桌面浏览器测试不能替代故障演练。
+```sh
+python3 -B -m unittest discover -s scripts/netpulse -v
+```
 
-### 回滚此次部署（仅在需要时执行）
+<details>
+<summary>如何解读一次实际验收的结果</summary>
 
-**本次已校验备份，未执行回滚。** 部署前在 Pi 上创建了仅 root 可访问（`0700`）的目录 `/var/backups/cubex-before-4293dfe-3q1eyu4r`。其 `cubex/` 是整份 `/opt/cubex` 的副本，包含旧程序、内核、store 和规则资源；目录另存 `cubex.service` 与 `manifest.json`。切换前已对照源目录核验 2104 个常规文件的 SHA-256、权限和属主，并确认服务单元内容一致、备份 IR 可解析。备份含私有配置，不应上传或粘贴到工单。
+在 [4293dfe](https://github.com/ashllll/CubeX/commit/4293dfe22308204a1093927fff91e0054069e541) 的 Pi 5 验收中，两个手动订阅共 67 个节点、22 个配置组和 1668 条规则与运行内核一致。主网与 VLAN 20 对同一代理域名分别得到真实地址与 Fake-IP，两网访问国内站点均返回 HTTP 200。
 
-1. **先准备，不停服务。** 从独立管理通道登录 Pi，确认备份可读、磁盘空间够用。在 `/opt` 同一文件系统内建一个新的 root 私有暂存目录，用 `cp -a` 将备份中的整棵 `cubex/` 复制进去。按清单复核暂存树；旧 `bin/cubexd` 的 SHA-256 应为 `438aa652393aba3a69266703016a42e05930cf1820d5f5722e7452a206c7bc08`。不匹配就停止，不切换。恢复整个 store 会撤销备份之后的订阅刷新和配置修改。
-2. **在维护窗口切换。** 执行 `systemctl stop cubex.service`，把当前 `/opt/cubex` 重命名到同文件系统内一个未占用的位置留存，再将已校验的暂存树重命名为 `/opt/cubex`。不要覆盖式混拷新旧文件。若第二次重命名失败，先将刚移走的目录放回原位再启动服务。本次服务单元未变；若待恢复现场的单元已变，先留存该单元，再从同一备份恢复并运行 `systemctl daemon-reload`。
-3. **启动并复验。** 执行 `systemctl start cubex.service`，等待上节两项健康检查通过，核对运行进程的可执行文件哈希与旧版一致。再对照上表复测订阅、双网 DNS、国内 HTTPS、AI 和视频策略链。若恢复版仍不健康，保留日志及两套目录排查，不启动第二套 DHCP 或 DNS，也不通过修改 UCG 来补救。
+按连接源端口复核时，OpenAI 请求命中 AI 专线和池 A，未带凭据返回 401，只能说明请求到达服务端。YouTube 请求经池 B 返回 200。独立检查还观察到特定 QUIC 请求命中拒绝规则，以及一个下载 Peer 双向直连。国内 QUIC 直连分支仅确认规则已加载。以上为样本，节点数量和出口不作为其他部署的验收阈值。
 
-## 来源与署名
+</details>
 
-原作者 **zyeyefyass**；本仓库维护的是 Pi 5 + UCG Max 的非官方分支，不改变原项目和第三方内核的归属。上游 [版本与历史](CHANGELOG.md) 和 [早期 Pi 迁移记录](docs/CUBEX_PI5_DEPLOY_LOG.md) 分别用于追溯版本和现场切换，后者的旧组数、服务状态不应当作当前默认值。仓库同时保留 [LICENSE](LICENSE)、[COPYRIGHT.md](COPYRIGHT.md) 和 [DECLARATION.md](DECLARATION.md)；其中对许可的表述不一致，本分支不另作重新授权或官方背书的声明。
+## 故障定位与回滚
+
+| 现象 | 先查哪里 |
+| --- | --- |
+| 面板可用，受管设备断网 | 先看客户端租约和 VLAN 标签，再看转发、TUN、DNS、回程 NAT 和防火墙计数。保留主网 DHCP，不清空整机 nftables |
+| 保存或刷新成功，连接仍走旧规则 | 核对手动更新模式、解析日志、节点下降保护和内核预检。确认 `GeoSite.dat` 等依赖就绪，再检查重载结果 |
+| TCP 重传频繁提醒 | 对齐同一时段的网关、公网、直连和代理探测，结合连接流量看异常范围。单个累计计数器无法定位到某条线路或节点 |
+| 控制面升级失败 | 查看 `journalctl -u cubex.service`、主进程路径和校验结果。先确认是否已交接，再决定是否回滚 |
+
+**需要整套回滚时**，从独立管理通道操作。恢复整个 `store` 会撤销备份之后的订阅刷新与配置变更。
+
+1. 在同一文件系统的私有目录暂存完整备份，核对摘要、权限、属主、配置和服务单元，确认空间充足后再停服。
+2. 在维护窗口停止 `cubex.service`，将现用目录改名保留，再把已核验的目录移到原位。移入失败时先放回原目录。若服务单元或覆盖配置有变，恢复对应版本并执行 `systemctl daemon-reload`。
+3. 启动服务，复核运行文件摘要和两项健康检查，再从主网、受管网复测 DNS、直连与代理。保留两套目录和日志直到验收完成。
+
+仍需单独演练的场景包括树莓派断电、两个订阅同时不可用、受管网完整 IPv6 路径、独立 qBittorrent 的全部下载连接，以及切换到 sing-box 后的规则表现。
+
+---
+
+[上游版本记录](CHANGELOG.md) · [Pi 5 迁移记录](docs/CUBEX_PI5_DEPLOY_LOG.md) · [LICENSE](LICENSE) · [COPYRIGHT.md](COPYRIGHT.md) · [DECLARATION.md](DECLARATION.md)
+
+仓库保留上游署名和声明。各文件中的许可表述存在差异，使用和分发前请查阅原文及所用内核的许可条款。

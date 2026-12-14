@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="600" viewBox="0 0 960 600" role="img" aria-labelledby="network-topology-title network-topology-desc" lang="zh-CN">
+  <title id="network-topology-title">CubeX 单线上联与双 WAN 网络拓扑</title>
+  <desc id="network-topology-desc">主网设备经交换机或接入点直达 UCG Max，受管设备通过 VLAN 20 进入树莓派的 proxy20，CubeX 分流后从同一根网线的 wan0 经主网交给 UCG Max，由 UCG 选择互联网出口。</desc>
+  <defs>
+    <style>
+      svg {
+        --paper: #f6f7f9; --panel: #fff; --text: #242933; --sub: #4e5766;
+        --rule: #d5dce4; --edge: #69778a; --blue: #0b57e0; --tint: #e8f0ff;
+        font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+      }
+      @media (prefers-color-scheme: dark) {
+        svg {
+          --paper: #181c24; --panel: #212733; --text: #e4e8f0; --sub: #a9b4c6;
+          --rule: #333c4e; --edge: #929db1; --blue: #60a5fa; --tint: #1e304c;
+        }
+      }
+      text { fill: var(--text); font-size: 23px; font-weight: 650; }
+      .note { fill: var(--sub); font-size: 17px; font-weight: 400; }
+      .port { font: 600 20px ui-monospace, "SFMono-Regular", Consolas, monospace; }
+      .node { fill: var(--panel); stroke: var(--edge); stroke-width: 1.5; }
+      .focus { fill: var(--tint); stroke: var(--blue); stroke-width: 2; }
+      .icon { fill: none; stroke: var(--sub); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+      .route { fill: none; stroke: var(--sub); stroke-width: 3; marker-end: url(#main-arrow); }
+      .vlan { stroke: var(--blue); marker-end: url(#vlan-arrow); }
+      .accent { fill: var(--blue); }
+    </style>
+    <marker id="main-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+      <path fill="var(--sub)" d="M0 0 5 3 0 6Z"/>
+    </marker>
+    <marker id="vlan-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+      <path fill="var(--blue)" d="M0 0 5 3 0 6Z"/>
+    </marker>
+    <g id="globe" class="icon">
+      <circle r="21"/>
+      <ellipse rx="9" ry="21"/>
+      <path d="M-21 0H21M-17-12H17M-17 12H17"/>
+    </g>
+  </defs>
+
+  <rect width="960" height="600" rx="8" fill="var(--paper)"/>
+  <rect x="396" y="300" width="168" height="124" fill="var(--panel)" stroke="var(--rule)" stroke-width="2"/>
+  <g class="route">
+    <path d="M300 84H220"/>
+    <path d="M660 84H740"/>
+    <path d="M480 196V137"/>
+    <path d="M236 248H299"/>
+    <path d="M420 424V301"/>
+    <path class="vlan" d="M724 248H661"/>
+    <path class="vlan" d="M540 300V423"/>
+  </g>
+
+  <use href="#globe" x="72" y="84"/>
+  <text x="112" y="80">WAN 1</text>
+  <text class="note" x="112" y="108">互联网出口</text>
+  <use href="#globe" x="788" y="84"/>
+  <text x="828" y="80">WAN 2</text>
+  <text class="note" x="828" y="108">互联网出口</text>
+
+  <rect class="node" x="300" y="32" width="360" height="104" rx="8"/>
+  <g class="icon" transform="translate(360 84)">
+    <path d="M-23-5-16-16H16L23-5V12Q23 16 19 16H-19Q-23 16-23 12Z"/>
+    <path d="M-22-5H22M-15 5H-10M-3 5H2M9 5H14"/>
+  </g>
+  <text x="404" y="78">UniFi UCG Max</text>
+  <text class="note" x="404" y="108">主网网关 · DHCP · DNS</text>
+
+  <rect class="node" x="32" y="180" width="204" height="136" rx="8"/>
+  <g class="icon" transform="translate(134 216)">
+    <path d="M-22-14H22V14H-22ZM0 14V20M-11 20H11"/>
+  </g>
+  <text x="134" y="268" text-anchor="middle">主网设备</text>
+  <text class="note" x="134" y="296" text-anchor="middle">电视、智能家居</text>
+
+  <rect class="node" x="300" y="196" width="360" height="104" rx="8"/>
+  <g class="icon" transform="translate(360 248)">
+    <path d="M-17-13Q0-28 17-13M-10-6Q0-15 10-6M-2 0H2"/>
+    <path d="M-23 7H23V21H-23ZM-15 14H-12M-6 14H-3M3 14H6M12 14H15"/>
+  </g>
+  <text x="404" y="242">交换机与无线 AP</text>
+  <text class="note" x="404" y="272">按网口或 Wi-Fi 划分网络</text>
+
+  <rect class="node" x="724" y="180" width="204" height="136" rx="8"/>
+  <g class="icon" transform="translate(826 216)">
+    <path d="M4 11H-21V-14H12V-9M-27 17H4M10-4H26V19H10ZM17 14H19"/>
+  </g>
+  <text x="826" y="268" text-anchor="middle">受管设备</text>
+  <text class="note" x="826" y="296" text-anchor="middle">专用 Wi-Fi 或网口</text>
+
+  <text class="port" x="376" y="356" text-anchor="end">wan0</text>
+  <text class="note" x="376" y="384" text-anchor="end">主网出站 · 无标签</text>
+  <text class="note" x="480" y="368" text-anchor="middle">同一根网线</text>
+  <text class="port accent" x="584" y="356">proxy20</text>
+  <text class="note" x="584" y="384">VLAN 20 入站 · 带标签</text>
+
+  <rect class="focus" x="300" y="424" width="360" height="104" rx="8"/>
+  <g class="icon" transform="translate(360 476)">
+    <path stroke="var(--blue)" d="M0-24 22-12V12L0 24-22 12V-12ZM-22-12 0 0 22-12M0 0V24"/>
+  </g>
+  <text class="accent" x="404" y="470">树莓派 5 · CubeX</text>
+  <text class="note" x="404" y="500">VLAN 20 网关 · DHCP · DNS</text>
+
+  <path stroke="var(--rule)" d="M32 548H928"/>
+  <path class="route" d="M40 574H76"/>
+  <text class="note" x="92" y="580">主网与公网出口</text>
+  <path class="route vlan" d="M292 574H328"/>
+  <text class="note" x="344" y="580">VLAN 20 入站</text>
+  <text class="note" x="920" y="580" text-anchor="end">箭头表示上网方向，省略回程</text>
+</svg>
