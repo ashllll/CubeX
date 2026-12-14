@@ -1,0 +1,33 @@
+[Unit]
+Description=CubeX read-only gateway monitor
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=cubex-netpulse
+RuntimeDirectory=cubex-netpulse
+StateDirectoryMode=0700
+RuntimeDirectoryMode=0700
+EnvironmentFile=/etc/cubex-netpulse.env
+ExecStart=/usr/bin/python3 -B /usr/local/lib/cubex-netpulse/pulse.py
+Restart=always
+RestartSec=5
+Nice=10
+CPUQuota=15%
+MemoryMax=96M
+TasksMax=36
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Environment=LC_ALL=C
+
+[Install]
+WantedBy=multi-user.target
