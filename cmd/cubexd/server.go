@@ -794,9 +794,10 @@ func (s *Server) Close() {
 // UpdateIRAndReload updates Universal IR in memory and disk, clearing precompiled caches,
 // and schedules a debounced engine hot-reload (default 150ms).
 func (s *Server) UpdateIRAndReload(ir *schema.ConfigIR, debounce time.Duration) error {
-	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
-		return err
-	}
+	return s.applyConfigIRDebounced(ir, debounce)
+}
+
+func (s *Server) scheduleConfigReload(debounce time.Duration) {
 	if debounce <= 0 {
 		debounce = 150 * time.Millisecond
 	}
@@ -811,12 +812,11 @@ func (s *Server) UpdateIRAndReload(ir *schema.ConfigIR, debounce time.Duration) 
 		}
 		s.syncKernelFastPath(nil)
 		if s.engMgr != nil {
-			_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+			_, _ = s.reloadActiveEngine()
 			runtime.GC()
 			debug.FreeOSMemory()
 		}
 	})
-	return nil
 }
 
 // SafeGo launches a function in a protected goroutine with automatic panic recovery.
@@ -933,12 +933,12 @@ func (s *Server) syncAdblockToEngines() {
 	if ir != nil {
 		ir.AdBlockEnabled = cfg.Enabled
 		ir.AdBlockWhitelist = cfg.WhitelistDomains
-		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		if err := s.applyConfigIR(ir); err != nil {
 			log.Printf("[Engine] persist IR before reload: %v", err)
 			return
 		}
 		SafeGo("AdBlockSyncReload", func() {
-			_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+			_, _ = s.reloadActiveEngine()
 		})
 	}
 }
@@ -974,12 +974,12 @@ func (s *Server) syncDNSRewriteToEngines() {
 	if ir != nil {
 		ir.DNSRewriteEnabled = cfg.Enabled
 		ir.DNSRewrites = cfg.Rules
-		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		if err := s.applyConfigIR(ir); err != nil {
 			log.Printf("[Engine] persist IR before reload: %v", err)
 			return
 		}
 		SafeGo("DNSRewriteSyncReload", func() {
-			_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+			_, _ = s.reloadActiveEngine()
 		})
 	}
 }

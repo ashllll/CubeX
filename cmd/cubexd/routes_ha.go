@@ -230,7 +230,7 @@ func (s *Server) handleSecurityRadar(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSecurityRemediate(w http.ResponseWriter, r *http.Request) {
 	ir := s.engMgr.GetIR()
 	result := security.AutoRemediateAll(ir)
-	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+	if err := s.applyConfigIR(ir); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
 		return
@@ -262,7 +262,7 @@ func (s *Server) handleSecurityRemediate(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	if _, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine()); err != nil {
+	if _, err := s.reloadActiveEngine(); err != nil {
 		log.Printf("[SecurityRemediate] Engine reload notice: %v", err)
 	}
 	sendJSON(w, result)
@@ -510,7 +510,7 @@ func (s *Server) handleHostFirewallApply(w http.ResponseWriter, r *http.Request)
 	if s.engMgr != nil {
 		ir := s.engMgr.GetIR()
 		secRes := security.AutoRemediateAll(ir)
-		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		if err := s.applyConfigIR(ir); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
 			return
@@ -518,7 +518,7 @@ func (s *Server) handleHostFirewallApply(w http.ResponseWriter, r *http.Request)
 		if len(secRes.RemediatedItems) > 0 {
 			localRemediations = append(localRemediations, secRes.RemediatedItems...)
 		}
-		if _, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine()); err != nil {
+		if _, err := s.reloadActiveEngine(); err != nil {
 			log.Printf("[HostFirewallApply] Engine hot reload notice: %v", err)
 		} else {
 			localRemediations = append(localRemediations, "CubeX 双核透明代理引擎已完成全维度安全基线热加固")
@@ -619,7 +619,7 @@ func (s *Server) handleROSCleanAndReapply(w http.ResponseWriter, r *http.Request
 	if s.engMgr != nil {
 		ir := s.engMgr.GetIR()
 		secRes := security.AutoRemediateAll(ir)
-		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		if err := s.applyConfigIR(ir); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
 			return
@@ -627,7 +627,7 @@ func (s *Server) handleROSCleanAndReapply(w http.ResponseWriter, r *http.Request
 		if len(secRes.RemediatedItems) > 0 {
 			localRemediations = append(localRemediations, secRes.RemediatedItems...)
 		}
-		if _, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine()); err != nil {
+		if _, err := s.reloadActiveEngine(); err != nil {
 			log.Printf("[CleanAndReapply] Engine hot reload notice: %v", err)
 		} else {
 			localRemediations = append(localRemediations, "CubeX 双核透明代理引擎已完成全维度安全基线热加固")
@@ -1197,12 +1197,12 @@ func (s *Server) handleDeviceBatch(w http.ResponseWriter, r *http.Request) {
 		ir := s.engMgr.GetIR()
 		if ir != nil {
 			s.syncDevicePoliciesToIR(ir)
-			if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			if err := s.applyConfigIR(ir); err != nil {
 				w.WriteHeader(http.StatusInternalServerError)
 				sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
 				return
 			}
-			if _, sErr := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine()); sErr != nil {
+			if _, sErr := s.reloadActiveEngine(); sErr != nil {
 				reloadErr = sErr
 				log.Printf("⚠️ [DeviceBatch] 双核热重载失败 (action=%s updated=%d): %v", req.Action, batchRes.Updated, sErr)
 			} else {

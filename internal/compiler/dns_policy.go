@@ -54,6 +54,7 @@ var BuiltinPTDirectDomains = []string{
 type DomainDNSPolicy struct {
 	ForceProxyDomains              []string
 	ForceDirectDomains             []string
+	ForceRejectDomains             []string
 	GameProxySuffixes              []string
 	MihomoFakeIPFilter             []string
 	MihomoFakeIPFilterRules        []string
@@ -318,7 +319,18 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 	}
 	proxySet := make(map[string]struct{})
 	directSet := make(map[string]struct{})
+	rejectSet := make(map[string]struct{})
 	if ir.UserOverrides != nil {
+		for _, raw := range ir.UserOverrides.ForceRejectDomains {
+			d := normalizeBaseDomain(raw)
+			if d == "" {
+				continue
+			}
+			if _, dup := rejectSet[d]; !dup {
+				rejectSet[d] = struct{}{}
+				policy.ForceRejectDomains = append(policy.ForceRejectDomains, d)
+			}
+		}
 		for _, raw := range ir.UserOverrides.ForceProxyDomains {
 			d := normalizeBaseDomain(raw)
 			if d == "" {

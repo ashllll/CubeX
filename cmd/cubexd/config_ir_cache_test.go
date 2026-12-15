@@ -24,8 +24,12 @@ func TestConfigIRGetCacheAndInvalidation(t *testing.T) {
 		Name: "节点-香港-001", Type: "vless", Server: "node.example.com", Port: 443,
 		UUID: "11111111-2222-3333-4444-555555555555", TLS: true,
 	})
-	schema.SyncAllStrategyGroups(ir)
 	engMgr := engine.NewManager(dir, ir)
+	seed := engMgr.GetIR()
+	seed.Groups = nil
+	if err := engMgr.UpdateIRWithErr(seed); err != nil {
+		t.Fatal(err)
+	}
 	srv := &Server{workDir: dir, engMgr: engMgr}
 
 	get := func() []byte {
@@ -39,6 +43,9 @@ func TestConfigIRGetCacheAndInvalidation(t *testing.T) {
 
 	first := get()
 	second := get()
+	if !strings.Contains(string(first), `"groups":null`) || len(engMgr.GetIR().Groups) != 0 {
+		t.Fatalf("GET config/ir synthesized strategy groups: body contains groups=%v, stored groups=%d", strings.Contains(string(first), `"groups":[`), len(engMgr.GetIR().Groups))
+	}
 	if string(first) != string(second) {
 		t.Fatal("cached config/ir response differs from first response")
 	}

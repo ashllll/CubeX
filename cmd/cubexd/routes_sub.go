@@ -314,8 +314,7 @@ func (s *Server) handleSubBatchAdd(w http.ResponseWriter, r *http.Request) {
 		"failed_items": failedItems,
 	}
 	if addedCount > 0 {
-		schema.SyncAllStrategyGroups(ir)
-		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		if err := s.applyConfigIR(ir); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -372,14 +371,14 @@ func (s *Server) handleSubDelete(w http.ResponseWriter, r *http.Request) {
 			ir.Groups[i].Now = newGrpProxies[0]
 		}
 	}
-	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+	if err := s.applyConfigIR(ir); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	if s.subSnapshots != nil {
 		_ = s.subSnapshots.DeleteSubSnapshots(req.ID)
 	}
-	_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+	_, _ = s.reloadActiveEngine()
 	sendJSON(w, map[string]any{"ok": true, "deleted_id": req.ID})
 }
 
@@ -402,12 +401,11 @@ func (s *Server) handleSubToggle(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	schema.SyncAllStrategyGroups(ir)
-	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+	if err := s.applyConfigIR(ir); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+	_, _ = s.reloadActiveEngine()
 	sendJSON(w, map[string]any{"ok": true})
 }
 
@@ -478,12 +476,10 @@ func (s *Server) handleNodeBatchAdd(w http.ResponseWriter, r *http.Request) {
 		addedCount++
 	}
 	if addedCount > 0 {
-		schema.SyncAllStrategyGroups(ir)
-		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		if err := s.applyConfigIR(ir); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
 	}
 	resp := map[string]any{
 		"ok":               true,
@@ -627,8 +623,7 @@ func (s *Server) handleNodeToggle(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	schema.SyncAllStrategyGroups(ir)
-	err := s.engMgr.UpdateIRWithErr(ir)
+	err := s.applyConfigIR(ir)
 	s.subSyncMu.Unlock()
 	if err != nil {
 		sendJSONError(w, http.StatusInternalServerError, "保存节点禁用状态失败: "+err.Error())
@@ -713,7 +708,7 @@ func (s *Server) handleGroupSelect(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if updated {
-		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		if err := s.applyConfigIR(ir); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -773,8 +768,7 @@ func (s *Server) handleMinimalGroupsToggle(w http.ResponseWriter, r *http.Reques
 	}
 	ir := s.engMgr.GetIR()
 	ir.Meta.MinimalGroups = req.MinimalGroups
-	schema.SyncAllStrategyGroups(ir)
-	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+	if err := s.applyConfigIR(ir); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -891,7 +885,7 @@ func (s *Server) handleCustomGroupAdd(w http.ResponseWriter, r *http.Request) {
 			},
 		}, ir.Rules...)
 	}
-	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+	if err := s.applyConfigIR(ir); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -973,15 +967,14 @@ func (s *Server) handleSubEdit(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if changedName {
-			schema.SyncAllStrategyGroups(ir)
-			if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			if err := s.applyConfigIR(ir); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
 			s.reloadActiveEngineWithNotice("订阅信息已保存", resp)
 			resp["name"] = ir.Subscriptions[subIdx].Name
 		} else if changedAuto {
-			if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			if err := s.applyConfigIR(ir); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
@@ -1044,8 +1037,7 @@ func (s *Server) handleSubEdit(w http.ResponseWriter, r *http.Request) {
 		newProxies = append(newProxies, n)
 	}
 	ir.Proxies = newProxies
-	schema.SyncAllStrategyGroups(ir)
-	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+	if err := s.applyConfigIR(ir); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -1228,7 +1220,7 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if singleDropMsg != "" {
 		ir.Subscriptions = nextSubs
-		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		if err := s.applyConfigIR(ir); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -1242,7 +1234,7 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if singleFetchErr != nil {
 		ir.Subscriptions = nextSubs
-		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		if err := s.applyConfigIR(ir); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -1273,12 +1265,10 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 				}
 				ir.Subscriptions = nextSubs
 				ir.Proxies = validNodes
-				s.invalidateChangedNodeHealth(ir)
-				schema.SyncAllStrategyGroups(ir)
-				if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+				if err := s.applyConfigIR(ir); err != nil {
 					return err
 				}
-				_, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+				_, err := s.reloadActiveEngine()
 				return err
 			},
 		)
@@ -1296,7 +1286,7 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 				outcomeStatus = "skipped_unchanged"
 				s.logBuffer.Add("INFO", "SUB_GUARD", fmt.Sprintf("单订阅防抖静默跳过: %s", report.Message))
 				ir.Subscriptions = nextSubs
-				if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+				if err := s.applyConfigIR(ir); err != nil {
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 					return
 				}
@@ -1318,9 +1308,7 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		ir.Subscriptions = nextSubs
 		ir.Proxies = updatedProxies
-		s.invalidateChangedNodeHealth(ir)
-		schema.SyncAllStrategyGroups(ir)
-		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		if err := s.applyConfigIR(ir); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -1463,7 +1451,7 @@ func (s *Server) updateAllSubscriptionsWithOptions(isAutoCron bool) (int, int, [
 			return 0, len(ir.Proxies), nil, nil
 		}
 		ir.Subscriptions = nextSubs
-		return 0, len(ir.Proxies), failedItems, s.engMgr.UpdateIRWithErr(ir)
+		return 0, len(ir.Proxies), failedItems, s.applyConfigIR(ir)
 	}
 	if s.autoSyncGuard != nil {
 		report, guardErr := s.autoSyncGuard.EvaluateAndSync(
@@ -1475,12 +1463,10 @@ func (s *Server) updateAllSubscriptionsWithOptions(isAutoCron bool) (int, int, [
 				writePendingSnaps()
 				ir.Subscriptions = nextSubs
 				ir.Proxies = validNodes
-				s.invalidateChangedNodeHealth(ir)
-				schema.SyncAllStrategyGroups(ir)
-				if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+				if err := s.applyConfigIR(ir); err != nil {
 					return err
 				}
-				_, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+				_, err := s.reloadActiveEngine()
 				return err
 			},
 		)
@@ -1493,12 +1479,12 @@ func (s *Server) updateAllSubscriptionsWithOptions(isAutoCron bool) (int, int, [
 				s.logBuffer.Add("WARN", "SUB_GUARD", fmt.Sprintf("批量订阅触发熔断拦截，%s", report.Message))
 				log.Printf("🛡️ [SubGuard] %s", report.Message)
 				ir.Subscriptions = nextSubs
-				return subsUpdated, len(ir.Proxies), failedItems, s.engMgr.UpdateIRWithErr(ir)
+				return subsUpdated, len(ir.Proxies), failedItems, s.applyConfigIR(ir)
 			case sub.OutcomeSkippedUnchanged:
 				s.logBuffer.Add("INFO", "SUB_GUARD", fmt.Sprintf("批量订阅无变更，跳过重载，%s", report.Message))
 				log.Printf("🛡️ [SubGuard] %s", report.Message)
 				ir.Subscriptions = nextSubs
-				return subsUpdated, len(ir.Proxies), failedItems, s.engMgr.UpdateIRWithErr(ir)
+				return subsUpdated, len(ir.Proxies), failedItems, s.applyConfigIR(ir)
 			case sub.OutcomeAppliedAndReload:
 				s.logBuffer.Add("INFO", "SUB_GUARD", fmt.Sprintf("批量订阅已加载，%s", report.Message))
 				log.Printf("✅ [SubGuard] %s", report.Message)
@@ -1509,12 +1495,10 @@ func (s *Server) updateAllSubscriptionsWithOptions(isAutoCron bool) (int, int, [
 		writePendingSnaps()
 		ir.Subscriptions = nextSubs
 		ir.Proxies = updatedProxies
-		s.invalidateChangedNodeHealth(ir)
-		schema.SyncAllStrategyGroups(ir)
-		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		if err := s.applyConfigIR(ir); err != nil {
 			return subsUpdated, totalNodes, failedItems, err
 		}
-		if _, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine()); err != nil {
+		if _, err := s.reloadActiveEngine(); err != nil {
 			return subsUpdated, totalNodes, failedItems, err
 		}
 		s.scheduleBackgroundSubNodesProbe(updatedSubIDs)
@@ -1640,12 +1624,11 @@ func (s *Server) handleSubRollback(w http.ResponseWriter, r *http.Request) {
 	}
 	clearSubErrorRecord(&ir.Subscriptions[subIdx])
 	ir.Proxies = newProxies
-	schema.SyncAllStrategyGroups(ir)
-	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+	if err := s.applyConfigIR(ir); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	_, switchErr := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+	_, switchErr := s.reloadActiveEngine()
 	if s.autoSyncGuard != nil {
 		s.autoSyncGuard.SetInitialState(ir.Proxies)
 	}
@@ -2144,7 +2127,9 @@ func (s *Server) handleProxyDelay(w http.ResponseWriter, r *http.Request) {
 		ir.Proxies[targetIdx].Delay = res.Delay
 		ir.Proxies[targetIdx].DelayStatus = res.Status
 		ir.Proxies[targetIdx].DelayText = res.StatusText
-		s.engMgr.UpdateIR(ir)
+		if err := s.applyConfigIR(ir); err != nil && s.logBuffer != nil {
+			s.logBuffer.Add("WARN", "DELAY", "节点测速结果持久化失败: "+err.Error())
+		}
 	}
 	sendJSON(w, map[string]any{
 		"ok":          true,
@@ -2420,7 +2405,7 @@ func (s *Server) reloadActiveEngineWithNotice(action string, resp map[string]any
 	if s.engMgr == nil {
 		return nil
 	}
-	_, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+	_, err := s.reloadActiveEngine()
 	if err != nil {
 		errSummary := summarizeTimelineErr(err)
 		log.Printf("[Sub] %s engine reload error: %s", action, errSummary)
@@ -2843,11 +2828,11 @@ func (s *Server) handleFakeIPFilter(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ir.DNS.FakeIPFilter = newFilters
-	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+	if err := s.applyConfigIR(ir); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+	_, _ = s.reloadActiveEngine()
 	s.logBuffer.Add("INFO", "DNS", fmt.Sprintf("Fake-IP 白名单已更新并持久化，当前自定义项: %d", len(newFilters)))
 	sendJSON(w, map[string]any{
 		"status":   "ok",
@@ -3020,7 +3005,7 @@ func (s *Server) handleRuleOverrides(w http.ResponseWriter, r *http.Request) {
 					ForceProxyDomains:  cleanSpec.ForceProxyDomains,
 					ForceRejectDomains: cleanSpec.ForceRejectDomains,
 				}
-				if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+				if err := s.applyConfigIR(ir); err != nil {
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 					return
 				}
@@ -3028,7 +3013,7 @@ func (s *Server) handleRuleOverrides(w http.ResponseWriter, r *http.Request) {
 		}
 		SafeGo("UserOverridesSyncReload", func() {
 			if s.engMgr != nil {
-				_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+				_, _ = s.reloadActiveEngine()
 			}
 		})
 		s.logBuffer.Add("INFO", "USER_OVERRIDES", fmt.Sprintf("已原子更新自定义分流覆写规则 (直连:%d, 代理:%d, 屏蔽:%d)",
@@ -3137,13 +3122,14 @@ func (s *Server) syncGroupsAndReloadIfChanged(ir *schema.ConfigIR, prevGroups []
 		return false, nil
 	}
 	prevDigest := computeStrategyGroupsDigest(prevGroups)
-	schema.SyncAllStrategyGroups(ir)
-	changed := prevDigest != computeStrategyGroupsDigest(ir.Groups)
+	synced := ir.Clone()
+	schema.SyncAllStrategyGroups(synced)
+	changed := prevDigest != computeStrategyGroupsDigest(synced.Groups)
 	if s == nil || s.engMgr == nil {
 		return changed, nil
 	}
 	if !changed {
-		return false, s.engMgr.UpdateIRWithErr(ir)
+		return false, s.applyConfigIR(ir)
 	}
 	if err := s.UpdateIRAndReload(ir, 150*time.Millisecond); err != nil {
 		return false, err

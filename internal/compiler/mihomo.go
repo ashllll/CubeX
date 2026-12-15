@@ -33,12 +33,16 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	if ir == nil {
 		return nil, fmt.Errorf("config IR is nil")
 	}
-	ir = ir.Clone()
-	SanitizeIR(ir)
 	portableActive := slot != nil && slot.PortableMode
-	if portableActive {
-		prepareIRForPortable(ir)
+	hasCNDomainMRS := isMRSAvailable("./rules/cn_domain.mrs")
+	if portableActive && strings.TrimSpace(slot.RuleBaseURL) == "" {
+		hasCNDomainMRS = false
 	}
+	policy, err := CompilePolicy(ir, slot, PolicyOptions{HasCNDomainMRS: hasCNDomainMRS})
+	if err != nil {
+		return nil, err
+	}
+	ir = policy.IR
 	net := ir.Network
 	if net.MixedPort <= 0 {
 		net.MixedPort = 7890
@@ -52,24 +56,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	if net.ClashAPIPort <= 0 {
 		net.ClashAPIPort = 9090
 	}
-	slotActive := slot != nil && slot.Enabled && !portableActive
-	if slotActive {
-		if slot.TunInterface != "" {
-			net.TunInterface = slot.TunInterface
-		}
-		if slot.TunIPv4 != "" {
-			net.TunIPv4 = slot.TunIPv4
-		}
-		if slot.DNSPort > 0 {
-			net.DNSPort = slot.DNSPort
-		}
-		if slot.MixedPort > 0 {
-			net.MixedPort = slot.MixedPort
-		}
-		if slot.ClashAPIPort > 0 {
-			net.ClashAPIPort = slot.ClashAPIPort
-		}
-	}
+	slotActive := policy.SlotEnabled
 	dns := ir.DNS
 	if strings.TrimSpace(dns.FakeIPRange) == "" {
 		dns.FakeIPRange = "198.18.0.0/15"
@@ -78,7 +65,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	if proxyMode == "" {
 		proxyMode = string(schema.ModeRule)
 	}
-	isDirectPassthrough := ir.Meta.ProxyPaused || ir.Meta.ProxyMode == schema.ModeDirect
+	isDirectPassthrough := policy.DirectPassthrough
 	if isDirectPassthrough {
 		proxyMode = string(schema.ModeDirect)
 	}
@@ -91,17 +78,17 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		extCtrlHost = "127.0.0.1"
 	}
 	cfg := map[string]any{
-		"mixed-port": net.MixedPort,
-		"allow-lan": net.AllowLAN && !portableActive,
-		"mode": proxyMode,
-		"log-level": logLevel,
-		"ipv6": net.IPv6,
-		"unified-delay": true,
-		"tcp-concurrent": true,
-		"geodata-mode": true,
-		"geodata-loader": ResolveMemoryTierProfile().MihomoGeodataLoader,
-		"find-process-mode": "off",
-		"keep-alive-idle": 30,
+		"mixed-port":          net.MixedPort,
+		"allow-lan":           net.AllowLAN && !portableActive,
+		"mode":                proxyMode,
+		"log-level":           logLevel,
+		"ipv6":                net.IPv6,
+		"unified-delay":       true,
+		"tcp-concurrent":      true,
+		"geodata-mode":        true,
+		"geodata-loader":      ResolveMemoryTierProfile().MihomoGeodataLoader,
+		"find-process-mode":   "off",
+		"keep-alive-idle":     30,
 		"keep-alive-interval": 15,
 	}
 	if !portableActive {
@@ -223,21 +210,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		"store-fake-ip":  memProf.StoreFakeIPPersist,
 	}
 	// Determine outbound proxy group for remote DoH queries
-	foreignGroup := ""
-	for _, g := range ir.Groups {
-		if g.Name == "🌐 国外流量" || g.Name == "🚀 国外" || g.Name == "PROXY" || g.Name == "🐟 漏网之鱼" {
-			foreignGroup = g.Name
-			break
-		}
-	}
-	if foreignGroup == "" {
-		for _, g := range ir.Groups {
-			if !g.Disabled && g.Name != "DIRECT" && g.Name != "REJECT" && g.Name != "🎯 全球直连" && g.Name != "🛑 广告拦截" {
-				foreignGroup = g.Name
-				break
-			}
-		}
-	}
+	foreignGroup := policy.ForeignGroup
 	if foreignGroup == "" {
 		foreignGroup = "DIRECT"
 	}
@@ -246,7 +219,6 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	if dnsPort == 0 || dnsPort == 1053 {
 		dnsPort = 53
 	}
-	hasCNDomainMRS := isMRSAvailable("./rules/cn_domain.mrs")
 	hasCNIPMRS := isMRSAvailable("./rules/cn_ip.mrs")
 	hasCNNotDomainMRS := isMRSAvailable("./rules/cn_not_domain.mrs")
 	hasGFWMRS := isMRSAvailable("./rules/gfw_domain.mrs")
@@ -276,8 +248,8 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			directDNSList[i] = FormatMihomoDirectDNS(d)
 		}
 	}
-	hasRealProxy := hasUsableProxyNodes(ir)
-	hasProxyPath := !isDirectPassthrough && hasRealProxy && foreignGroup != "" && foreignGroup != "DIRECT" && foreignGroup != "REJECT"
+	hasRealProxy := policy.HasUsableProxies
+	hasProxyPath := policy.HasProxyPath
 	var fallbackDNSList []string
 	if hasProxyPath {
 		rawRemote := dns.RemoteDNS
@@ -322,7 +294,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			}
 		}
 	}
-	dnsPolicy := ResolveDomainDNSPolicy(ir, hasCNDomainMRS)
+	dnsPolicy := policy.DNSPolicy
 	cleanFakeIPFilterRules := dnsPolicy.MihomoFakeIPFilterRules
 	dnsListenHost := "0.0.0.0"
 	effectiveDNSPort := dnsPort
@@ -333,15 +305,15 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		effectiveDNSPort = 1053
 	}
 	dnsMap := map[string]any{
-		"enable": true,
-		"cache-algorithm": "arc",
-		"cache-size": ResolveMemoryTierProfile().MihomoDNSCacheSize,
-		"serve-stale": true,
+		"enable":            true,
+		"cache-algorithm":   "arc",
+		"cache-size":        ResolveMemoryTierProfile().MihomoDNSCacheSize,
+		"serve-stale":       true,
 		"independent-cache": true,
-		"prefer-h3": false,
-		"strategy": "prefer_ipv4",
-		"listen": fmt.Sprintf("%s:%d", dnsListenHost, effectiveDNSPort),
-		"ipv6": net.IPv6,
+		"prefer-h3":         false,
+		"strategy":          "prefer_ipv4",
+		"listen":            fmt.Sprintf("%s:%d", dnsListenHost, effectiveDNSPort),
+		"ipv6":              net.IPv6,
 		"default-nameserver": []string{
 			"223.5.5.5",
 			"119.29.29.29",
@@ -361,7 +333,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		dnsMap["use-system-hosts"] = false
 	} else {
 		dnsMap["enhanced-mode"] = "fake-ip"
-		dnsMap["fake-ip-range"] = ResolveCoreFakeIPRange(dns.FakeIPRange, schema.EngineMihomo)
+		dnsMap["fake-ip-range"] = policy.MihomoFakeIPRange
 		dnsMap["fake-ip-ttl"] = 1
 		dnsMap["fake-ip-filter-mode"] = "rule"
 		dnsMap["fake-ip-filter"] = cleanFakeIPFilterRules
@@ -381,14 +353,14 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		if hasCNDomainMRS {
 			nsPolicy := map[string]any{
 				"rule-set:cn_domain": directDNSList,
-				"+.cn": directDNSList,
-				"*.lan": directDNSList,
-				"*.local": directDNSList,
-				"*.home": directDNSList,
-				"*.internal": directDNSList,
-				"*.home.arpa": directDNSList,
-				"*.localdomain": directDNSList,
-				"localhost": directDNSList,
+				"+.cn":               directDNSList,
+				"*.lan":              directDNSList,
+				"*.local":            directDNSList,
+				"*.home":             directDNSList,
+				"*.internal":         directDNSList,
+				"*.home.arpa":        directDNSList,
+				"*.localdomain":      directDNSList,
+				"localhost":          directDNSList,
 			}
 			if hasProxyPath && hasCNNotDomainMRS {
 				nsPolicy["rule-set:cn_not_domain_mrs"] = fallbackDNSList
@@ -409,16 +381,16 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			dnsMap["use-hosts"] = true
 			dnsMap["use-system-hosts"] = false
 			dnsMap["fallback-filter"] = map[string]any{
-				"geoip": true,
+				"geoip":      true,
 				"geoip-code": "CN",
 				"ipcidr": []string{
 					"240.0.0.0/4",
 				},
 			}
 			nsPolicy := map[string]any{
-				"geosite:cn,private": directDNSList,
-				"geosite:cn": directDNSList,
-				"geosite:private": directDNSList,
+				"geosite:cn,private":      directDNSList,
+				"geosite:cn":              directDNSList,
+				"geosite:private":         directDNSList,
 				"geosite:geolocation-!cn": fallbackDNSList,
 			}
 			applyDomainNSPolicy(nsPolicy)
@@ -428,25 +400,21 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	cfg["dns"] = dnsMap
 	// Static DNS bootstrap hosts mapping & DNS Rewrite rules
 	hostsMap := map[string]any{
-		"dns.google": []string{"8.8.8.8", "8.8.4.4"},
+		"dns.google":         []string{"8.8.8.8", "8.8.4.4"},
 		"cloudflare-dns.com": []string{"1.1.1.1", "1.0.0.1"},
-		"dns.alidns.com": []string{"223.5.5.5", "223.6.6.6"},
-		"doh.pub": []string{"1.12.12.12", "120.53.53.53"},
+		"dns.alidns.com":     []string{"223.5.5.5", "223.6.6.6"},
+		"doh.pub":            []string{"1.12.12.12", "120.53.53.53"},
 	}
 	if !portableActive {
 		hostsMap["probe.test"] = "127.0.0.1"
 		hostsMap["probe.internal"] = "127.0.0.1"
-		hostsMap[CubexHealthSentinelHost] = CubexHealthSentinelIPv4
+		hostsMap[policy.HealthSentinelHost] = policy.HealthSentinelIPv4
 		if lanIP := ResolveCubexLocalIPv4(ir.Network.LocalLANIP); lanIP != "" {
 			hostsMap[CubexLocalHostname] = lanIP
 		}
 	}
-	if ir.DNSRewriteEnabled {
-		for _, rw := range ir.DNSRewrites {
-			if rw.Enabled && rw.Domain != "" && rw.Target != "" {
-				hostsMap[rw.Domain] = rw.Target
-			}
-		}
+	for _, rw := range policy.DNSRewrites {
+		hostsMap[rw.Domain] = rw.Target
 	}
 	cfg["hosts"] = hostsMap
 	// Build map of disabled or exhausted subscriptions
@@ -1006,8 +974,8 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			proxies = reordered
 		}
 		gMap := map[string]any{
-			"name": g.Name,
-			"type": gType,
+			"name":    g.Name,
+			"type":    gType,
 			"proxies": proxies,
 		}
 		if gType == "url-test" || gType == "fallback" || gType == "load-balance" {
@@ -1115,28 +1083,17 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	// Rules compilation with device policies top-priority prepending
 	rulesList := make([]string, 0)
 	// 0. User Custom Overrides (Strict Priority: Reject > ForceProxyDomains > ForceDirectDomains)
-	if ir.UserOverrides != nil {
-		// 0a. Force Reject (Block ads & telemetry)
-		for _, d := range ir.UserOverrides.ForceRejectDomains {
-			d = strings.TrimSpace(d)
-			if d != "" {
-				rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,REJECT", d))
-			}
+	for _, d := range dnsPolicy.ForceRejectDomains {
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,REJECT", d))
+	}
+	if len(dnsPolicy.ForceProxyDomains) > 0 {
+		proxyTarget := mihomoRuleTarget(policy.OverrideProxyTarget(validTargets))
+		for _, d := range dnsPolicy.ForceProxyDomains {
+			rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", d, proxyTarget))
 		}
-		// 0b. Force Proxy (Tunnel proxy, overrides ForceDirectDomains)
-		if len(dnsPolicy.ForceProxyDomains) > 0 {
-			proxyTarget := foreignGroup
-			if !hasProxyPath || proxyTarget == "" || !validTargets[proxyTarget] {
-				proxyTarget = "DIRECT"
-			}
-			for _, d := range dnsPolicy.ForceProxyDomains {
-				rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", d, proxyTarget))
-			}
-		}
-		// 0c. Force Direct (Domestic bypass & physical line-speed direct, excluding domains overridden by ForceProxyDomains)
-		for _, d := range dnsPolicy.ForceDirectDomains {
-			rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,DIRECT", d))
-		}
+	}
+	for _, d := range dnsPolicy.ForceDirectDomains {
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,DIRECT", d))
 	}
 	// 0.5 Domestic & Overseas DNS IP-CIDR routing rules (prevents bypass/timeout when respect-rules=true)
 	seenDirectDNSIP := make(map[string]struct{}, 4)
@@ -1245,11 +1202,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			} else if target == "" || !validTargets[target] {
 				target = "DIRECT"
 			}
-			var extraMedia []string
-			if ir.FamilyScenes != nil {
-				extraMedia = ir.FamilyScenes.CustomMediaDomains
-			}
-			mediaKeywords, mediaSuffixes := ResolveMediaDomains(extraMedia)
+			mediaKeywords, mediaSuffixes := policy.MediaKeywords, policy.MediaSuffixes
 			// 影音/NAS 专属模式：海报刮削/字幕/Docker/GitHub 白名单精准走加速通道
 			for _, kw := range mediaKeywords {
 				rulesList = append(rulesList, fmt.Sprintf("AND,((SRC-IP-CIDR,%s),(DOMAIN-KEYWORD,%s)),%s", cidr, kw, target))
@@ -1477,10 +1430,10 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	}
 	// 2b. High-Speed Business Service Rules (Native Domain-Suffix + MRS-first with GEOSITE fallback only when MRS absent)
 	bizRules := []struct {
-		group string
+		group    string
 		suffixes []string
-		geosite string
-		mrsTag string
+		geosite  string
+		mrsTag   string
 	}{
 		{"AI", []string{"openai.com", "chatgpt.com", "anthropic.com", "claude.ai", "claude.com", "claudecdn.com", "claudecontent.com", "oaistatic.com", "oaiusercontent.com", "sora.com", "perplexity.ai", "x.ai", "grok.com", "copilot.microsoft.com", "sydney.bing.com", "mistral.ai", "poe.com", "midjourney.com", "huggingface.co", "civitai.com"}, "openai", "openai_mrs"},
 		{"Gemini & Antigravity", []string{"gemini.google.com", "gemini.google", "aistudio.google.com", "ai.studio", "deepmind.google", "deepmind.com", "antigravity.dev", "antigravity.google", "notebooklm.google"}, "google-gemini", ""},
@@ -1522,40 +1475,17 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		rulesList = append(rulesList, fmt.Sprintf("GEOIP,CN,%s", cnOutbound))
 	}
 	// 3. Generic Rules
-	for _, r := range ir.Rules {
-		rType := strings.ToUpper(r.Type)
-		target := r.Target
-		for _, g := range ir.Groups {
-			if g.Name == target && g.Disabled {
-				target = "DIRECT"
-				break
-			}
-		}
-		if !validTargets[target] {
-			if strings.Contains(target, "拦截") || strings.Contains(target, "REJECT") || strings.Contains(target, "BLOCK") {
-				target = "REJECT"
-			} else if strings.Contains(target, "直连") || strings.Contains(target, "DIRECT") {
-				target = "DIRECT"
-			} else if validTargets["🌐 国外流量"] {
-				target = "🌐 国外流量"
-			} else if validTargets["🐟 漏网之鱼"] {
-				target = "🐟 漏网之鱼"
-			} else {
-				target = "DIRECT"
-			}
-		}
-		switch rType {
-		case "DOMAIN":
+	for _, r := range policy.NormalizeRules(validTargets) {
+		target := mihomoRuleTarget(r.Target)
+		switch r.Type {
+		case "domain":
 			rulesList = append(rulesList, fmt.Sprintf("DOMAIN,%s,%s", r.Value, target))
-		case "DOMAIN_SUFFIX", "DOMAIN-SUFFIX":
+		case "domain_suffix":
 			rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", r.Value, target))
-		case "DOMAIN_KEYWORD", "DOMAIN-KEYWORD":
+		case "domain_keyword":
 			rulesList = append(rulesList, fmt.Sprintf("DOMAIN-KEYWORD,%s,%s", r.Value, target))
-		case "GEOSITE":
-			val := strings.ToLower(NormalizeGeoRuleValue(r.Value))
-			if !IsSafeGeoRuleName(val) {
-				continue
-			}
+		case "geosite":
+			val := r.Value
 			if hasCNDomainMRS {
 				switch val {
 				case "category-ads-all":
@@ -1590,14 +1520,14 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 						}
 					}
 					if !matched && ShouldLogCompilerStat("RuleSanitizerUnmapped", val) {
-						log.Printf("[RuleSanitizer] Skipped unmapped Mihomo GEOSITE rule '%s' (no local .mrs provider)", r.Value)
+						log.Printf("[RuleSanitizer] Skipped unmapped Mihomo GEOSITE rule '%s' (no local .mrs provider)", val)
 					}
 				}
 			} else {
 				rulesList = append(rulesList, fmt.Sprintf("GEOSITE,%s,%s", val, target))
 			}
-		case "GEOIP":
-			val := strings.ToUpper(strings.TrimSpace(r.Value))
+		case "geoip":
+			val := r.Value
 			if val == "PRIVATE" {
 				// Explicitly omitted: GEOIP,private matches Fake-IP range 198.18.0.0/15 and private CIDRs are emitted in section 1c
 			} else if val == "CN" && hasCNIPMRS {
@@ -1611,24 +1541,21 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			} else {
 				rulesList = append(rulesList, fmt.Sprintf("GEOIP,%s,%s", val, target))
 			}
-		case "IP_CIDR", "IP-CIDR":
+		case "ip_cidr":
 			rulesList = append(rulesList, fmt.Sprintf("IP-CIDR,%s,%s", r.Value, target))
-		case "SRC_IP_CIDR", "SRC-IP-CIDR":
+		case "src_ip_cidr":
 			rulesList = append(rulesList, fmt.Sprintf("SRC-IP-CIDR,%s,%s", r.Value, target))
-		case "RULE_SET", "RULE-SET":
-			rsVal := strings.ToLower(NormalizeGeoRuleValue(r.Value))
-			if !IsSafeGeoRuleName(rsVal) {
-				continue
-			}
+		case "rule_set":
+			rsVal := r.Value
 			candTag := strings.ReplaceAll(rsVal, "-", "_") + "_mrs"
 			if _, ok := ruleProviders[rsVal]; ok {
 				rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,%s", rsVal, target))
 			} else if _, ok := ruleProviders[candTag]; ok {
 				rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,%s", candTag, target))
 			} else if ShouldLogCompilerStat("MihomoUnmappedRuleSet", rsVal) {
-				log.Printf("[RuleSanitizer] Skipped unregistered Mihomo RULE-SET '%s'", r.Value)
+				log.Printf("[RuleSanitizer] Skipped unregistered Mihomo RULE-SET '%s'", rsVal)
 			}
-		case "MATCH", "FINAL":
+		case "match":
 			rulesList = append(rulesList, fmt.Sprintf("MATCH,%s", target))
 		}
 	}
@@ -1681,6 +1608,20 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 }
 
 var mihomoRuleSetRefRegex = regexp.MustCompile(`RULE-SET,([A-Za-z0-9_.-]+)`)
+
+func mihomoRuleTarget(t RuleTarget) string {
+	switch t.Kind {
+	case RuleTargetDirect:
+		return "DIRECT"
+	case RuleTargetReject:
+		return "REJECT"
+	default:
+		if t.Group != "" {
+			return t.Group
+		}
+		return "DIRECT"
+	}
+}
 
 // pruneUnusedMihomoRuleProviders prunes Mihomo rule-providers that are not referenced by any active rule or DNS policy.
 func pruneUnusedMihomoRuleProviders(allProviders map[string]any, dnsMap map[string]any, rules []string) map[string]any {
