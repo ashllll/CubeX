@@ -1625,6 +1625,7 @@ func isRoutineEngineLogMessage(level, module, msg string) bool {
 		strings.Contains(low, "inbound connection to ") ||
 		strings.Contains(low, "inbound packet connection") ||
 		strings.HasPrefix(low, "dns: ") ||
+		strings.Contains(low, "] dns: ") ||
 		strings.Contains(low, " outbound/direct") && strings.Contains(low, "connection")
 }
 

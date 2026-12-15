@@ -183,6 +183,7 @@ func TestPropertyRoutineEngineLogFilterPreservesControlAndErrors(t *testing.T) {
 		msgs := []string{
 			fmt.Sprintf("outbound/anytls[node-%d]: outbound connection to host-%d.example.com:443", u%100, u%17),
 			fmt.Sprintf("dns: optimistic A api-%d.example.com. 1 IN A 198.19.0.%d", u%200, u%255),
+			fmt.Sprintf("[%d 0ms] dns: cached A api-%d.example.com. 1 IN A 198.19.0.%d", u, u%200, u%255),
 			fmt.Sprintf("[%d 0ms] inbound/tun[tun-in]: inbound connection to 198.19.%d.%d:%d", u, u%255, (u/7)%255, 1+u%65535),
 			fmt.Sprintf("[%d 0ms] inbound/direct[dns-in]: inbound packet connection from 192.168.20.%d:%d", u, u%255, u%65535),
 		}
