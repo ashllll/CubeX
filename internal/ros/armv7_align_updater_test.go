@@ -7,12 +7,7 @@ import (
 	"unsafe"
 
 	"github.com/zyeyefyass/CubeX/internal/adblock"
-	"github.com/zyeyefyass/CubeX/internal/bidirheartbeat"
 	"github.com/zyeyefyass/CubeX/internal/engine"
-	"github.com/zyeyefyass/CubeX/internal/happyeyeballs"
-	"github.com/zyeyefyass/CubeX/internal/netstack"
-	"github.com/zyeyefyass/CubeX/internal/sentinel"
-	"github.com/zyeyefyass/CubeX/internal/splice"
 )
 
 func TestV1011_ARMv7ReleaseArchMapping(t *testing.T) {
@@ -71,29 +66,6 @@ func assertAtomic64Alignment(t *testing.T, name string, typ reflect.Type) {
 
 func TestV1011_AllAtomic64FieldsAlignedForARMv7(t *testing.T) {
 	assertAtomic64Alignment(t, "adblock.Manager", reflect.TypeOf(adblock.Manager{}))
-	assertAtomic64Alignment(t, "bidirheartbeat.Manager", reflect.TypeOf(bidirheartbeat.Manager{}))
 	assertAtomic64Alignment(t, "engine.Manager", reflect.TypeOf(engine.Manager{}))
-	assertAtomic64Alignment(t, "happyeyeballs.Manager", reflect.TypeOf(happyeyeballs.Manager{}))
-	assertAtomic64Alignment(t, "netstack.HappyEyeballsDialer", reflect.TypeOf(netstack.HappyEyeballsDialer{}))
-	assertAtomic64Alignment(t, "sentinel.SentinelEngine", reflect.TypeOf(sentinel.SentinelEngine{}))
-	assertAtomic64Alignment(t, "splice.Manager", reflect.TypeOf(splice.Manager{}))
 
-	// Smoke-test runtime atomic operations across all 7 managers
-	bh := bidirheartbeat.NewManager()
-	bh.RecordHeartbeat(1.5, true)
-	if bh.GetStatus().TotalHeartbeats == 0 {
-		t.Fatal("bidirheartbeat counter did not advance")
-	}
-
-	he := happyeyeballs.NewManager()
-	he.RecordRace("example.com", true, 20, 15)
-	if he.GetStatus().TotalDualStackQueries != 1 {
-		t.Fatal("happyeyeballs counter did not advance")
-	}
-
-	sp := splice.NewManager()
-	sp.RecordSplice(1024, 2)
-	if sp.GetStatus().TotalBytesSpliced < 1024 {
-		t.Fatal("splice counter did not advance")
-	}
 }

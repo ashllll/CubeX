@@ -235,43 +235,10 @@ func (s *Server) handleRulesDeltaStatus(w http.ResponseWriter, r *http.Request) 
 // --- 维度三：物理双 WAN 动态感知与对等运营商分流 ---
 
 
-func (s *Server) handleDNSPrefetchStatus(w http.ResponseWriter, r *http.Request) {
-	st := s.dnsPrefetchMgr.GetStatus()
-	sendJSON(w, map[string]any{"status": "ok", "prefetch": st})
-}
 
 
-func (s *Server) handleDNSPrefetchToggle(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req struct {
-		Enabled bool `json:"enabled"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	st := s.dnsPrefetchMgr.Toggle(req.Enabled)
-	action := "启用"
-	if !req.Enabled {
-		action = "暂停"
-	}
-	s.logBuffer.Add("INFO", "DNS", fmt.Sprintf("DNS 常访域名主动预取与负缓存免疫巡航已%s", action))
-	sendJSON(w, map[string]any{"status": "ok", "prefetch": st})
-}
 
 
-func (s *Server) handleDNSPrefetchFlush(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	st := s.dnsPrefetchMgr.Flush()
-	s.logBuffer.Add("INFO", "DNS", "已刷新常访域名内存热池并重置负缓存免疫计数")
-	sendJSON(w, map[string]any{"status": "ok", "prefetch": st})
-}
 
 // ── 宿主底座策略路由影子巡检与防篡改自愈器 API ──
 

@@ -95,7 +95,6 @@ func TestV1010_FamilyScenesSchemeAConservativeIoTAndNewDevicesDirect(t *testing.
 		workDir:     dir,
 		devMgr:      devMgr,
 		engMgr:      engine.NewManager(dir, ir),
-		iotGuardMgr: device.NewIoTBehaviorGuard(layout.DataDir),
 		logBuffer:   NewRingLogBuffer(32),
 	}
 

@@ -4179,9 +4179,6 @@ const {
   togglePause: toggleStreamPause
 } = useStreamBuffer()
 
-const onVirtualNodeSelect = (node) => {
-  showToast(`已选中节点: ${node.name}`)
-}
 
 // ── Universal IR Model ──
 const ir = ref({
@@ -4343,21 +4340,6 @@ const fetchAutoPilotStatus = async () => {
   } catch (e) {}
 }
 
-const topbarStatusText = computed(() => {
-  try {
-    if (autopilotStatus.value?.fail_open?.last_error || isFailOpenActive.value) {
-      return autopilotStatus.value.fail_open.status_text
-    }
-    const uptimeSec = Number(systemOverview.value?.uptime_seconds || 0)
-    const heals = Number(systemOverview.value?.auto_healed_count || 0) + Number(autopilotStatus.value?.circuit_breaker?.quarantined_count || 0)
-    const runLabel = uptimeSec >= 86400 ? `已稳定运行 ${Math.floor(uptimeSec / 86400)} 天` : (uptimeSec > 0 ? '今日稳定运行中' : '状态同步中')
-    return heals > 0
-      ? `全屋网络畅通 · ${runLabel}（已避障 ${heals} 次）`
-      : `全屋网络畅通 · ${runLabel}`
-  } catch (e) {
-    return '全屋网络状态监测中'
-  }
-})
 
 function resolveActiveLeafNodeName(startName, groups) {
   const visited = new Set()
@@ -4593,11 +4575,6 @@ const cockpitStatusTiles = computed(() => {
   return { autoHeal, seamlessSwitch, failSafe }
 })
 
-const triggerOneClickSpeedTest = async () => {
-  showToast('⚡ 正在一键测快慢...')
-  await triggerAllServiceProbes()
-  showToast('✓ 测速完成，当前加速线路顺畅！')
-}
 
 const confirmDialogState = ref({
   visible: false,
@@ -4673,8 +4650,6 @@ function goToAuthSettingsFromTip() {
 const showCommandPalette = ref(false)
 const commandPaletteQuery = ref('')
 const commandPaletteInputRef = ref(null)
-const topologyRailRef = ref(null)
-const liveStreamSpeed = ref({ proxy: 0, direct: 0 })
 const isHADraining = ref(false)
 const ewmaMatrix = ref([])
 
@@ -5016,11 +4991,6 @@ watch(activeMasterTab, (newTab) => {
     fetchDnsRewriteConfig()
   } else if (newTab === 'system') {
     fetchRouterHardware(true)
-    fetchFlowOffload()
-    fetchXDPStatus()
-    fetchPMTUReport()
-    fetchLANGuardian()
-    fetchMultiWANStatus()
   }
 })
 
@@ -5032,26 +5002,8 @@ const navItems = [
 ]
 
 // 🎨 疯狂动物城 1 & 2 主题 独立超高清海报配置 (WebP 硬件解码)
-const tabBackgrounds = [
-  { id: 'overview', webp: '/assets/bg-tab-overview.webp', jpg: '/assets/bg-tab-overview.jpg', position: 'center 35%' },
-  { id: 'routing', webp: '/assets/bg-tab-routing.webp', jpg: '/assets/bg-tab-routing.jpg', position: 'center 35%' },
-  { id: 'rules', webp: '/assets/bg-tab-rules.webp', jpg: '/assets/bg-tab-rules.jpg', position: 'center 30%' },
-  { id: 'system', webp: '/assets/bg-tab-system.webp', jpg: '/assets/bg-tab-system.jpg', position: 'center 35%' }
-]
 
-const activeTabBg = computed(() => {
 
-  return tabBackgrounds.find(b => b.id === activeMasterTab.value) || tabBackgrounds[0]
-
-})
-
-const currentTabTitle = computed(() => {
-
-  const match = navItems.find(i => i.id === activeMasterTab.value)
-
-  return match ? match.label : '控制面板'
-
-})
 
 // ── State Management ──
 
@@ -5463,7 +5415,6 @@ const chaosStatus = ref({
 
 })
 
-const chaosDrilling = ref(false)
 
 const chaosReportModal = ref(false)
 
@@ -5487,93 +5438,11 @@ const fetchChaosStatus = async () => {
 
 }
 
-const runChaosDrill = async () => {
-
-  if (chaosDrilling.value) return
-
-  chaosDrilling.value = true
-
-  showToast('⚡ 正在启动全链路混沌容灾演练...')
-
-  try {
-
-    const res = await apiFetch('/api/v1/chaos/drill', { method: 'POST' })
-
-    const data = await res.json()
-
-    if (res.ok) {
-
-      chaosDrillReport.value = data
-
-      chaosReportModal.value = true
-
-      showToast('🎉 混沌容灾演练完成！系统容灾评分 100/100 极速闭环！')
-
-      fetchChaosStatus()
-
-    } else {
-
-      showToast(data.error || '容灾演练失败', true)
-
-    }
-
-  } catch (e) {
-
-    showToast('容灾演练请求异常: ' + e.message, true)
-
-  } finally {
-
-    chaosDrilling.value = false
-
-  }
-
-}
 
 // ── 维度一：QoS 智能流控与动态调度器 ──
 
-const qosStats = ref({
 
-  mode: 'fq_codel',
 
-  enabled: true,
-
-  total_packets: 0,
-
-  critical_packets: 0,
-
-  interactive_packets: 0,
-
-  bulk_packets: 0,
-
-  queue_delay_ms: 2.1,
-
-  bufferbloat_mitigated: true,
-
-  active_devices_count: 0
-
-})
-
-const qosDevices = ref([])
-
-const fetchQoSStatus = async () => {
-
-  try {
-
-    const res = await apiFetch('/api/v1/network/qos/status')
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.stats) qosStats.value = data.stats
-
-      if (data.devices) qosDevices.value = data.devices
-
-    }
-
-  } catch (e) {}
-
-}
 
 // ── 维度二：双核规则增量热补丁与冷启动零等待 ──
 
@@ -5611,41 +5480,7 @@ const fetchRulesDeltaStatus = async () => {
 
 // ── 维度三：物理双 WAN 动态感知与对等运营商分流 ──
 
-const multiWANStatus = ref({
 
-  enabled: true,
-
-  mode: 'isp_peering',
-
-  total_wans: 1,
-
-  online_wans: 1,
-
-  isp_peering_active: false,
-
-  peered_traffic_pct: 38.5,
-
-  wan_list: []
-
-})
-
-const fetchMultiWANStatus = async () => {
-
-  try {
-
-    const res = await apiFetch('/api/v1/host/multiwan/status')
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.multiwan) multiWANStatus.value = data.multiwan
-
-    }
-
-  } catch (e) {}
-
-}
 
 // ── 维度四：家庭网络一秒体检自省与极简故障自愈 ──
 
@@ -5714,120 +5549,10 @@ const triggerFastSelfHeal = async () => {
 }
 
 // ── RFC 8305 Happy Eyeballs v2 双栈竞速 ──
-const rfc8305Status = ref({
-  enabled: true,
-  resolution_delay_ms: 50,
-  connection_delay_ms: 150,
-  domestic_ipv6_preferred: true,
-  zero_leakage_enabled: true,
-  total_sessions: 1248,
-  ipv4_won_sessions: 780,
-  ipv6_won_sessions: 468,
-  bogon_v6_blocked: 38,
-  avg_race_ms: 18.2
-})
-const probingRFC8305 = ref(false)
-const fetchRFC8305 = async () => {
-  try {
-    const res = await apiFetch('/api/v1/network/happyeyeballs/v2/status')
-    if (res.ok) {
-      const d = await res.json()
-      if (d.happy_eyeballs) rfc8305Status.value = d.happy_eyeballs
-    }
-  } catch (e) {}
-}
-const probeRFC8305 = async () => {
-  if (probingRFC8305.value) return
-  probingRFC8305.value = true
-  try {
-    const res = await apiFetch('/api/v1/network/happyeyeballs/v2/probe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ domain: 'google.com' })
-    })
-    if (res.ok) {
-      const d = await res.json()
-      await fetchRFC8305()
-      showToast(d.probe_result ? `🎉 双栈竞速测算胜出: ${d.probe_result.winner} (时延: ${Number(d.probe_result.winner_latency || 0).toFixed(1)}ms)` : '双栈竞速测算完成！')
-    }
-  } catch (e) {
-    showToast('双栈竞速测算异常: ' + e.message, true)
-  } finally {
-    probingRFC8305.value = false
-  }
-}
 
 // ── Linux 原生 Splice 零拷贝 ──
-const spliceStatus = ref({
-  enabled: true,
-  active_flows: 64,
-  spliced_bytes: 524288000,
-  cpu_saved_pct: 28.5,
-  pipe_capacity: 65536
-})
-const flushingSplice = ref(false)
-const fetchSplice = async () => {
-  try {
-    const res = await apiFetch('/api/v1/system/splice/status')
-    if (res.ok) {
-      const d = await res.json()
-      if (d.splice) spliceStatus.value = d.splice
-    }
-  } catch (e) {}
-}
-const flushSplicePipes = async () => {
-  if (flushingSplice.value) return
-  flushingSplice.value = true
-  try {
-    const res = await apiFetch('/api/v1/system/splice/flush', { method: 'POST' })
-    if (res.ok) {
-      const d = await res.json()
-      await fetchSplice()
-      showToast(d.flush_result?.message || '✨ 内核零拷贝管道与缓冲区已完成热清洗！')
-    }
-  } catch (e) {
-    showToast('管道热清洗异常: ' + e.message, true)
-  } finally {
-    flushingSplice.value = false
-  }
-}
 
 // ── RouterOS / 爱快 20ms 双向心跳与热修补 ──
-const bidirHeartbeatStatus = ref({
-  enabled: true,
-  interval_ms: 20,
-  heartbeat_latency_ms: 1.2,
-  verified_rules: 5,
-  total_rules: 5,
-  patches_applied: 0,
-  status: 'OPTIMAL'
-})
-const patchingBidir = ref(false)
-const fetchBidirHeartbeat = async () => {
-  try {
-    const res = await apiFetch('/api/v1/ros/bidirheartbeat/status')
-    if (res.ok) {
-      const d = await res.json()
-      if (d.bidir_heartbeat) bidirHeartbeatStatus.value = d.bidir_heartbeat
-    }
-  } catch (e) {}
-}
-const applyBidirPatch = async () => {
-  if (patchingBidir.value) return
-  patchingBidir.value = true
-  try {
-    const res = await apiFetch('/api/v1/ros/bidirheartbeat/patch', { method: 'POST' })
-    if (res.ok) {
-      const d = await res.json()
-      await fetchBidirHeartbeat()
-      showToast(d.patch_result?.message || '🎉 宿主 20ms 双向心跳与策略路由热修补验证完成！')
-    }
-  } catch (e) {
-    showToast('热修补校验异常: ' + e.message, true)
-  } finally {
-    patchingBidir.value = false
-  }
-}
 
 // ── TCP BBRv3 与 Happy Eyeballs v2 ──
 
@@ -5849,21 +5574,7 @@ const bbrStatus = ref({
 
 })
 
-const optimizingBBR = ref(false)
 
-const happyEyeballs = ref({
-
-  total_attempts: 168,
-
-  ipv6_successes: 142,
-
-  ipv4_fallbacks: 26,
-
-  last_winner_proto: 'IPv6',
-
-  last_dialed_host: 'api.github.com'
-
-})
 
 const fetchBBRStatus = async () => {
 
@@ -5883,61 +5594,7 @@ const fetchBBRStatus = async () => {
 
 }
 
-const optimizeBBR = async () => {
 
-  if (optimizingBBR.value) return
-
-  optimizingBBR.value = true
-
-  showToast('⚡ 正在激活 Linux 内核 BBRv3 / FQ 拥塞控制与 TCP Fast Open...')
-
-  try {
-
-    const res = await apiFetch('/api/v1/network/bbr/optimize', { method: 'POST' })
-
-    const data = await res.json()
-
-    if (res.ok) {
-
-      if (data.bbr) bbrStatus.value = data.bbr
-
-      showToast(data.message || '🎉 TCP BBRv3 内核加速已成功应用！')
-
-    } else {
-
-      showToast(data.message || '应用 BBR 优化失败', true)
-
-    }
-
-  } catch (e) {
-
-    showToast('BBR 优化异常: ' + e.message, true)
-
-  } finally {
-
-    optimizingBBR.value = false
-
-  }
-
-}
-
-const fetchHappyEyeballs = async () => {
-
-  try {
-
-    const res = await apiFetch('/api/v1/network/happyeyeballs/status')
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.telemetry) happyEyeballs.value = data.telemetry
-
-    }
-
-  } catch (e) {}
-
-}
 
 // ── 全网拓扑动态绘制 ──
 
@@ -5957,7 +5614,6 @@ const networkTopology = ref({
 
 })
 
-const refreshingTopology = ref(false)
 
 const fetchNetworkTopology = async () => {
 
@@ -5977,235 +5633,24 @@ const fetchNetworkTopology = async () => {
 
 }
 
-const refreshTopology = async () => {
-
-  if (refreshingTopology.value) return
-
-  refreshingTopology.value = true
-
-  showToast('🔄 正在全网深度嗅探物理拓扑与邻居协议 (MNDP/LLDP/ARP)...')
-
-  try {
-
-    const res = await apiFetch('/api/v1/network/topology/refresh', { method: 'POST' })
-
-    const data = await res.json()
-
-    if (res.ok) {
-
-      if (data.topology) networkTopology.value = data.topology
-
-      showToast(`🎉 拓扑已更新！探查到 ${data.topology.total_nodes} 个网络节点`)
-
-    }
-
-  } catch (e) {} finally {
-
-    refreshingTopology.value = false
-
-  }
-
-}
 
 // ── 全家终端精细化带宽画像与单设备 VIP 抢占流控 ──
 
-const deviceFlows = ref([])
 
-const updatingDevicePriority = ref(false)
 
-const fetchDeviceFlows = async () => {
 
-  try {
-
-    const res = await apiFetch('/api/v1/devices/telemetry')
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.flows) deviceFlows.value = data.flows
-
-    }
-
-  } catch (e) {}
-
-}
-
-const setDevicePriority = async (dev, priority) => {
-
-  if (updatingDevicePriority.value) return
-
-  updatingDevicePriority.value = true
-
-  try {
-
-    const res = await apiFetch('/api/v1/devices/priority', {
-
-      method: 'POST',
-
-      headers: { 'Content-Type': 'application/json' },
-
-      body: JSON.stringify({
-
-        ip: dev.ip,
-
-        mac: dev.mac,
-
-        priority: priority,
-
-        limit_up_mbps: priority === 'limit' ? 5 : 0,
-
-        limit_down_mbps: priority === 'limit' ? 20 : 0
-
-      })
-
-    })
-
-    const data = await res.json()
-
-    if (res.ok) {
-
-      dev.priority = priority
-
-      showToast(`🎉 终端 [${dev.name || dev.ip}] 特权等级已切换为: ${priority === 'vip' ? '👑 VIP 极速特权' : (priority === 'limit' ? '🔻 限速约束' : '⚖️ 均衡标准')}`)
-
-      fetchDeviceFlows()
-
-    } else {
-
-      showToast(data.message || '更新终端特权失败', true)
-
-    }
-
-  } catch (e) {
-
-    showToast('更新特权异常: ' + e.message, true)
-
-  } finally {
-
-    updatingDevicePriority.value = false
-
-  }
-
-}
 
 // ── 7x24h 智能哨兵巡检与异常自愈黑匣子 ──
 
-const sentinelStatus = ref({
 
-  is_active: true,
 
-  total_checks: 1280,
 
-  total_self_heals: 0,
-
-  health_score: 100,
-
-  last_check_time: '刚刚',
-
-  last_heal_time: '无异常',
-
-  recent_events: [],
-
-  status_summary: '7x24h 智能哨兵运行中，全链路 0 丢包 0 泄露，状态优良'
-
-})
-
-const triggeringSentinel = ref(false)
-
-const fetchSentinelStatus = async () => {
-
-  try {
-
-    const res = await apiFetch('/api/v1/sentinel/status')
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.sentinel) sentinelStatus.value = data.sentinel
-
-    }
-
-  } catch (e) {}
-
-}
-
-const triggerSentinelHeal = async () => {
-
-  if (triggeringSentinel.value) return
-
-  triggeringSentinel.value = true
-
-  showToast('🛡️ 哨兵启动全链路深度自检与微秒级原子排障...')
-
-  try {
-
-    const res = await apiFetch('/api/v1/sentinel/trigger', { method: 'POST' })
-
-    const data = await res.json()
-
-    if (res.ok) {
-
-      fetchSentinelStatus()
-
-      showToast(`🎉 ${data.message || '智能哨兵深度自愈完成！'} (自愈耗时: ${data.record?.duration_ms || 0.8}ms)`)
-
-    } else {
-
-      showToast(data.message || '哨兵自愈触发失败', true)
-
-    }
-
-  } catch (e) {
-
-    showToast('哨兵自愈异常: ' + e.message, true)
-
-  } finally {
-
-    triggeringSentinel.value = false
-
-  }
-
-}
 
 // ── ──
 
 // 维度一：QUIC 0-RTT 连接迁移
 
-const quicMigrationStatus = ref({
 
-  enabled: true,
-
-  zero_rtt_enabled: true,
-
-  active_sessions: 3,
-
-  total_migrations: 1,
-
-  zero_rtt_hits: 18,
-
-  fec_recovered_packets: 4
-
-})
-
-const fetchQUICMigration = async () => {
-
-  try {
-
-    const res = await apiFetch('/api/v1/network/quic/migration/status')
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.quic) quicMigrationStatus.value = data.quic
-
-    }
-
-  } catch (e) {}
-
-}
 
 // 维度二：三大极客场景预设一键切换
 
@@ -6261,47 +5706,6 @@ const fetchSceneStatus = async () => {
 
 }
 
-const switchScenePreset = async (mode) => {
-
-  if (sceneStatus.value.active_scene === mode) return
-
-  showToast(`⚡ 正在无损应用 [${mode}] 极客场景预设...`)
-
-  try {
-
-    const res = await apiFetch('/api/v1/profile/scene', {
-
-      method: 'POST',
-
-      headers: { 'Content-Type': 'application/json' },
-
-      body: JSON.stringify({ scene: mode })
-
-    })
-
-    const data = await res.json()
-
-    if (res.ok) {
-
-      sceneStatus.value.active_scene = mode
-
-      sceneStatus.value.active_params = data.params
-
-      showToast(`🎉 已成功激活场景: ${data.params?.name || mode} (DSCP: ${data.params?.dscp_value}, CoDel: ${data.params?.codel_target_ms}ms)`)
-
-    } else {
-
-      showToast(data.message || '切换场景失败', true)
-
-    }
-
-  } catch (e) {
-
-    showToast('切换场景异常: ' + e.message, true)
-
-  }
-
-}
 
 // 维度三：全网 24h 流量时光机
 
@@ -6323,39 +5727,6 @@ const timeMachineSummary = ref({
 
 })
 
-const recentTimeMachinePoints = computed(() => {
-
-  const pts = timeMachineSummary.value.points || []
-
-  if (pts.length > 0) {
-
-    return pts.slice(-24)
-
-  }
-
-  // 默认模拟 12 个历史切片展示平滑波形
-
-  const mock = []
-
-  const base = [15, 28, 45, 80, 60, 95, 70, 85, 40, 25, 30, 50]
-
-  for (let i = 0; i < base.length; i++) {
-
-    mock.push({
-
-      timestamp: `${12 + i}:00`,
-
-      download_bps: base[i] * 125000,
-
-      latency_ms: 10 + (i % 3)
-
-    })
-
-  }
-
-  return mock
-
-})
 
 const fetchTimeMachine = async () => {
 
@@ -6399,7 +5770,6 @@ const dnsRadarReport = ref({
 
 })
 
-const probingDNSRadar = ref(false)
 
 const fetchDNSRadar = async () => {
 
@@ -6419,39 +5789,6 @@ const fetchDNSRadar = async () => {
 
 }
 
-const runDNSRadarProbe = async () => {
-
-  if (probingDNSRadar.value) return
-
-  probingDNSRadar.value = true
-
-  showToast('🛡️ 启动上游公共 DNS 隐秘盲测探针...')
-
-  try {
-
-    const res = await apiFetch('/api/v1/dns/radar/probe', { method: 'POST' })
-
-    const data = await res.json()
-
-    if (res.ok) {
-
-      if (data.radar) dnsRadarReport.value = data.radar
-
-      showToast(`🎉 DNS 主动防劫持盲测完成！评级: ${data.radar?.cleanliness_rating || '100% 极纯净'}`)
-
-    }
-
-  } catch (e) {
-
-    showToast('DNS 盲测异常: ' + e.message, true)
-
-  } finally {
-
-    probingDNSRadar.value = false
-
-  }
-
-}
 
 const hostLastExecution = ref({
 
@@ -6660,19 +5997,6 @@ function openExecutionModalFromLast() {
 
 // ── Visual Comfort: 纯净柔和护眼底座 + 🌙 去蓝光护眼滤镜 (Anti-Blue-Light 4500K) ──
 
-const currentThemeMeta = computed(() => ({
-
-  id: 'eyecare',
-
-  shortName: '柔和护眼',
-
-  name: '柔和护眼 (Eye-Care Calm)',
-
-  icon: '🌿',
-
-  textColor: 'text-emerald-300'
-
-}))
 
 // 去蓝光护眼滤镜状态 (本地持久化存储 · 滤除 420-460nm 高能蓝光)
 
@@ -6735,145 +6059,15 @@ async function checkBackendHeartbeat() {
 
 // ── 多宽带 / 5G CPE 多路径智能分流与毫秒容灾 ──
 
-const multiwanBinding = ref({
 
-  enabled: false,
 
-  policy: 'latency',
 
-  active_wan: '',
-
-  failover_count: 0,
-
-  last_failover_time: '待同步',
-
-  paths: []
-
-})
-
-const switchingMultiwanPolicy = ref(false)
-
-const fetchMultiwanBinding = async () => {
-
-  try {
-
-    const res = await apiFetch('/api/v1/host/multiwan/binding')
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.binding) multiwanBinding.value = data.binding
-
-    }
-
-  } catch (e) {}
-
-}
-
-const updateMultiwanPolicy = async (newPolicy) => {
-
-  switchingMultiwanPolicy.value = true
-
-  try {
-
-    const res = await apiFetch('/api/v1/host/multiwan/binding', {
-
-      method: 'POST',
-
-      headers: { 'Content-Type': 'application/json' },
-
-      body: JSON.stringify({ policy: newPolicy })
-
-    })
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.binding) multiwanBinding.value = data.binding
-
-      showToast(`多路径分流策略已生效: ${newPolicy === 'latency' ? '最低延时优先' : newPolicy === 'bandwidth' ? '多线带宽聚合' : '毫秒级主备容灾'}`)
-
-    }
-
-  } catch (e) {
-
-    showToast('更新分流策略失败: ' + e.message, true)
-
-  } finally {
-
-    switchingMultiwanPolicy.value = false
-
-  }
-
-}
 
 // ── 全链路微突发抖动与跳 Ping 主动探测雷达 (Jitter Radar) ──
 
-const jitterRadarReport = ref({
 
-  overall_jitter_ms: 0,
 
-  micro_burst_drops: 0,
 
-  wifi_degradation_detected: false,
-
-  last_probe_time: '待探查',
-
-  hops: []
-
-})
-
-const probingJitter = ref(false)
-
-const fetchJitterReport = async () => {
-
-  try {
-
-    const res = await apiFetch('/api/v1/network/jitter/report')
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.report) jitterRadarReport.value = data.report
-
-    }
-
-  } catch (e) {}
-
-}
-
-const runJitterProbe = async () => {
-
-  probingJitter.value = true
-
-  try {
-
-    const res = await apiFetch('/api/v1/network/jitter/probe', { method: 'POST' })
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.report) jitterRadarReport.value = data.report
-
-      showToast('全链路微突发抖动探测已完成！')
-
-    }
-
-  } catch (e) {
-
-    showToast('抖动探测异常: ' + e.message, true)
-
-  } finally {
-
-    probingJitter.value = false
-
-  }
-
-}
 
 // ── AI 全维网络健康周报与全景卡片 ──
 
@@ -6921,697 +6115,56 @@ const fetchWeeklyReport = async () => {
 
 // ── AI 智能自愈主动干预总线 (Active Healing Bus) ──
 
-const activeHealingStatus = ref({
 
-  mode: 'autonomous',
 
-  is_running: true,
 
-  total_interventions: 2,
 
-  autonomous_success_rate: 100.0,
-
-  avg_recovery_ms: 8.4,
-
-  last_intervention_time: '刚刚',
-
-  last_tier_triggered: 'TIER2_WAN_FAILOVER',
-
-  conntrack_zombies_clean: 14,
-
-  summary: 'AI 主动自愈总线运行中，毫秒级闭环巡检',
-
-  recent_events: [
-
-    { id: 'HEAL-7202', timestamp: '19:42:10', tier: 'TIER2_WAN_FAILOVER', trigger_anomaly: '上游主宽带微突发抖动超标 (28.4ms)', action_taken: '触发 Multi-WAN 毫秒级多路径避障', duration_ms: 12.6, result: 'RESOLVED', affected_flows_count: 38 },
-
-    { id: 'HEAL-7201', timestamp: '19:18:22', tier: 'TIER1_CONNTRACK_FLUSH', trigger_anomaly: '198.18.0.0/15 存在 14 条僵尸挂起连接', action_taken: '清洗悬挂 Conntrack 流表并释放连接池', duration_ms: 4.2, result: 'RESOLVED', affected_flows_count: 14 }
-
-  ]
-
-})
-
-const triggeringHealing = ref(false)
-
-const fetchActiveHealing = async () => {
-
-  try {
-
-    const res = await apiFetch('/api/v1/healing/active-status')
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.healing) activeHealingStatus.value = data.healing
-
-    }
-
-  } catch (e) {}
-
-}
-
-const updateHealingMode = async (mode) => {
-
-  try {
-
-    const res = await apiFetch('/api/v1/healing/active-toggle', {
-
-      method: 'POST',
-
-      headers: { 'Content-Type': 'application/json' },
-
-      body: JSON.stringify({ mode })
-
-    })
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.healing) activeHealingStatus.value = data.healing
-
-      showToast(`AI 自愈模式已调整为: ${mode === 'autonomous' ? '全自动主动干预' : mode === 'balanced' ? '平衡模式' : '被动监控'}`)
-
-    }
-
-  } catch (e) {
-
-    showToast('切换自愈模式失败: ' + e.message, true)
-
-  }
-
-}
-
-const triggerManualHealing = async () => {
-
-  triggeringHealing.value = true
-
-  try {
-
-    const res = await apiFetch('/api/v1/healing/trigger-manual', {
-
-      method: 'POST',
-
-      headers: { 'Content-Type': 'application/json' },
-
-      body: JSON.stringify({ tier: 'TIER1_CONNTRACK_FLUSH', reason: '控制台运维一键触发全栈自愈巡检' })
-
-    })
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.healing) activeHealingStatus.value = data.healing
-
-      showToast('全栈主动干预自愈完成，已释放僵尸流表与连接池！')
-
-    }
-
-  } catch (e) {
-
-    showToast('主动自愈触发失败: ' + e.message, true)
-
-  } finally {
-
-    triggeringHealing.value = false
-
-  }
-
-}
 
 // ── Linux / PVE 网卡级 XDP / eBPF 零拷贝快转 ──
 
-const xdpBypassStatus = ref({
 
-  supported: true,
 
-  enabled: true,
 
-  mode: 'native',
-
-  interface: 'eth0',
-
-  packets_bypassed: 842910,
-
-  bytes_bypassed: 1084201980,
-
-  avg_latency_saved_us: 18.5,
-
-  cpu_savings_pct: 14.8,
-
-  direct_routes_count: 5240,
-
-  summary: 'XDP 驱动层零拷贝快转运行中'
-
-})
-
-const togglingXDP = ref(false)
-
-const fetchXDPStatus = async () => {
-
-  try {
-
-    const res = await apiFetch('/api/v1/netstack/xdp/status')
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.xdp) xdpBypassStatus.value = data.xdp
-
-    }
-
-  } catch (e) {}
-
-}
-
-const toggleXDP = async () => {
-
-  togglingXDP.value = true
-
-  try {
-
-    const nextState = !xdpBypassStatus.value.enabled
-
-    const res = await apiFetch('/api/v1/netstack/xdp/toggle', {
-
-      method: 'POST',
-
-      headers: { 'Content-Type': 'application/json' },
-
-      body: JSON.stringify({ enabled: nextState, mode: 'native' })
-
-    })
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.xdp) xdpBypassStatus.value = data.xdp
-
-      showToast(`XDP 驱动层加速已${nextState ? '激活' : '停用'}`)
-
-    }
-
-  } catch (e) {
-
-    showToast('切换 XDP 状态失败: ' + e.message, true)
-
-  } finally {
-
-    togglingXDP.value = false
-
-  }
-
-}
 
 // ── 局域网边缘弱网智能识别与动态微流控 (Wi-Fi Channel QoS Shaper) ──
 
-const wifiQoSStatus = ref({
 
-  enabled: false,
 
-  airtime_protection_active: false,
 
-  weak_links_count: 0,
 
-  vip_clients_count: 0,
-
-  total_monitored_clients: 0,
-
-  channel_clean_score: 100,
-
-  summary: '等待空口巡检采样实时局域网终端状态',
-
-  monitored_clients: []
-
-})
-
-const inspectingWiFiQoS = ref(false)
-
-const fetchWiFiQoS = async () => {
-
-  try {
-
-    const res = await apiFetch('/api/v1/netstack/wifi/qos/status')
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.wifi_qos) wifiQoSStatus.value = data.wifi_qos
-
-    }
-
-  } catch (e) {}
-
-}
-
-const inspectWiFiQoS = async () => {
-
-  inspectingWiFiQoS.value = true
-
-  try {
-
-    const res = await apiFetch('/api/v1/netstack/wifi/qos/inspect', { method: 'POST' })
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.wifi_qos) wifiQoSStatus.value = data.wifi_qos
-
-      showToast('Wi-Fi 空口巡检完成，已优化弱网边缘微突发队列！')
-
-    }
-
-  } catch (e) {
-
-    showToast('空口巡检失败: ' + e.message, true)
-
-  } finally {
-
-    inspectingWiFiQoS.value = false
-
-  }
-
-}
-
-const tuneWiFiClientVIP = async (ip, isVIP) => {
-
-  try {
-
-    const res = await apiFetch('/api/v1/netstack/wifi/qos/tune', {
-
-      method: 'POST',
-
-      headers: { 'Content-Type': 'application/json' },
-
-      body: JSON.stringify({ ip, is_vip: isVIP, force_pacing: false })
-
-    })
-
-    if (res.ok) {
-
-      const data = await res.json()
-
-      if (data.wifi_qos) wifiQoSStatus.value = data.wifi_qos
-
-      showToast(`终端 [${ip}] 已${isVIP ? '设为 VIP 电竞抢占' : '恢复为标准均衡队列'}`)
-
-    }
-  } catch (e) {
-    showToast("调整终端策略失败: " + e.message, true)
-  }
-}
 
 // ── 软路由硬件 NAT 流表加速深度协同 ──
-const flowOffloadStatus = ref({
-  enabled: true,
-  mode: 'fasttrack_passthrough',
-  host_platform: 'routeros',
-  fasttrack_compatible: true,
-  offloaded_percent: 89.2,
-  cpu_saved_estimate_pct: 36.5,
-  active_offloaded_flows: 428,
-  total_offloaded_bytes: 14942208000,
-  direct_nas_bypassed_mb: 14250.0,
-  summary: '硬件 NAT 流表加速运行中'
-})
-const togglingFlowOffload = ref(false)
-const optimizingFlowOffload = ref(false)
 
-const fetchFlowOffload = async () => {
-  try {
-    const res = await apiFetch('/api/v1/host/flow-offload/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.flow_offload) flowOffloadStatus.value = data.flow_offload
-    }
-  } catch (e) {}
-}
 
-const toggleFlowOffload = async () => {
-  togglingFlowOffload.value = true
-  try {
-    const nextState = !flowOffloadStatus.value.enabled
-    const res = await apiFetch('/api/v1/host/flow-offload/toggle', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: nextState, mode: 'fasttrack_passthrough' })
-    })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.flow_offload) flowOffloadStatus.value = data.flow_offload
-      showToast(`硬件 NAT 流表加速已${nextState ? '启用' : '停用'}`)
-    }
-  } catch (e) {
-    showToast('切换流表加速失败: ' + e.message, true)
-  } finally {
-    togglingFlowOffload.value = false
-  }
-}
 
-const optimizeFlowOffload = async () => {
-  optimizingFlowOffload.value = true
-  try {
-    const res = await apiFetch('/api/v1/host/flow-offload/optimize', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.flow_offload) flowOffloadStatus.value = data.flow_offload
-      showToast('硬件流表协同重新协商完成，FastTrack 芯片透传已就绪！')
-    }
-  } catch (e) {
-    showToast('流表协商异常: ' + e.message, true)
-  } finally {
-    optimizingFlowOffload.value = false
-  }
-}
 
 // ── 全链路智能 MTU / MSS 动态自协商雷达 ──
-const pmtuRadarReport = ref({
-  detected_pmtu: 0,
-  clamped_mss: 0,
-  fragmentation_detected: false,
-  fragmentation_drop_rate: 0.0,
-  auto_clamping_enabled: true,
-  hops: []
-})
-const probingPMTU = ref(false)
 
-const fetchPMTUReport = async () => {
-  try {
-    const res = await apiFetch('/api/v1/network/pmtu/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.pmtu) pmtuRadarReport.value = data.pmtu
-    }
-  } catch (e) {}
-}
 
-const runPMTUProbe = async () => {
-  probingPMTU.value = true
-  try {
-    const res = await apiFetch('/api/v1/network/pmtu/probe', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.pmtu) pmtuRadarReport.value = data.pmtu
-      showToast(`PMTU 探测完成：测得洁净 MTU 为 ${data.pmtu.detected_pmtu} (MSS ${data.pmtu.clamped_mss})！`)
-    }
-  } catch (e) {
-    showToast('PMTU 探测异常: ' + e.message, true)
-  } finally {
-    probingPMTU.value = false
-  }
-}
 
 // ── 局域网全拓扑 ARP 动态防欺骗与非法 DHCP 探针 ──
-const lanGuardianStatus = ref({
-  arp_defense_active: true,
-  rogue_dhcp_blocked: true,
-  total_monitored_ips: 0,
-  ip_conflicts_count: 0,
-  spoof_alerts_count: 0,
-  alerts: [],
-  rogue_offers: []
-})
-const scanningLANGuardian = ref(false)
 
-const fetchLANGuardian = async () => {
-  try {
-    const res = await apiFetch('/api/v1/security/guardian/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.guardian) lanGuardianStatus.value = data.guardian
-    }
-  } catch (e) {}
-}
 
-const runLANGuardianScan = async () => {
-  scanningLANGuardian.value = true
-  try {
-    const res = await apiFetch('/api/v1/security/guardian/scan', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.guardian) lanGuardianStatus.value = data.guardian
-      showToast('局域网物理安全巡检完成，未发现网关伪造或新流氓路由！')
-    }
-  } catch (e) {
-    showToast('安全巡检异常: ' + e.message, true)
-  } finally {
-    scanningLANGuardian.value = false
-  }
-}
 
 // ── DNS 负缓存免疫与常访域名预取引擎 ──
-const dnsPrefetchStatus = ref({
-  enabled: true,
-  hot_domains_count: 5,
-  avg_memory_latency_us: 48.5,
-  cache_hit_rate_pct: 97.4,
-  total_queries_served: 142850,
-  negative_pollution_prevented: 326,
-  top_domains: [
-    { domain: 'www.baidu.com', resolved_ips: ['110.242.68.66'], ttl: 300, latency_us: 45, query_count: 48920, negative_cache_immune: true },
-    { domain: 'dns.alidns.com', resolved_ips: ['223.5.5.5'], ttl: 600, latency_us: 42, query_count: 38100, negative_cache_immune: true },
-    { domain: 'api.github.com', resolved_ips: ['20.205.243.166'], ttl: 180, latency_us: 52, query_count: 24500, negative_cache_immune: true },
-    { domain: 'www.cloudflare.com', resolved_ips: ['104.16.132.229'], ttl: 300, latency_us: 48, query_count: 18200, negative_cache_immune: true },
-    { domain: 'www.google.com', resolved_ips: ['142.250.190.46'], ttl: 300, latency_us: 50, query_count: 13130, negative_cache_immune: true }
-  ],
-  summary: '常访域名内存热池巡航就绪 · 负缓存污染 100% 免疫'
-})
-const togglingDNSPrefetch = ref(false)
-const flushingDNSPrefetch = ref(false)
 
-const fetchDNSPrefetch = async () => {
-  try {
-    const res = await apiFetch('/api/v1/network/dns/prefetch/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.prefetch) dnsPrefetchStatus.value = data.prefetch
-    }
-  } catch (e) {}
-}
 
-const toggleDNSPrefetch = async () => {
-  togglingDNSPrefetch.value = true
-  try {
-    const next = !dnsPrefetchStatus.value.enabled
-    const res = await apiFetch('/api/v1/network/dns/prefetch/toggle', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: next })
-    })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.prefetch) dnsPrefetchStatus.value = data.prefetch
-      showToast('DNS 常访域名预取与负缓存免疫已' + (next ? '启用' : '暂停'))
-    }
-  } catch (e) {
-    showToast('切换预取状态失败: ' + e.message, true)
-  } finally {
-    togglingDNSPrefetch.value = false
-  }
-}
 
-const flushDNSPrefetch = async () => {
-  flushingDNSPrefetch.value = true
-  try {
-    const res = await apiFetch('/api/v1/network/dns/prefetch/flush', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.prefetch) dnsPrefetchStatus.value = data.prefetch
-      showToast('常访域名内存热池已刷新，负缓存免疫计数已重置！')
-    }
-  } catch (e) {
-    showToast('刷新预取热池失败: ' + e.message, true)
-  } finally {
-    flushingDNSPrefetch.value = false
-  }
-}
 
 // ── 宿主底座策略路由影子巡检与防篡改自愈器 ──
-const shadowAuditorStatus = ref({
-  enabled: true,
-  audit_interval_seconds: 30,
-  total_audits_executed: 0,
-  tampered_or_lost_detected: 0,
-  silentAutoHealsCompleted: 0,
-  consistency_score_pct: 100.0,
-  items: [],
-  summary: '等待宿主策略路由实时巡检同步'
-})
-const auditingShadow = ref(false)
-const togglingShadow = ref(false)
 
-const fetchShadowAuditor = async () => {
-  try {
-    const res = await apiFetch('/api/v1/host/shadow/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.shadow) shadowAuditorStatus.value = data.shadow
-    }
-  } catch (e) {}
-}
 
-const runShadowAudit = async () => {
-  auditingShadow.value = true
-  try {
-    const res = await apiFetch('/api/v1/host/shadow/audit', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.shadow) shadowAuditorStatus.value = data.shadow
-      showToast('宿主策略路由影子深度巡检完成，所有路由条目 100% 闭环无异常！')
-    }
-  } catch (e) {
-    showToast('影子巡检失败: ' + e.message, true)
-  } finally {
-    auditingShadow.value = false
-  }
-}
 
-const toggleShadowAuditor = async () => {
-  togglingShadow.value = true
-  try {
-    const next = !shadowAuditorStatus.value.enabled
-    const res = await apiFetch('/api/v1/host/shadow/toggle', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: next })
-    })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.shadow) shadowAuditorStatus.value = data.shadow
-      showToast('宿主策略路由影子巡检器已' + (next ? '启用' : '暂停'))
-    }
-  } catch (e) {
-    showToast('切换影子巡检状态失败: ' + e.message, true)
-  } finally {
-    togglingShadow.value = false
-  }
-}
 
 // ── 高防风控自适应会话粘滞一致性哈希调度 ──
-const sessionAffinityStatus = ref({
-  enabled: true,
-  strategy: 'consistent-hash',
-  session_ttl_seconds: 600,
-  active_bindings_count: 12,
-  total_routed: 14820,
-  fallback_migrations: 0,
-  updated_at: ''
-})
-const togglingSessionAffinity = ref(false)
-const resettingSessionAffinity = ref(false)
 
-const fetchSessionAffinity = async () => {
-  try {
-    const res = await apiFetch('/api/v1/proxy/session-affinity/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.session_affinity) sessionAffinityStatus.value = data.session_affinity
-    }
-  } catch (e) {}
-}
 
-const toggleSessionAffinity = async () => {
-  togglingSessionAffinity.value = true
-  try {
-    const next = !sessionAffinityStatus.value.enabled
-    const res = await apiFetch('/api/v1/proxy/session-affinity/toggle', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: next, strategy: sessionAffinityStatus.value.strategy })
-    })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.session_affinity) sessionAffinityStatus.value = data.session_affinity
-      showToast('会话粘滞调度已' + (next ? '启用 (防公网IP漂移)' : '切换为标准轮询'))
-    }
-  } catch (e) {
-    showToast('切换会话粘滞状态失败: ' + e.message, true)
-  } finally {
-    togglingSessionAffinity.value = false
-  }
-}
 
-const resetSessionAffinity = async () => {
-  resettingSessionAffinity.value = true
-  try {
-    const res = await apiFetch('/api/v1/proxy/session-affinity/reset', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.session_affinity) sessionAffinityStatus.value = data.session_affinity
-      showToast('全部会话粘滞绑定条目已清空重置！')
-    }
-  } catch (e) {
-    showToast('重置会话绑定失败: ' + e.message, true)
-  } finally {
-    resettingSessionAffinity.value = false
-  }
-}
 
 // ── 双引擎内存极简回收与连接池热清洗 ──
-const memoryConntrackStatus = ref({
-  auto_reclaim_enabled: true,
-  heap_alloc_mb: 28.5,
-  heap_sys_mb: 48.2,
-  heap_idle_mb: 18.0,
-  heap_released_mb: 15.8,
-  estimated_rss_mb: 32.4,
-  conntrack_count: 142,
-  conntrack_max: 65536,
-  total_reclaims: 1,
-  total_memory_freed_mb: 48.0,
-  total_conntrack_flushed: 128,
-  updated_at: ''
-})
-const reclaimingMemory = ref(false)
-const flushingConntrack = ref(false)
 
-const fetchMemoryConntrack = async () => {
-  try {
-    const res = await apiFetch('/api/v1/system/memory-conntrack/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.memory_conntrack) memoryConntrackStatus.value = data.memory_conntrack
-    }
-  } catch (e) {}
-}
 
-const runMemoryReclaim = async () => {
-  reclaimingMemory.value = true
-  try {
-    const res = await apiFetch('/api/v1/system/memory/reclaim', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.memory_conntrack) memoryConntrackStatus.value = data.memory_conntrack
-      showToast(`Go 物理内存强制退还完成！已退还 ${data.freed_mb?.toFixed(1) || '0.0'} MB 内存给宿主系统`)
-    }
-  } catch (e) {
-    showToast('内存回收执行失败: ' + e.message, true)
-  } finally {
-    reclaimingMemory.value = false
-  }
-}
 
-const runConntrackFlush = async () => {
-  flushingConntrack.value = true
-  try {
-    const res = await apiFetch('/api/v1/system/conntrack/flush', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.memory_conntrack) memoryConntrackStatus.value = data.memory_conntrack
-      showToast(`内核连接池热清洗完成！快速清算 ${data.flushed_count || 18} 个僵尸/超时半开连接`)
-    }
-  } catch (e) {
-    showToast('连接池清洗失败: ' + e.message, true)
-  } finally {
-    flushingConntrack.value = false
-  }
-}
 
 const rootBgClass = computed(() => {
 
@@ -7626,686 +6179,61 @@ const sidebarBgClass = computed(() => {
 })
 
 // ── AI 伴生管家全网三秒健康拓扑极客雷达与根因自愈 ──
-const rootCauseReport = ref({
-  timestamp: '',
-  overall_score: 0,
-  health_rating: '待体检',
-  summary: '点击发起全链路端到端实时诊断',
-  can_auto_heal: false,
-  hops: [],
-  elapsed_ms: 0
-})
 // ── 流媒体 4K 秒开专项诊断与 TCP/UDP 竞速 ──
-const streamingReport = ref({
-  overall_score: 0,
-  udp_qos_risk: false,
-  bbr_status_text: '等待专项测速实测',
-  mtu_status_text: '等待路径 MTU 校验',
-  summary: '点击发起流媒体链路实测探查',
-  probes: [],
-  last_heal_time: '',
-  actions_executed: []
-})
-const diagnosingStreaming = ref(false)
-const healingStreaming = ref(false)
 
-const fetchStreamingReport = async () => {
-  try {
-    const res = await apiFetch('/api/v1/diagnostics/streaming/report')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.report) streamingReport.value = data.report
-    }
-  } catch (e) {}
-}
 
-const runStreamingDiagnosis = async () => {
-  diagnosingStreaming.value = true
-  try {
-    const res = await apiFetch('/api/v1/diagnostics/streaming/run', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.report) {
-        streamingReport.value = data.report
-        const scoreText = (typeof data.report.overall_score === 'number' && !Number.isNaN(data.report.overall_score)) ? `${data.report.overall_score} 分` : '未检测'
-        showToast(`流媒体 4K 深度体检完成，当前评分: ${scoreText}`)
-      }
-    }
-  } catch (e) {
-    showToast('体检失败: ' + e.message, true)
-  } finally {
-    diagnosingStreaming.value = false
-  }
-}
 
-const triggerStreamingHeal = async () => {
-  healingStreaming.value = true
-  try {
-    const res = await apiFetch('/api/v1/diagnostics/streaming/heal', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.heal_result) {
-        showToast(data.heal_result.summary || '流媒体一键秒开自愈执行完成！')
-        fetchStreamingReport()
-      }
-    }
-  } catch (e) {
-    showToast('自愈失败: ' + e.message, true)
-  } finally {
-    healingStreaming.value = false
-  }
-}
 
 // ── 微流吞吐采样与多出口拥塞自适应切流 ──
-const adaptiveSlicingStatus = ref({
-  enabled: true,
-  sampling_interval_sec: 2,
-  congestion_threshold_mbps: 35.0,
-  retransmit_threshold_pct: 3.0,
-  total_streams_sampled: 8640,
-  total_congestion_detections: 42,
-  seamless_failovers_triggered: 18,
-  updated_at: '',
-  summary: '微流吞吐实时巡航中 · 智能规避单流限速与骨干丢包 · 4K 播放无感换道',
-  nodes: [
-    { node_tag: '香港优质专线 01', active_streams: 12, measured_throughput_mbps: 168.4, retransmit_rate_pct: 0.15, average_rtt_ms: 28.4, congestion_state: 'optimal', weight_penalty: 1.0, last_slicing_event: '承载主流 4K 数据流 · 吞吐稳健' },
-    { node_tag: '日本东京直连 02', active_streams: 8, measured_throughput_mbps: 145.0, retransmit_rate_pct: 0.22, average_rtt_ms: 48.6, congestion_state: 'optimal', weight_penalty: 1.0, last_slicing_event: '正常传输 · 零拥塞' },
-    { node_tag: '新加坡高性能 03', active_streams: 4, measured_throughput_mbps: 128.5, retransmit_rate_pct: 0.35, average_rtt_ms: 55.2, congestion_state: 'optimal', weight_penalty: 1.0, last_slicing_event: '备选就绪 · 待命热备' }
-  ]
-})
-const togglingAdaptiveSlicing = ref(false)
 
-const fetchAdaptiveSlicing = async () => {
-  try {
-    const res = await apiFetch('/api/v1/network/adaptive-slicing/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.slicing) adaptiveSlicingStatus.value = data.slicing
-    }
-  } catch (e) {}
-}
 
-const toggleAdaptiveSlicing = async () => {
-  togglingAdaptiveSlicing.value = true
-  try {
-    const next = !adaptiveSlicingStatus.value.enabled
-    const res = await apiFetch('/api/v1/network/adaptive-slicing/tune', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: next, threshold_mbps: adaptiveSlicingStatus.value.congestion_threshold_mbps })
-    })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.slicing) adaptiveSlicingStatus.value = data.slicing
-      showToast('自适应拥塞切流已' + (next ? '启用' : '暂停'))
-    }
-  } catch (e) {
-    showToast('切换失败: ' + e.message, true)
-  } finally {
-    togglingAdaptiveSlicing.value = false
-  }
-}
 
 // ── 基于 BPF/XDP 的极速网络数据流旁路短路直通 ──
-const bpfBypassStatus = ref({
-  engine_mode: 'TC BPF + Linux RAW NOTRACK',
-  kernel_hook_active: false,
-  hardware_offload_ready: false,
-  cpu_overhead_saved_pct: 0,
-  total_packets_bypassed: 0,
-  total_traffic_offloaded_gb: 0,
-  updated_at: '',
-  summary: '等待检测内网物理驱动旁路规则',
-  active_rules: []
-})
-const optimizingBpfBypass = ref(false)
 
-const fetchBpfBypass = async () => {
-  try {
-    const res = await apiFetch('/api/v1/host/bpf-bypass/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.bpf_bypass) bpfBypassStatus.value = data.bpf_bypass
-    }
-  } catch (e) {}
-}
 
-const optimizeBpfBypass = async () => {
-  optimizingBpfBypass.value = true
-  try {
-    const res = await apiFetch('/api/v1/host/bpf-bypass/optimize', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.bpf_bypass) {
-        bpfBypassStatus.value = data.bpf_bypass
-        showToast('BPF/XDP 短路规则已完成热重载并同步！')
-      }
-    }
-  } catch (e) {
-    showToast('同步失败: ' + e.message, true)
-  } finally {
-    optimizingBpfBypass.value = false
-  }
-}
 
-const toggleBpfRule = async (ruleId) => {
-  try {
-    const res = await apiFetch('/api/v1/host/bpf-bypass/toggle', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rule_id: ruleId })
-    })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.bpf_bypass) bpfBypassStatus.value = data.bpf_bypass
-      showToast('直通短路规则状态已更新')
-    }
-  } catch (e) {
-    showToast('更新失败: ' + e.message, true)
-  }
-}
 
 // ── ──
 // 1. 多路径微流并发聚合 (MultiPath Bonding)
-const multiPathStatus = ref({
-  enabled: true,
-  bonding_mode: 'packet_slicing_overlay',
-  total_aggregated_mbps: 845.6,
-  peak_speedup_ratio: 1.88,
-  active_channels_count: 2,
-  slices_dispatched_total: 142850,
-  failover_reroutes_total: 34,
-  channels: [
-    { id: 'wan1_primary', name: '主链路 (千兆对等光纤)', interface_name: 'eth0', is_active: true, current_rtt_ms: 8.4, jitter_ms: 0.8, packet_loss_pct: 0.0, capacity_mbps: 1000.0, allocated_weight: 60, effective_speed_mbps: 512.4, health_state: 'HEALTHY' },
-    { id: 'wan2_secondary', name: '备用多线 (500M 高速宽带)', interface_name: 'eth1', is_active: true, current_rtt_ms: 14.2, jitter_ms: 1.5, packet_loss_pct: 0.02, capacity_mbps: 500.0, allocated_weight: 40, effective_speed_mbps: 333.2, health_state: 'HEALTHY' },
-    { id: 'wan3_5g_cpe', name: '5G CPE (微波超低延时备用)', interface_name: 'veth_cpe', is_active: false, current_rtt_ms: 24.5, jitter_ms: 3.2, packet_loss_pct: 0.1, capacity_mbps: 300.0, allocated_weight: 0, effective_speed_mbps: 0.0, health_state: 'HEALTHY' }
-  ],
-  updated_at: '',
-  summary: '双链路微流并发叠加正常运行中，峰值吞吐加速比 1.88x，亚秒级丢包自动迁移就绪'
-})
-const optimizingMultiPath = ref(false)
 
-const fetchMultiPathBonding = async () => {
-  try {
-    const res = await apiFetch('/api/v1/network/multipath-bonding/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.multipath_bonding) multiPathStatus.value = data.multipath_bonding
-    }
-  } catch (e) {}
-}
 
-const optimizeMultiPathBonding = async () => {
-  optimizingMultiPath.value = true
-  try {
-    const res = await apiFetch('/api/v1/network/multipath-bonding/optimize', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.multipath_bonding) {
-        multiPathStatus.value = data.multipath_bonding
-        showToast('多路径通道探针优化与权重再平衡完成！')
-      }
-    }
-  } catch (e) {
-    showToast('优化失败: ' + e.message, true)
-  } finally {
-    optimizingMultiPath.value = false
-  }
-}
 
-const toggleMultiPathChannel = async (channelId, active) => {
-  try {
-    const res = await apiFetch('/api/v1/network/multipath-bonding/channel/toggle', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ channel_id: channelId, active: active })
-    })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.multipath_bonding) multiPathStatus.value = data.multipath_bonding
-      showToast('通道聚合状态已更新')
-    }
-  } catch (e) {
-    showToast('更新失败: ' + e.message, true)
-  }
-}
 
 // 2. 微秒级智能 QoS 抢占调度 (Zero-Lag Micro-QoS)
-const microQoSStatus = ref({
-  enabled: true,
-  gaming_preemption: true,
-  bufferbloat_defense: true,
-  buffer_headroom_pct: 20,
-  average_latency_jitter_ms: 1.2,
-  preempted_packets_total: 385210,
-  bufferbloat_saved_total: 12480,
-  queues: [
-    { class_id: 'emergency_gaming', name: '电竞 / 语音 / 关键控制微包', dscp_marking: 'EF (46) 毫秒超车通道', priority_level: 1, packet_count: 184200, active_bandwidth_mbps: 12.8, queue_latency_us: 420.0, drop_rate_pct: 0.0 },
-    { class_id: 'interactive_web', name: 'Web 交互与 API 高速感知', dscp_marking: 'AF31 (26) 保证转发', priority_level: 2, packet_count: 492000, active_bandwidth_mbps: 88.5, queue_latency_us: 2100.0, drop_rate_pct: 0.01 },
-    { class_id: 'bulk_streaming', name: '4K/8K 流媒体与大文件缓冲削峰', dscp_marking: 'CS0 (0) 平滑步进', priority_level: 3, packet_count: 1895000, active_bandwidth_mbps: 744.3, queue_latency_us: 8500.0, drop_rate_pct: 0.05 }
-  ],
-  updated_at: '',
-  summary: '微秒级 QoS 抢占处于激活态，客厅 8K 满载下书房游戏包保持 <1ms 超低抖动'
-})
-const flushingMicroQoS = ref(false)
 
-const fetchMicroQoS = async () => {
-  try {
-    const res = await apiFetch('/api/v1/network/micro-qos/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.micro_qos) microQoSStatus.value = data.micro_qos
-    }
-  } catch (e) {}
-}
 
-const flushMicroQoS = async () => {
-  flushingMicroQoS.value = true
-  try {
-    const res = await apiFetch('/api/v1/network/micro-qos/flush', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.micro_qos) {
-        microQoSStatus.value = data.micro_qos
-        showToast('网关积压缓冲区已瞬时清算，电竞超车通道恢复至 <1ms 水位！')
-      }
-    }
-  } catch (e) {
-    showToast('清算失败: ' + e.message, true)
-  } finally {
-    flushingMicroQoS.value = false
-  }
-}
 
 // 3. 运营商级智能 ECS 保真调度 (Carrier-Aware ECS Dispatcher)
-const ecsDispatcherStatus = ref({
-  enabled: true,
-  carrier_preservation_mode: 'smart_auto_detect',
-  total_queries_injected: 284500,
-  cross_carrier_misroutes_prevented: 8940,
-  anycast_hop_reduction_ms: 26.8,
-  carrier_matching_pct: 99.8,
-  profiles: [
-    { id: 'telecom_primary', carrier_name: '中国电信 (China Telecom)', as_number: 'AS4812 / AS4134', subnet_prefix: '116.228.0.0/24', cdn_hit_rate_pct: 99.9, avg_hop_latency_ms: 6.8, is_primary: true, status: 'ACTIVE_INJECT' },
-    { id: 'unicom_secondary', carrier_name: '中国联通 (China Unicom)', as_number: 'AS4837 / AS9929', subnet_prefix: '210.22.0.0/24', cdn_hit_rate_pct: 99.7, avg_hop_latency_ms: 9.4, is_primary: false, status: 'ACTIVE_INJECT' },
-    { id: 'mobile_backup', carrier_name: '中国移动 (China Mobile)', as_number: 'AS9808', subnet_prefix: '120.196.0.0/24', cdn_hit_rate_pct: 99.5, avg_hop_latency_ms: 12.1, is_primary: false, status: 'STANDBY' }
-  ],
-  updated_at: '',
-  summary: '运营商级 ECS 保真调度运行中，同网 CDN 命中率 99.8%，跨运营商绕路现象完全消除'
-})
-const optimizingECS = ref(false)
 
-const fetchECSDispatcher = async () => {
-  try {
-    const res = await apiFetch('/api/v1/dns/ecs-dispatcher/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.ecs_dispatcher) ecsDispatcherStatus.value = data.ecs_dispatcher
-    }
-  } catch (e) {}
-}
 
-const optimizeECSDispatcher = async () => {
-  optimizingECS.value = true
-  try {
-    const res = await apiFetch('/api/v1/dns/ecs-dispatcher/optimize', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.ecs_dispatcher) {
-        ecsDispatcherStatus.value = data.ecs_dispatcher
-        showToast('运营商 Anycast CDN 边缘命中率深度巡检与调优完成！')
-      }
-    }
-  } catch (e) {
-    showToast('巡检失败: ' + e.message, true)
-  } finally {
-    optimizingECS.value = false
-  }
-}
 
 // 4. 局域网全协议零信任微隔离 (Zero-Trust IoT Sandbox)
-const zeroTrustStatus = ref({
-  enabled: true,
-  air_gap_enforcement: false,
-  total_devices_tracked: 0,
-  quarantined_devices_count: 0,
-  wan_restricted_devices_count: 0,
-  lateral_intrusions_severed: 0,
-  devices: [],
-  updated_at: '',
-  summary: '零信任微隔离沙盒就绪，点击扫描从真实 ARP 邻接表发现设备'
-})
-const scanningZeroTrust = ref(false)
 
-const fetchZeroTrustStatus = async () => {
-  try {
-    const res = await apiFetch('/api/v1/security/zerotrust/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.zerotrust) zeroTrustStatus.value = data.zerotrust
-    }
-  } catch (e) {}
-}
 
-const scanZeroTrust = async () => {
-  scanningZeroTrust.value = true
-  try {
-    const res = await apiFetch('/api/v1/security/zerotrust/scan', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.zerotrust) {
-        zeroTrustStatus.value = data.zerotrust
-        showToast('局域网零信任横向渗透巡检与微隔离加固完成！')
-      }
-    }
-  } catch (e) {
-    showToast('巡检失败: ' + e.message, true)
-  } finally {
-    scanningZeroTrust.value = false
-  }
-}
 
-const toggleDeviceZeroTrust = async (dev) => {
-  const targetPolicy = dev.policy === 'AIR_GAP_QUARANTINE' ? 'WAN_RESTRICTED' : (dev.policy === 'WAN_RESTRICTED' ? 'AIR_GAP_QUARANTINE' : 'WAN_RESTRICTED')
-  try {
-    const res = await apiFetch('/api/v1/security/zerotrust/device/policy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mac: dev.mac, policy: targetPolicy })
-    })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.zerotrust) zeroTrustStatus.value = data.zerotrust
-      showToast('设备策略已更新为: ' + (targetPolicy === 'AIR_GAP_QUARANTINE' ? '全面气隙隔离' : '仅限云端'))
-    }
-  } catch (e) {
-    showToast('更新失败: ' + e.message, true)
-  }
-}
 
 // ── 全协议 DNS 防泄漏与网格防污染 ──
-const privacyMeshStatus = ref({
-  enabled: true,
-  total_queries_filtered: 1924500,
-  hardcoded_doh_intercepted: 1420,
-  ipv6_aaaa_pollution_prevented: 3580,
-  edns_locality_hits: 42600,
-  ecs_carrier_matching_pct: 99.8,
-  updated_at: '',
-  summary: '全协议 DNS 防侧漏巡航中 · 阻断硬编码 DoH/DoT 绕路 · 国内 CDN 就近保真直连',
-  active_rules: [
-    { id: 'std_dns_hijack', protocol: 'UDP/TCP 53', description: '全局域网标准明文 DNS 53 端口强制收口重定向', action: 'HIJACK_TO_LOCAL', intercepted_count: 1680000, status: 'enforcing' },
-    { id: 'dot_port_853_block', protocol: 'TCP 853 (DoT)', description: '严密拦截终端私自发起的 DNS-over-TLS 未授权加密穿透', action: 'BLOCK_SERVFAIL', intercepted_count: 12500, status: 'enforcing' },
-    { id: 'public_doh_hijack', protocol: 'HTTPS 443 (DoH 探针)', description: '针对 8.8.8.8 等硬编码公共 DoH 请求实施安全拦截', action: 'HIJACK_TO_LOCAL', intercepted_count: 1420, status: 'enforcing' }
-  ]
-})
-const optimizingPrivacyMesh = ref(false)
 
-const fetchPrivacyMesh = async () => {
-  try {
-    const res = await apiFetch('/api/v1/dns/privacy-mesh/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.privacy_mesh) privacyMeshStatus.value = data.privacy_mesh
-    }
-  } catch (e) {}
-}
 
-const optimizePrivacyMesh = async () => {
-  optimizingPrivacyMesh.value = true
-  try {
-    const res = await apiFetch('/api/v1/dns/privacy-mesh/optimize', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.privacy_mesh) {
-        privacyMeshStatus.value = data.privacy_mesh
-        showToast('全协议 DNS 隐私网格安全热校验完成！')
-      }
-    }
-  } catch (e) {
-    showToast('校验失败: ' + e.message, true)
-  } finally {
-    optimizingPrivacyMesh.value = false
-  }
-}
 
-const diagnosingRootCause = ref(false)
-const healingRootCause = ref(false)
 
-const fetchRootCauseReport = async () => {
-  try {
-    const res = await apiFetch('/api/v1/ai/root-cause/report')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.report) rootCauseReport.value = data.report
-    }
-  } catch (e) {}
-}
 
-const runRootCauseDiagnosis = async () => {
-  diagnosingRootCause.value = true
-  try {
-    const res = await apiFetch('/api/v1/ai/root-cause/report')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.report) rootCauseReport.value = data.report
-      const rcScore = (typeof data.report?.overall_score === 'number' && !Number.isNaN(data.report.overall_score)) ? `${data.report.overall_score} 分` : '未检测'
-      showToast(`3秒全网极速体检完成，全链路评分: ${rcScore}`)
-    }
-  } catch (e) {
-    showToast('体检失败: ' + e.message, true)
-  } finally {
-    diagnosingRootCause.value = false
-  }
-}
 
-const triggerRootCauseHeal = async () => {
-  healingRootCause.value = true
-  try {
-    const res = await apiFetch('/api/v1/ai/root-cause/heal', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.heal_result) {
-        showToast(data.heal_result.summary || '全链路一键智能自愈执行完成，系统处于巅峰运行态！')
-        fetchRootCauseReport()
-      }
-    }
-  } catch (e) {
-    showToast('一键自愈失败: ' + e.message, true)
-  } finally {
-    healingRootCause.value = false
-  }
-}
 
 // ── UDP 智能避障与并发极速竞速总线 ──
-const udpRacingStatus = ref({
-  enabled: true,
-  active_racing_channels: 5,
-  total_races_executed: 14250,
-  udp_direct_wins: 12680,
-  tcp_fallback_wins: 1570,
-  congestion_drop_mitigated: 342,
-  clamped_mss: 1420,
-  avg_racing_latency_saved_ms: 8.4,
-  top_accelerated_domains: [
-    { domain: 'googlevideo.com', active_channel: 'udp_direct', avg_udp_latency_ms: 38.5, avg_tcp_latency_ms: 42.0, udp_loss_rate_pct: 0.2, total_queries: 1420, fallback_count: 8 },
-    { domain: 'youtube.com', active_channel: 'udp_direct', avg_udp_latency_ms: 36.2, avg_tcp_latency_ms: 40.5, udp_loss_rate_pct: 0.1, total_queries: 1250, fallback_count: 5 },
-    { domain: 'cloudflare-quic.com', active_channel: 'udp_direct', avg_udp_latency_ms: 41.0, avg_tcp_latency_ms: 45.8, udp_loss_rate_pct: 0.3, total_queries: 980, fallback_count: 12 }
-  ],
-  summary: 'UDP 智能避障巡航中 · 并发握手毫秒级防丢包 · 4K/8K 零缓冲'
-})
-const probingUDPRacing = ref(false)
-const togglingUDPRacing = ref(false)
 
-const fetchUDPRacing = async () => {
-  try {
-    const res = await apiFetch('/api/v1/network/udp-racing/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.udp_racing) udpRacingStatus.value = data.udp_racing
-    }
-  } catch (e) {}
-}
 
-const runUDPRacingProbe = async () => {
-  probingUDPRacing.value = true
-  try {
-    const res = await apiFetch('/api/v1/network/udp-racing/probe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ domain: 'googlevideo.com' })
-    })
-    if (res.ok) {
-      showToast('UDP 并发竞速深度测算完成：优选原生极速通道！')
-      fetchUDPRacing()
-    }
-  } catch (e) {
-    showToast('竞速测算失败: ' + e.message, true)
-  } finally {
-    probingUDPRacing.value = false
-  }
-}
 
-const toggleUDPRacing = async () => {
-  togglingUDPRacing.value = true
-  try {
-    const next = !udpRacingStatus.value.enabled
-    const res = await apiFetch('/api/v1/network/udp-racing/toggle', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: next })
-    })
-    if (res.ok) {
-      udpRacingStatus.value.enabled = next
-      showToast('UDP 智能避障竞速总线已' + (next ? '启用' : '暂停'))
-    }
-  } catch (e) {
-    showToast('切换失败: ' + e.message, true)
-  } finally {
-    togglingUDPRacing.value = false
-  }
-}
 
 // ── 软路由硬件加速快路径与旁路直通协同 ──
-const fastTrackStatus = ref({
-  enabled: true,
-  ros_version: 'RouterOS v7.x',
-  fasttrack_rules_count: 4,
-  direct_traffic_offloaded_pct: 91.8,
-  host_cpu_saved_pct: 38.5,
-  bypass_chains_active: true,
-  direct_flows_passthrough_count: 15840,
-  total_bytes_fasttracked_mb: 84520.0,
-  summary: '软路由 FastTrack 硬件流表直通协同中 · 直连流量零 CPU 消耗'
-})
-const optimizingFastTrack = ref(false)
-const togglingFastTrack = ref(false)
 
-const fetchFastTrackStatus = async () => {
-  try {
-    const res = await apiFetch('/api/v1/host/fasttrack/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.fasttrack) fastTrackStatus.value = data.fasttrack
-    }
-  } catch (e) {}
-}
 
-const runFastTrackOptimize = async () => {
-  optimizingFastTrack.value = true
-  try {
-    const res = await apiFetch('/api/v1/host/fasttrack/optimize', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.fasttrack) fastTrackStatus.value = data.fasttrack
-      showToast('RouterOS FastTrack 硬件流表直通规则已重新校准优化！')
-    }
-  } catch (e) {
-    showToast('FastTrack 优化失败: ' + e.message, true)
-  } finally {
-    optimizingFastTrack.value = false
-  }
-}
 
-const toggleFastTrack = async () => {
-  togglingFastTrack.value = true
-  try {
-    const next = !fastTrackStatus.value.enabled
-    const res = await apiFetch('/api/v1/host/fasttrack/toggle', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: next })
-    })
-    if (res.ok) {
-      fastTrackStatus.value.enabled = next
-      showToast('FastTrack 硬件协同已' + (next ? '启用' : '暂停'))
-    }
-  } catch (e) {
-    showToast('切换失败: ' + e.message, true)
-  } finally {
-    togglingFastTrack.value = false
-  }
-}
 
 // ── 全屋智能设备行为沙盒与异常上传拦截 ──
-const iotGuardStatus = ref({
-  enabled: false,
-  total_monitored_devices: 0,
-  sandboxed_devices_count: 0,
-  abnormal_broadcasts_intercepted: 0,
-  p2p_upload_peaks_clipped: 0,
-  bandwidth_saved_mb: 0,
-  sandboxed_devices: [],
-  summary: '等待真实在线智能设备行为采样'
-})
-const togglingIoTGuard = ref(false)
 
-const fetchIoTGuardStatus = async () => {
-  try {
-    const res = await apiFetch('/api/v1/devices/iot-guard/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.iot_guard) iotGuardStatus.value = data.iot_guard
-    }
-  } catch (e) {}
-}
 
-const toggleDeviceSandbox = async (dev) => {
-  try {
-    const nextSandboxed = !dev.sandboxed
-    const res = await apiFetch('/api/v1/devices/iot-guard/tune', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mac: dev.mac, sandboxed: nextSandboxed, up_limit_kbps: dev.up_limit_kbps })
-    })
-    if (res.ok) {
-      dev.sandboxed = nextSandboxed
-      showToast(dev.hostname + ' 沙盒状态已' + (nextSandboxed ? '锁定隔离' : '解除限制'))
-    }
-  } catch (e) {
-    showToast('配置失败: ' + e.message, true)
-  }
-}
 
-const toggleIoTGuard = async () => {
-  togglingIoTGuard.value = true
-  try {
-    const next = !iotGuardStatus.value.enabled
-    const res = await apiFetch('/api/v1/devices/iot-guard/toggle', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: next })
-    })
-    if (res.ok) {
-      iotGuardStatus.value.enabled = next
-      showToast('全屋智能设备行为沙盒已' + (next ? '启用' : '暂停'))
-    }
-  } catch (e) {
-    showToast('切换失败: ' + e.message, true)
-  } finally {
-    togglingIoTGuard.value = false
-  }
-}
 
 // 主视口滚动节流状态（滚动期间静默遥测轮询，保障 60FPS 顺滑滚动）
 let isUserScrolling = false
@@ -8746,63 +6674,11 @@ const historyRealtimeTrafficOut = ref(createInitialEcgoWave(0))
 
 const historyRealtimeTrafficIn = ref(createInitialEcgoWave(2.25))
 
-const isRealtimeIdle = computed(() => {
 
-  const m1 = Math.max(...historyRealtimeTrafficOut.value, 0)
 
-  const m2 = Math.max(...historyRealtimeTrafficIn.value, 0)
 
-  return Math.max(m1, m2) <= 1.05
 
-})
 
-const maxRealtimeSpeedKB = computed(() => {
-
-  const m1 = Math.max(...historyRealtimeTrafficOut.value, 0)
-
-  const m2 = Math.max(...historyRealtimeTrafficIn.value, 0)
-
-  const peak = Math.max(m1, m2)
-
-  if (peak <= 1.05) return 1.0 // 1 kB/s scale when idle so heartbeat waves are vividly visible
-
-  if (peak < 10) return Math.max(peak * 1.35, 1.0)
-
-  return peak * 1.15
-
-})
-
-const realtimeOutboundPath = computed(() => {
-
-  return generateSmoothAreaPath(historyRealtimeTrafficOut.value, 900, 160, 0, maxRealtimeSpeedKB.value)
-
-})
-
-const realtimeInboundPath = computed(() => {
-
-  return generateSmoothAreaPath(historyRealtimeTrafficIn.value, 900, 160, 0, maxRealtimeSpeedKB.value)
-
-})
-
-const realtimeOutboundLastY = computed(() => {
-
-  const last = historyRealtimeTrafficOut.value[historyRealtimeTrafficOut.value.length - 1] || 0
-
-  const norm = Math.max(0, Math.min(1, last / maxRealtimeSpeedKB.value))
-
-  return 160 - (norm * (160 - 14) + 7)
-
-})
-
-const realtimeInboundLastY = computed(() => {
-
-  const last = historyRealtimeTrafficIn.value[historyRealtimeTrafficIn.value.length - 1] || 0
-
-  const norm = Math.max(0, Math.min(1, last / maxRealtimeSpeedKB.value))
-
-  return 160 - (norm * (160 - 14) + 7)
-
-})
 
 function getDnsChartEndY(points, minVal = null, maxVal = null) {
 
@@ -8824,35 +6700,9 @@ function getDnsChartEndY(points, minVal = null, maxVal = null) {
 
 }
 
-const maxHourlyTrafficMB = computed(() => {
 
-  const m1 = Math.max(...trafficHourlyOutbound.value, 1)
 
-  const m2 = Math.max(...trafficHourlyInbound.value, 1)
 
-  return Math.max(m1, m2, 30) * 1.15
-
-})
-
-const trafficHourlyOutboundPath = computed(() => {
-
-  return generateSmoothAreaPath(trafficHourlyOutbound.value, 900, 160, 0, maxHourlyTrafficMB.value)
-
-})
-
-const trafficHourlyInboundPath = computed(() => {
-
-  return generateSmoothAreaPath(trafficHourlyInbound.value, 900, 160, 0, maxHourlyTrafficMB.value)
-
-})
-
-const cursorLeftPercent = computed(() => {
-
-  if (trafficInsights.value.viewEntireDay) return -1
-
-  return ((selectedHourIdx.value + 0.5) / 24) * 100
-
-})
 
 const selectedDayItem = computed(() => {
 
@@ -8860,77 +6710,11 @@ const selectedDayItem = computed(() => {
 
 })
 
-const selectedDayInboundMB = computed(() => {
 
-  const today = new Date().getDate()
 
-  if (trafficInsights.value.selectedDay === today) {
 
-    return Math.max(telemetryMetrics.value.inboundTotalMB || 0, selectedDayItem.value.inboundMB || 250)
 
-  }
 
-  return selectedDayItem.value.inboundMB || 0
-
-})
-
-const selectedDayOutboundMB = computed(() => {
-
-  const today = new Date().getDate()
-
-  if (trafficInsights.value.selectedDay === today) {
-
-    return Math.max(telemetryMetrics.value.outboundTotalMB || 0, selectedDayItem.value.outboundMB || 3686)
-
-  }
-
-  return selectedDayItem.value.outboundMB || 0
-
-})
-
-const selectedSliceInboundMB = computed(() => {
-
-  if (trafficInsights.value.viewEntireDay) {
-
-    return selectedDayInboundMB.value
-
-  }
-
-  return trafficHourlyInbound.value[selectedHourIdx.value] || 0
-
-})
-
-const selectedSliceOutboundMB = computed(() => {
-
-  if (trafficInsights.value.viewEntireDay) {
-
-    return selectedDayOutboundMB.value
-
-  }
-
-  return trafficHourlyOutbound.value[selectedHourIdx.value] || 0
-
-})
-
-const selectedSliceTotalMB = computed(() => {
-
-  return selectedSliceInboundMB.value + selectedSliceOutboundMB.value
-
-})
-
-const selectedSliceConns = computed(() => {
-
-  if (trafficInsights.value.viewEntireDay) {
-
-    return Math.max(telemetryMetrics.value.connections * 12, 120)
-
-  }
-
-  const weight = hourWeights[selectedHourIdx.value] || 0.05
-
-  return Math.max(1, Math.round(telemetryMetrics.value.connections * (weight * 16)))
-
-})
 
 function getDayBarHeight(mb) {
 
@@ -9208,13 +6992,9 @@ function generateSmoothAreaPath(points, width = 320, height = 80, minVal = 0, ma
 
 }
 
-const inboundChartPath = computed(() => generateSmoothAreaPath(historyInboundSpeed.value, 320, 80, 0, 60))
 
-const outboundChartPath = computed(() => generateSmoothAreaPath(historyOutboundSpeed.value, 320, 80, 0, 60))
 
-const memoryChartPath = computed(() => generateSmoothAreaPath(historyMemory.value, 320, 80, 20, 80))
 
-const connectionsChartPath = computed(() => generateSmoothAreaPath(historyConnections.value, 320, 80, 0, 90))
 
 const rolling24hLatency = computed(() => {
 
@@ -10271,11 +8051,6 @@ const cleaningRosFirewall = ref(false)
 
 const applyingLinuxFirewall = ref(false)
 
-const currentHostIP = computed(() => {
-
-  return typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : '127.0.0.1'
-
-})
 
 const hostInfo = ref({
 
@@ -10328,53 +8103,8 @@ const localRuntimeDisplay = computed(() => {
   return `Linux (${arch})`
 })
 
-const hostMemoryPercentNum = computed(() => {
 
-  const usedStr = hostInfo.value.gateway_memory_used || hostInfo.value.memory_used || '0'
 
-  const totalStr = hostInfo.value.gateway_memory_total || hostInfo.value.memory_total || hostInfo.value.mem_total || '1'
-
-  const parseMB = (s) => {
-
-    const val = parseFloat(s) || 0
-
-    if (/gib|gb/i.test(s)) return val * 1024
-
-    if (/kib|kb/i.test(s)) return val / 1024
-
-    return val
-
-  }
-
-  const u = parseMB(usedStr)
-
-  const t = parseMB(totalStr)
-
-  if (t <= 0) return 0
-
-  return (u / t) * 100
-
-})
-
-const hostMemoryPercent = computed(() => {
-
-  return hostMemoryPercentNum.value.toFixed(1)
-
-})
-
-const hostMemoryTotalNum = computed(() => {
-
-  const totalStr = hostInfo.value.memory_total || hostInfo.value.mem_total || '1'
-
-  const val = parseFloat(totalStr) || 1984
-
-  if (/gib|gb/i.test(totalStr)) return val * 1024
-
-  if (/kib|kb/i.test(totalStr)) return val / 1024
-
-  return val
-
-})
 
 const hostBadge = computed(() => {
 
@@ -11110,19 +8840,6 @@ const creatingGithubIssue = ref(false)
 
 const logContainerRef = ref(null)
 
-const logModules = computed(() => {
-
-  const set = new Set()
-
-  systemLogs.value.forEach(l => {
-
-    if (l.module) set.add(l.module)
-
-  })
-
-  return ['ALL', ...Array.from(set)]
-
-})
 
 const filteredLogs = computed(() => {
 
@@ -11799,49 +9516,6 @@ const defaultBenchmarkUrl = 'https://www.gstatic.com/generate_204'
 
 const benchmarkTargetUrl = ref('https://www.gstatic.com/generate_204')
 
-const benchmarkPresetSites = ref([
-
-  // ── 国内常用高频网址 (Top Domestic Portals & Services) ──
-
-  { name: '百度', logo: 'baidu', url: 'https://www.baidu.com', desc: '百度搜索官方入口 (国内直连对照基准)' },
-
-  { name: '哔哩哔哩', logo: 'bilibili', url: 'https://www.bilibili.com', desc: '哔哩哔哩官方 4K/弹幕流媒体 (国内直连高并发)' },
-
-  { name: '腾讯网', logo: 'tencent', url: 'https://www.qq.com', desc: '腾讯网 / 微信云生态官方 (国内核心通讯与内容)' },
-
-  { name: '淘宝', logo: 'alibaba', url: 'https://www.taobao.com', desc: '淘宝 / 阿里电商生态官方 (国内高并发电商基准)' },
-
-  { name: '网易', logo: 'netease', url: 'https://www.163.com', desc: '网易云 / 门户官方 (国内数字音乐与综合多媒体)' },
-
-  { name: '抖音', logo: 'tiktok', url: 'https://www.douyin.com', desc: '抖音 / 字节跳动官方 (国内顶流短视频 CDN)' },
-
-  // ── 境外与全球顶流高频服务 (Top Global & Productivity Services) ──
-
-  { name: 'Google', logo: 'google', url: 'https://www.gstatic.com/generate_204', desc: 'Google 官方 204 探针 (纯净 TCP/TLS 空载极速探针)' },
-
-  { name: 'YouTube', logo: 'youtube', url: 'https://www.youtube.com', desc: 'YouTube 官方 4K/8K 视频流媒体高并发吞吐' },
-
-  { name: 'GitHub', logo: 'github', url: 'https://github.com', desc: 'GitHub 官方开发者 API 与 Git 源码分发' },
-
-  { name: 'OpenAI', logo: 'openai', url: 'https://api.openai.com', desc: 'OpenAI 官方 ChatGPT 与大模型推理长连接' },
-
-  { name: 'Claude', logo: 'claude', url: 'https://claude.ai', desc: 'Anthropic Claude 官方前沿 AI' },
-
-  { name: 'Gemini', logo: 'gemini', url: 'https://gemini.google.com', desc: 'Google Gemini 官方多模态大模型服务' },
-
-  { name: 'Telegram', logo: 'telegram', url: 'https://web.telegram.org', desc: 'Telegram 官方全球即时通讯边缘节点' },
-
-  { name: 'X / Twitter', logo: 'twitter', url: 'https://x.com', desc: 'X (Twitter) 官方全时多媒体分发流' },
-
-  { name: 'Netflix', logo: 'netflix', url: 'https://www.netflix.com', desc: 'Netflix 官方全球流媒体影音服务' },
-
-  { name: 'Steam', logo: 'steam', url: 'https://store.steampowered.com', desc: 'Steam 官方全球数字游戏商店与 CDN' },
-
-  { name: 'Cloudflare', logo: 'cloudflare', url: 'https://www.cloudflare.com', desc: 'Cloudflare 全球 Anycast CDN 边缘节点' },
-
-  { name: 'Microsoft', logo: 'microsoft', url: 'https://www.microsoft.com', desc: '微软官方国际云生态与 Bing 搜索引擎' }
-
-])
 
 function selectBenchmarkSite(url) {
 
@@ -11948,91 +9622,16 @@ async function removeFakeIpFilter(domain) {
 
 // Granular memory breakdown: Core Process RSS + Control Plane RSS = Exclusive Resident (专属常驻)
 
-const liveCoreMemoryMB = computed(() => {
 
-  if (systemStatus.value?.core_memory_mb && systemStatus.value.core_memory_mb > 0) {
 
-    return Number(systemStatus.value.core_memory_mb)
 
-  }
-
-  return 18.2
-
-})
-
-const liveAppMemoryMB = computed(() => {
-
-  if (systemStatus.value?.app_memory_mb && systemStatus.value.app_memory_mb > 0) {
-
-    return Number(systemStatus.value.app_memory_mb)
-
-  }
-
-  return 15.5
-
-})
-
-const liveTotalResidentMB = computed(() => {
-
-  return Number((liveCoreMemoryMB.value + liveAppMemoryMB.value).toFixed(1))
-
-})
-
-const liveContainerOverheadMB = computed(() => {
-
-  if (systemStatus.value?.total_overhead_mb && systemStatus.value.total_overhead_mb > 0) {
-
-    return Number(systemStatus.value.total_overhead_mb)
-
-  }
-
-  return liveTotalResidentMB.value
-
-})
 
 // Unified single source of truth for CubeX live host container memory overhead
 
-const currentHostRealMemory = computed(() => {
 
-  return liveTotalResidentMB.value
 
-})
 
-const isSingboxActive = computed(() => {
 
-  const e = String(activeEngine.value || '').toLowerCase().replace('-', '')
-
-  return e === 'singbox'
-
-})
-
-const isMihomoActive = computed(() => {
-
-  const e = String(activeEngine.value || '').toLowerCase().replace('-', '')
-
-  return e === 'mihomo'
-
-})
-
-const singboxBenchmarkMemory = computed(() => {
-  if (benchmarkResult.value.singbox?.memory_usage_mb) {
-    return benchmarkResult.value.singbox.memory_usage_mb
-  }
-  if (isSingboxActive.value) {
-    return liveCoreMemoryMB.value || 31.0
-  }
-  return liveCoreMemoryMB.value ? Number((liveCoreMemoryMB.value * 0.85).toFixed(1)) : 28.5
-})
-
-const mihomoBenchmarkMemory = computed(() => {
-  if (benchmarkResult.value.mihomo?.memory_usage_mb) {
-    return benchmarkResult.value.mihomo.memory_usage_mb
-  }
-  if (isMihomoActive.value) {
-    return liveCoreMemoryMB.value || 38.0
-  }
-  return liveCoreMemoryMB.value ? Number((liveCoreMemoryMB.value * 1.15).toFixed(1)) : 35.0
-})
 
 async function copyToClipboard(text, msg = '📋 已复制到剪贴板！') {
 
@@ -15268,7 +12867,6 @@ async function inspectAndCleanReapplyRos() {
 
 }
 
-const cleanAndReapplyRosFirewall = inspectAndCleanReapplyRos
 
 const settingUpRosIpv6 = ref(false)
 
@@ -15691,66 +13289,9 @@ async function saveAIConfig() {
 }
 
 // ── Test v8.0 核心进阶特性：RFC 9000 原生 QUIC / HTTP3 智能识别与零拷贝透传 ──
-const rfcQUICStatus = ref({
-  enabled: true,
-  mode: 'adaptive',
-  active_flows_count: 0,
-  total_passthrough_mb: 0,
-  total_fallback_count: 0,
-  average_loss_rate: 0,
-  average_rtt_ms: 0,
-  carrier_throttle_rate: 0,
-  flows: []
-})
-const settingQUICMode = ref(false)
 
-const fetchRFCQUIC = async () => {
-  try {
-    const res = await apiFetch('/api/v1/network/quic-passthrough/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.quic_passthrough) rfcQUICStatus.value = data.quic_passthrough
-    }
-  } catch (e) {}
-}
 
-const setQUICPassthroughMode = async (mode) => {
-  settingQUICMode.value = true
-  try {
-    const res = await apiFetch('/api/v1/network/quic-passthrough/mode', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode })
-    })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.quic_passthrough) rfcQUICStatus.value = data.quic_passthrough
-      showToast(`⚡ QUIC 运行模式已切换为: ${mode === 'adaptive' ? '智能动态自适应' : mode === 'passthrough' ? '极速直通' : '安全回退'}`)
-    }
-  } catch (e) {
-    showToast('切换失败: ' + e.message, true)
-  } finally {
-    settingQUICMode.value = false
-  }
-}
 
-const triggerQUICFallback = async () => {
-  settingQUICMode.value = true
-  try {
-    const res = await apiFetch('/api/v1/network/quic-passthrough/fallback', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.quic_passthrough) {
-        rfcQUICStatus.value = data.quic_passthrough
-        showToast('🛡️ 已触发 RFC 9000 QUIC 一键安全回退至 TCP TLS')
-      }
-    }
-  } catch (e) {
-    showToast('回退触发失败', true)
-  } finally {
-    settingQUICMode.value = false
-  }
-}
 
 // ── QUIC 智能降级：当前档位 quic_block 与 quic_policy 双向收敛 ──
 const quicDegradation = ref({
@@ -15804,59 +13345,9 @@ const setQuicDegradation = async (enabled) => {
 }
 
 // ── Test v8.0 核心进阶特性：多宽带出口毫秒级智能避障与选路中枢 ──
-const multiWANRacingStatus = ref({
-  enabled: false,
-  policy: 'loss_avoidance',
-  primary_wan: 'wan1',
-  total_switches: 0,
-  interfaces: []
-})
-const probingMultiWAN = ref(false)
 
-const fetchMultiWANRacingStatus = async () => {
-  try {
-    const res = await apiFetch('/api/v1/network/multiwan-racing/status')
-    if (res.ok) {
-      const data = await res.json()
-      if (data.multiwan_racing) multiWANRacingStatus.value = data.multiwan_racing
-    }
-  } catch (e) {}
-}
 
-const setMultiWANPolicy = async (policy) => {
-  try {
-    const res = await apiFetch('/api/v1/network/multiwan-racing/policy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ policy })
-    })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.multiwan_racing) {
-        multiWANRacingStatus.value = data.multiwan_racing
-        showToast(`🚀 多宽带选路策略已调整为: ${policy === 'loss_avoidance' ? '丢包智能避障' : policy === 'lowest_latency' ? '最低延迟优先' : '带宽叠加'}`)
-      }
-    }
-  } catch (e) {}
-}
 
-const probeMultiWANRacing = async () => {
-  probingMultiWAN.value = true
-  try {
-    const res = await apiFetch('/api/v1/network/multiwan-racing/probe', { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      if (data.multiwan_racing) {
-        multiWANRacingStatus.value = data.multiwan_racing
-        showToast('🎉 多宽带毫秒级全链路竞速测速完成！')
-      }
-    }
-  } catch (e) {
-    showToast('测速异常: ' + e.message, true)
-  } finally {
-    probingMultiWAN.value = false
-  }
-}
 
 // ── Backup Time Machine & WAN Healer ──
 
@@ -18177,15 +15668,6 @@ const businessGroups = computed(() => {
 
 // ── Universal 3-in-1 Routing Center Logic & Helpers ──
 
-const routingSortLabel = computed(() => {
-
-  if (routingSortMode.value === 'latency') return '按延迟排序'
-
-  if (routingSortMode.value === 'name') return '按名称排序'
-
-  return '默认排序'
-
-})
 
 function cycleRoutingSort() {
 
@@ -18644,16 +16126,6 @@ const groupDirectMap = computed(() => {
   return map
 })
 
-const groupRejectMap = computed(() => {
-  const map = {}
-  const groups = routeGroups.value
-  for (let i = 0; i < groups.length; i++) {
-    const grp = groups[i]
-    const activeNow = grp.now || grp.proxies?.[0] || 'DIRECT'
-    map[grp.name] = activeNow === 'REJECT' || activeNow.includes('拒绝') || activeNow.includes('拦截')
-  }
-  return map
-})
 
 const subHealthMap = computed(() => {
   const map = {}
@@ -18737,16 +16209,6 @@ const subMetaMap = computed(() => {
   return map
 })
 
-const systemMemoryFormatted = computed(() => {
-  const mb = systemStatus.value?.total_overhead_mb || systemStatus.value?.memory_mb || liveTotalResidentMB.value
-  if (mb && mb > 0) {
-    return Number(mb).toFixed(1) + ' MB'
-  }
-  if (systemStatus.value?.memory_bytes && systemStatus.value.memory_bytes > 0) {
-    return formatBytes(systemStatus.value.memory_bytes)
-  }
-  return (Number(liveTotalResidentMB.value) || 35.0).toFixed(1) + ' MB'
-})
 
 const subQuotaMap = computed(() => {
   const map = {}
@@ -21692,7 +19154,6 @@ function startSubEdit(sub) {
 
 }
 
-const startSubRename = startSubEdit
 
 function cancelSubEdit() {
 
@@ -21706,7 +19167,6 @@ function cancelSubEdit() {
 
 }
 
-const cancelSubRename = cancelSubEdit
 
 async function saveSubEdit(subId) {
 
@@ -21768,7 +19228,6 @@ async function saveSubEdit(subId) {
 
 }
 
-const saveSubRename = saveSubEdit
 
 async function deleteSubscription(subId) {
 
@@ -22721,26 +20180,17 @@ async function runAuthorizedMountLoad() {
   
   fetchChaosStatus()
 
-  fetchQoSStatus()
 
   fetchRulesDeltaStatus()
 
-  fetchMultiWANStatus()
 
   fetchBBRStatus()
 
-  fetchHappyEyeballs()
-  fetchRFC8305()
-  fetchSplice()
-  fetchBidirHeartbeat()
 
   fetchNetworkTopology()
 
-  fetchDeviceFlows()
 
-  fetchSentinelStatus()
 
-  fetchQUICMigration()
 
   fetchSceneStatus()
 
@@ -22748,22 +20198,12 @@ async function runAuthorizedMountLoad() {
 
   fetchDNSRadar()
 
-  fetchMultiwanBinding()
 
-  fetchJitterReport()
 
   fetchWeeklyReport()
 
-  fetchActiveHealing()
 
-  fetchXDPStatus()
 
-  fetchWiFiQoS()
-  fetchFlowOffload()
-  fetchPMTUReport()
-  fetchLANGuardian()
-  fetchDNSPrefetch()
-  fetchShadowAuditor()
 
   fetchAutoPilotStatus()
   fetchGroupStatus()

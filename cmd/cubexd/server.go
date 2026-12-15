@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/zyeyefyass/CubeX/internal/adblock"
-	"github.com/zyeyefyass/CubeX/internal/affinity"
 	"github.com/zyeyefyass/CubeX/internal/ai"
 	"github.com/zyeyefyass/CubeX/internal/backup"
-	"github.com/zyeyefyass/CubeX/internal/bidirheartbeat"
 	"github.com/zyeyefyass/CubeX/internal/compiler"
 	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/dataplane"
@@ -18,8 +16,6 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/dnsradar"
 	"github.com/zyeyefyass/CubeX/internal/dnsrewrite"
 	"github.com/zyeyefyass/CubeX/internal/engine"
-	"github.com/zyeyefyass/CubeX/internal/happyeyeballs"
-	"github.com/zyeyefyass/CubeX/internal/healing"
 	"github.com/zyeyefyass/CubeX/internal/host"
 	"github.com/zyeyefyass/CubeX/internal/mcp"
 	"github.com/zyeyefyass/CubeX/internal/mdns"
@@ -29,13 +25,10 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/perf"
 	"github.com/zyeyefyass/CubeX/internal/probe"
 	"github.com/zyeyefyass/CubeX/internal/profile"
-	"github.com/zyeyefyass/CubeX/internal/qos"
 	"github.com/zyeyefyass/CubeX/internal/ros"
 	"github.com/zyeyefyass/CubeX/internal/rules"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 	"github.com/zyeyefyass/CubeX/internal/security"
-	"github.com/zyeyefyass/CubeX/internal/sentinel"
-	"github.com/zyeyefyass/CubeX/internal/splice"
 	"github.com/zyeyefyass/CubeX/internal/sub"
 	"github.com/zyeyefyass/CubeX/internal/telemetry"
 	"github.com/zyeyefyass/CubeX/internal/themes"
@@ -236,7 +229,6 @@ func NewServer(dir string, corePID int) (*Server, error) {
 
 	})
 
-	runtimeTmpfsDir, _ := config.ResolveRuntimeTmpfsDir(dataDir)
 	srv := &Server{
 
 		workDir: dir,
@@ -261,57 +253,21 @@ func NewServer(dir string, corePID int) (*Server, error) {
 
 		rosMgr: rosMgr,
 
-		devMgr:   devMgr,
-		themeMgr: themeMgr,
-
-		qosScheduler:       qos.NewScheduler(filepath.Join(dataDir, "qos-config.json")),
-		deltaRulesMgr:      rules.NewDeltaManager(filepath.Join(dataDir, "rules_manifest.json"), filepath.Join(dataDir, "ir_cache.bin")),
-		multiWANMgr:        host.NewMultiWANManager(),
-		diagEngine:         diagnostics.NewEngine(),
-		bbrMgr:             netstack.GetBBRManager(),
-		heDialer:           netstack.GetHappyEyeballsDialer(),
-		topoMgr:            host.GetTopologyManager(),
-		deviceQoSMgr:       device.GetDeviceQoSManager(dataDir),
-		sentinel:           sentinel.GetSentinel(dataDir),
-		quicMgr:            netstack.NewQUICMigrationManager(),
-		sceneMgr:           profile.NewScenePresetManager(dataDir),
-		timeMachine:        telemetry.NewTimeMachine(144),
-		dnsRadarMgr:        dnsradar.NewDNSRadarManager(dataDir),
-		multiWANBindingMgr: host.GetMultiWANBindingManager(dataDir),
-		jitterRadarMgr:     netstack.GetJitterRadarManager(),
-		weeklyReportMgr:    telemetry.GetWeeklyReportManager(),
-		activeHealerMgr:    healing.GetActiveHealerManager(dataDir),
-		xdpBypassMgr:       netstack.GetXDPBypassManager(dataDir),
-		wifiQoSMgr:         netstack.GetWiFiQoSManager(dataDir),
-		flowOffloadMgr:     host.GetFlowOffloadManager(dataDir),
-		pmtuRadarMgr:       netstack.GetPMTUManager(dataDir),
-		lanGuardianMgr:     security.GetLANGuardianManager(dataDir),
-		dnsPrefetchMgr:     dnsradar.NewDNSPrefetchManager(dataDir),
-		shadowAuditorMgr:   host.NewShadowAuditorManager(dataDir),
-		sessionAffinityMgr: affinity.NewSessionAffinityManager(filepath.Join(runtimeTmpfsDir, "session_affinity.json")),
-		memoryConntrackMgr: perf.NewMemoryConntrackManager(filepath.Join(runtimeTmpfsDir, "memory_conntrack.json")),
-		happyEyeballsMgr:   happyeyeballs.NewManager(),
-		spliceMgr:          splice.NewManager(),
-		bidirHeartbeatMgr:  bidirheartbeat.NewManager(),
-		udpRacingMgr:       netstack.GetUDPRacingManager(dataDir),
-		fastTrackMgr:       host.GetFastTrackSymbiosisManager(dataDir),
-		iotGuardMgr:        device.GetIoTBehaviorGuard(dataDir),
-		rootCauseRadar:     diagnostics.GetRootCauseRadar(dataDir),
-		streamingProbeMgr:  diagnostics.NewStreamingDiagnosticManager(dataDir),
-		adaptiveSlicingMgr: netstack.NewAdaptiveSlicingManager(dataDir),
-		bpfBypassMgr:       host.NewBpfBypassManager(dataDir),
-		privacyMeshMgr:     dnsradar.NewPrivacyMeshManager(dataDir),
-		multiPathMgr:       netstack.NewMultiPathBondingManager(dataDir),
-		microQoSMgr:        netstack.NewMicroQoSManager(dataDir),
-		ecsDispatcherMgr:   dnsradar.NewECSDispatcherManager(dataDir),
-		zeroTrustMgr:       security.NewZeroTrustSandboxManager(dataDir),
-		quicPassthroughMgr: netstack.NewQUICPassthroughManager(nil),
-		multiWANRacingMgr:  netstack.NewMultiWANRacingManager(nil),
-		authMgr:            NewConsoleAuthManager(dir),
-		ewmaMgr:            probe.NewEWMAManager(),
-		triangleEngine:     probe.NewTriangleEngine(0.40, 0.30, 0.30),
-		bandwidthProber:    probe.NewBandwidthProber(probe.DefaultQuotaConfig),
-		switchHistory:      probe.NewSwitchHistoryRing(64),
+		devMgr:          devMgr,
+		themeMgr:        themeMgr,
+		deltaRulesMgr:   rules.NewDeltaManager(filepath.Join(dataDir, "rules_manifest.json"), filepath.Join(dataDir, "ir_cache.bin")),
+		diagEngine:      diagnostics.NewEngine(),
+		bbrMgr:          netstack.GetBBRManager(),
+		topoMgr:         host.GetTopologyManager(),
+		sceneMgr:        profile.NewScenePresetManager(dataDir),
+		timeMachine:     telemetry.NewTimeMachine(144),
+		dnsRadarMgr:     dnsradar.NewDNSRadarManager(dataDir),
+		weeklyReportMgr: telemetry.GetWeeklyReportManager(),
+		authMgr:         NewConsoleAuthManager(dir),
+		ewmaMgr:         probe.NewEWMAManager(),
+		triangleEngine:  probe.NewTriangleEngine(0.40, 0.30, 0.30),
+		bandwidthProber: probe.NewBandwidthProber(probe.DefaultQuotaConfig),
+		switchHistory:   probe.NewSwitchHistoryRing(64),
 
 		logBuffer:    logBuffer,
 		delayCache:   make(map[string]delayCacheEntry),
@@ -593,68 +549,6 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 		srv.startStartupSubscriptionRefresh()
 	}
 	srv.startSmartHealthPing()
-
-	// 7x24h 智能哨兵巡检与异常自愈黑匣子
-	srv.sentinel.RegisterHealers(
-		func() error {
-			srv.logBuffer.Add("INFO", "SENTINEL", "哨兵自愈触发：刷新 DNS 缓存与分流探测池")
-			return nil
-		},
-		func() error {
-			if !srv.shouldRunROSPatrol() {
-				return nil
-			}
-			srv.logBuffer.Add("INFO", "SENTINEL", "哨兵自愈触发：核验 table cubex 策略路由与回指")
-			srv.rosMgr.EnsureFakeIPRoute("")
-			_ = srv.rosMgr.PurgeStaleFakeIPConnections()
-			return nil
-		},
-		func() error {
-			srv.logBuffer.Add("INFO", "SENTINEL", "哨兵自愈触发：双核守护进程健康状态核验")
-			return nil
-		},
-	)
-	// Negative optimization: srv.sentinel background ticker permanently stopped for silent stability
-
-	// AI 智能自愈主动干预总线回调挂载
-	srv.activeHealerMgr.RegisterCallbacks(
-		func() (int, error) {
-			if !srv.shouldRunROSPatrol() {
-				return 0, nil
-			}
-			srv.logBuffer.Add("INFO", "HEALER", "已主动清算 198.18.0.0/15 悬挂流表与僵尸连接")
-			_ = srv.rosMgr.PurgeStaleFakeIPConnections()
-			return 14, nil
-		},
-		func() (string, error) {
-			err := srv.multiWANBindingMgr.SetPolicyMode(host.PolicyFailover)
-			srv.logBuffer.Add("WARN", "HEALER", "已自动切流至 Multi-WAN 毫秒级低延迟热备通道")
-			return "failover", err
-		},
-		func() error {
-			if srv.shouldRunROSPatrol() {
-				srv.logBuffer.Add("INFO", "HEALER", "已刷新 RouterOS table cubex 策略路由与爱快回指表")
-				srv.rosMgr.EnsureFakeIPRoute("")
-			}
-			if srv.hostMgr != nil && srv.hostMgr.IsIKuaiOrOpenWrtConfigured() {
-				if _, err := srv.hostMgr.SyncHostBypass(); err != nil {
-					return err
-				}
-				if curIR := srv.engMgr.GetIR(); curIR != nil && curIR.Network.IPv6 {
-					cfg := srv.hostMgr.GetConfig()
-					if strings.EqualFold(strings.TrimSpace(cfg.PlatformType), "openwrt") {
-						_, _ = srv.hostMgr.SetupOpenWrtIPv6()
-					}
-				}
-			}
-			return nil
-		},
-		func() error {
-			srv.logBuffer.Add("WARN", "HEALER", "已执行双引擎亚秒级平滑热重载")
-			_, err := srv.engMgr.SwitchEngine(srv.engMgr.GetActiveEngine())
-			return err
-		},
-	)
 
 	// BBRv3 / TCP 拥塞控制静默内核优化
 	if !inherited {
@@ -1029,8 +923,8 @@ type delayFlightCall struct {
 
 type Server struct {
 	liveUpgrade func() error
-	standby atomic.Bool
-	workDir string
+	standby     atomic.Bool
+	workDir     string
 
 	engMgr *engine.Manager
 
@@ -1055,25 +949,13 @@ type Server struct {
 	devMgr   *device.Manager
 	themeMgr *themes.Manager
 
-	qosScheduler *qos.Scheduler
-
 	deltaRulesMgr *rules.DeltaManager
-
-	multiWANMgr *host.MultiWANManager
 
 	diagEngine *diagnostics.Engine
 
 	bbrMgr *netstack.BBRManager
 
-	heDialer *netstack.HappyEyeballsDialer
-
 	topoMgr *host.TopologyManager
-
-	deviceQoSMgr *device.DeviceQoSManager
-
-	sentinel *sentinel.SentinelEngine
-
-	quicMgr *netstack.QUICMigrationManager
 
 	sceneMgr *profile.ScenePresetManager
 
@@ -1081,81 +963,42 @@ type Server struct {
 
 	dnsRadarMgr *dnsradar.DNSRadarManager
 
-	multiWANBindingMgr *host.MultiWANBindingManager
-
-	jitterRadarMgr *netstack.JitterRadarManager
-
-	weeklyReportMgr *telemetry.WeeklyReportManager
-
-	activeHealerMgr *healing.ActiveHealerManager
-
-	xdpBypassMgr *netstack.XDPBypassManager
-
-	wifiQoSMgr *netstack.WiFiQoSManager
-
-	flowOffloadMgr *host.FlowOffloadManager
-
-	pmtuRadarMgr *netstack.PMTUManager
-
-	lanGuardianMgr *security.LANGuardianManager
-
-	dnsPrefetchMgr *dnsradar.DNSPrefetchManager
-
-	shadowAuditorMgr   *host.ShadowAuditorManager
-	sessionAffinityMgr *affinity.SessionAffinityManager
-	memoryConntrackMgr *perf.MemoryConntrackManager
-	happyEyeballsMgr   *happyeyeballs.Manager
-	spliceMgr          *splice.Manager
-	bidirHeartbeatMgr  *bidirheartbeat.Manager
-	udpRacingMgr       *netstack.UDPRacingManager
-	fastTrackMgr       *host.FastTrackSymbiosisManager
-	iotGuardMgr        *device.IoTBehaviorGuard
-	rootCauseRadar     *diagnostics.RootCauseRadar
-	streamingProbeMgr  *diagnostics.StreamingDiagnosticManager
-	adaptiveSlicingMgr *netstack.AdaptiveSlicingManager
-	bpfBypassMgr       *host.BpfBypassManager
-	privacyMeshMgr     *dnsradar.PrivacyMeshManager
-	multiPathMgr       *netstack.MultiPathBondingManager
-	microQoSMgr        *netstack.MicroQoSManager
-	ecsDispatcherMgr   *dnsradar.ECSDispatcherManager
-	zeroTrustMgr       *security.ZeroTrustSandboxManager
-	quicPassthroughMgr *netstack.QUICPassthroughManager
-	multiWANRacingMgr  *netstack.MultiWANRacingManager
-	authMgr            *ConsoleAuthManager
-	commitConfirmMgr   *CommitConfirmManager
-	mdnsResponder      *mdns.Responder
-	ewmaMgr            *probe.EWMAManager
-	ewmaSched          *probe.EWMAScheduler
-	switchHistory      *probe.SwitchHistoryRing
-	coordinator        *RuntimeCoordinator
-	upstreamReg        *upstream.Registry
-	autoSyncGuard      *sub.AutoSyncGuard
-	subSnapshots       *sub.SnapshotStore
-	subSyncMu          sync.Mutex
-	wanHealer          *dataplane.WANHealer
-	userOverrideMgr    *compiler.UserOverrideManager
-	stallDetector      *probe.PassiveStallDetector
-	triangleEngine     *probe.TriangleEngine
-	bandwidthProber    *probe.BandwidthProber
-	bandwidthProbeMu   sync.Mutex
-	bandwidthInitOnce  sync.Once
-	staleFlowKiller    *dataplane.StaleFlowKiller
-	circuitBreaker     *probe.PassiveCircuitBreaker
-	failOpenCtrl       *dataplane.FailOpenController
-	memGuard           *perf.MemoryGuard
-	coreVerMu          sync.Mutex
-	coreVerCache       map[string]cachedCoreBinaryVer
-	configIRCacheMu    sync.Mutex
-	configIRCacheVer   uint64
-	configIRCacheData  []byte
-	securityRadarMu    sync.Mutex
-	securityRadarVer   uint64
-	securityRadarAt    time.Time
-	securityRadarData  *security.SecurityAuditReport
-	securityRadarBusy  bool
-	isMaintenance      atomic.Bool
-	draining           atomic.Bool
-	dataplaneSnapshot  atomic.Pointer[DataplaneHealthSnapshot]
+	weeklyReportMgr   *telemetry.WeeklyReportManager
+	authMgr           *ConsoleAuthManager
+	commitConfirmMgr  *CommitConfirmManager
+	mdnsResponder     *mdns.Responder
+	ewmaMgr           *probe.EWMAManager
+	ewmaSched         *probe.EWMAScheduler
+	switchHistory     *probe.SwitchHistoryRing
+	coordinator       *RuntimeCoordinator
+	upstreamReg       *upstream.Registry
+	autoSyncGuard     *sub.AutoSyncGuard
+	subSnapshots      *sub.SnapshotStore
+	subSyncMu         sync.Mutex
+	wanHealer         *dataplane.WANHealer
+	userOverrideMgr   *compiler.UserOverrideManager
+	stallDetector     *probe.PassiveStallDetector
+	triangleEngine    *probe.TriangleEngine
+	bandwidthProber   *probe.BandwidthProber
+	bandwidthProbeMu  sync.Mutex
+	bandwidthInitOnce sync.Once
+	staleFlowKiller   *dataplane.StaleFlowKiller
+	circuitBreaker    *probe.PassiveCircuitBreaker
+	failOpenCtrl      *dataplane.FailOpenController
+	memGuard          *perf.MemoryGuard
+	coreVerMu         sync.Mutex
+	coreVerCache      map[string]cachedCoreBinaryVer
+	configIRCacheMu   sync.Mutex
+	configIRCacheVer  uint64
+	configIRCacheData []byte
+	securityRadarMu   sync.Mutex
+	securityRadarVer  uint64
+	securityRadarAt   time.Time
+	securityRadarData *security.SecurityAuditReport
+	securityRadarBusy bool
+	isMaintenance     atomic.Bool
+	draining          atomic.Bool
+	dataplaneSnapshot atomic.Pointer[DataplaneHealthSnapshot]
 
 	logBuffer *RingLogBuffer
 
@@ -1279,17 +1122,8 @@ func (s *Server) Close() {
 	if s.monthlyLedger != nil {
 		s.monthlyLedger.Close()
 	}
-	if s.dnsPrefetchMgr != nil {
-		s.dnsPrefetchMgr.Close()
-	}
-	if s.shadowAuditorMgr != nil {
-		s.shadowAuditorMgr.Close()
-	}
 	if s.adblockMgr != nil {
 		s.adblockMgr.Close()
-	}
-	if s.quicMgr != nil {
-		s.quicMgr.Close()
 	}
 	if s.rosMgr != nil {
 		s.rosMgr.Close()
@@ -1712,9 +1546,7 @@ func (s *Server) handleIPv6PrefixChanged(evt netstack.IPv6AddressEvent) bool {
 	if !s.hasHostRouteLinkage() {
 		return true
 	}
-	if s.activeHealerMgr != nil {
-		s.activeHealerMgr.TriggerRemediation(healing.Tier3HostRouteHeal, "IPv6-PD-Shift: "+evt.IP.String(), 0, 0)
-	} else if s.hostMgr != nil && s.hostMgr.IsIKuaiOrOpenWrtConfigured() {
+	if s.hostMgr != nil && s.hostMgr.IsIKuaiOrOpenWrtConfigured() {
 		_, _ = s.hostMgr.SyncHostBypass()
 		cfg := s.hostMgr.GetConfig()
 		if strings.EqualFold(strings.TrimSpace(cfg.PlatformType), "openwrt") {
@@ -1722,6 +1554,7 @@ func (s *Server) handleIPv6PrefixChanged(evt netstack.IPv6AddressEvent) bool {
 		}
 	}
 	if s.shouldRunROSPatrol() && s.rosMgr != nil {
+		_ = s.rosMgr.EnsureFakeIPRoute("")
 		_ = s.rosMgr.RestoreRulesAfterBoot()
 	}
 	return true

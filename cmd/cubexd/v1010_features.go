@@ -100,7 +100,7 @@ type deviceVerifyReport struct {
 	BoundNode           string   `json:"bound_node,omitempty"`
 	EffectiveTarget     string   `json:"effective_target,omitempty"`
 	TargetFallback      bool     `json:"target_fallback,omitempty"`
-	EffectiveLayer      string   `json:"effective_layer"`      // "routeros_hardware" | "gateway_kernel"
+	EffectiveLayer      string   `json:"effective_layer"` // "routeros_hardware" | "gateway_kernel"
 	EffectiveLayerLabel string   `json:"effective_layer_label"`
 	ActiveEngine        string   `json:"active_engine"`
 	CompiledRuleFound   bool     `json:"compiled_rule_found"`
@@ -443,13 +443,44 @@ func (s *Server) classifyHouseholdDevice(dev device.Device) string {
 			return "iot"
 		}
 	}
-	if s.iotGuardMgr != nil {
-		cls, _ := s.iotGuardMgr.ClassifyDevice(dev.Name+" "+dev.HostName, dev.MAC)
-		if cls == device.CategoryCamera || cls == device.CategorySpeaker || cls == device.CategoryGateway || cls == device.CategoryAppliance {
-			return "iot"
-		}
+	// Preserve the legacy IoT keyword/OUI fallback (camera/speaker/gateway/appliance only;
+	// TV-box names remain governed by the explicit list above).
+	if householdLegacyIoTMatch(dev.Name, dev.HostName, dev.MAC) {
+		return "iot"
 	}
 	return "general"
+}
+
+func householdLegacyIoTMatch(name, hostName, mac string) bool {
+	hn := strings.ToLower(strings.TrimSpace(name + " " + hostName))
+	macUpper := strings.ToUpper(strings.TrimSpace(mac))
+	containsAny := func(kws ...string) bool {
+		for _, kw := range kws {
+			if strings.Contains(hn, kw) {
+				return true
+			}
+		}
+		return false
+	}
+	if containsAny("cam", "camera", "ipc") {
+		return true
+	}
+	if containsAny("tv", "box", "roku", "appletv") {
+		return false
+	}
+	if containsAny("speaker", "sound", "sonos", "tmall") {
+		return true
+	}
+	if containsAny("gateway", "hub", "zigbee", "tuya") {
+		return true
+	}
+	if containsAny("vacuum", "clean", "roborock", "plug") {
+		return true
+	}
+	return strings.HasPrefix(macUpper, "64:90:C1") ||
+		strings.HasPrefix(macUpper, "7C:49:EB") ||
+		strings.HasPrefix(macUpper, "D8:0D:17") ||
+		strings.HasPrefix(macUpper, "50:EC:50")
 }
 
 func (s *Server) handleFamilyScenes(w http.ResponseWriter, r *http.Request) {
@@ -516,13 +547,13 @@ func (s *Server) handleFamilyScenes(w http.ResponseWriter, r *http.Request) {
 			"ok":     true,
 			"scenes": cfg,
 			"summary": map[string]any{
-				"iot_count":        iotCount,
-				"nas_count":        nasCount,
-				"game_count":       gameCount,
-				"online_devices":   activeCount,
-				"iot_candidates":   iotCandidates,
-				"nas_candidates":   nasCandidates,
-				"game_candidates":  gameCandidates,
+				"iot_count":       iotCount,
+				"nas_count":       nasCount,
+				"game_count":      gameCount,
+				"online_devices":  activeCount,
+				"iot_candidates":  iotCandidates,
+				"nas_candidates":  nasCandidates,
+				"game_candidates": gameCandidates,
 			},
 			"single_device_guide": map[string]any{
 				"gateway_ip":      localIP,

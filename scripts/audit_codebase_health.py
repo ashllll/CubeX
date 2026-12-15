@@ -36,6 +36,11 @@ def log_header(title):
     print(f"🩺  {title}")
     print("="*80)
 
+def npm_command(platform=None):
+    """Return the npm executable name for the given os.name platform (defaults to current)."""
+    platform = os.name if platform is None else platform
+    return "npm.cmd" if platform == "nt" else "npm"
+
 def run_cmd(cmd, cwd=None, timeout=60):
     try:
         p = subprocess.run(
@@ -198,7 +203,7 @@ else:
     dist_dir = os.path.join(ROOT, "cmd", "cubexd", "dist")
     if os.path.isdir(dist_dir):
         shutil.rmtree(dist_dir, ignore_errors=True)
-    code, out = run_cmd("npm.cmd run build", cwd=os.path.join(ROOT, "web"))
+    code, out = run_cmd(f"{npm_command()} run build", cwd=os.path.join(ROOT, "web"))
     if code == 0:
         print("  ✓ Vite production build succeeded.")
         # Run precompression immediately to eliminate raw uncompressed assets

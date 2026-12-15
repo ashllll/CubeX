@@ -4,6 +4,16 @@
 
 ---
 
+## [Unreleased] - 2026-12-15
+### 架构收敛 Phase 1：移除未接入数据面的模拟/占位层
+* **删除模拟数据面包与前端死代码**：移除 `internal/{qos,bidirheartbeat,affinity,splice,sentinel,healing,happyeyeballs}` 及 `host/netstack/dnsradar/diagnostics/device/security/perf` 中未接入真实数据面的模拟/占位管理器（FastTrack、FlowOffload、BPF/XDP、ShadowAuditor、Multi-WAN Binding、AdaptiveSlicing、MicroQoS、MultiPath、PMTU、UDPRacing、WiFiQoS、QUICMigration/Passthrough、MultiWANRacing、JitterRadar、ECS/PrivacyMesh/DNSPrefetch、StreamingProbe、RootCause、DeviceQoS/IoTGuard、LANGuardian/ZeroTrust、MemoryConntrack 等），同时移除对应后端 manager 字段、初始化、后台回调与测试。
+* **路由与前端接口契约收敛**：删除 86 条模拟模块专属路由及失去调用方的孤儿路由（`/api/v1/chaos/drill`、`/api/v1/dns/radar/probe`、`/api/v1/network/bbr/optimize`、`/api/v1/network/topology/refresh`、`/api/v1/system/memory-conntrack/status`、`/api/v1/system/memory/reclaim`、`/api/v1/system/conntrack/flush`）与处理器；删除 `web/src/App.vue` 中约 2,900 行对应模拟功能死代码及挂载调用，重新构建并预压缩 `cmd/cubexd/dist` 嵌入资源。保留真实核心链（schema IR、双核 compiler、engine supervisor、probe/Clash API、ROS/iKuai/OpenWrt/UniFi 宿主适配与监控）不变。
+* **审计脚本跨平台修复**：`scripts/audit_codebase_health.py` 原先硬编码 `npm.cmd`，在 macOS/POSIX 会先清空 `cmd/cubexd/dist` 再构建失败；改为按平台选择 `npm`/`npm.cmd`，新增 `scripts/tests/test_audit_codebase_health.py` 随机化属性测试覆盖平台命令选择不变量。
+* **第二轮复核回补行为细节**：独立复核发现删除模拟模块后两处真实调用点收窄，已回补并加属性测试——`cmd/cubexd/v1010_features.go` 保留家庭场景 IoT 关键词/OUI 兜底分类（新增 `TestPropertyHouseholdLegacyIoTMatch` 覆盖随机关键词/OUI/TV-box 边界）；`cmd/cubexd/server.go` 的 IPv6 PD 漂移处理在 ROS 巡检时恢复即时 `EnsureFakeIPRoute("")` 调用。
+* **验证与风险**：第一轮本地自检与第二轮独立复核复跑 `go build ./...`、`go test -count=1 ./...`、`go vet ./...`、`-race TestProperty` 10 包、Python 属性测试、Vite 生产构建/预压缩及 `python3 scripts/audit_codebase_health.py`（16 项通过、0 失败、1 项既有 unguarded goroutine 告警）全部通过。第三轮 Pi 5 真机验收：arm64 静态二进制 `c6f640ee9663a005537bc9a712e8085416f3eea98556f552adf627c88a74575d` 先在 `unshare -Urn` 隔离网络命名空间验证健康接口/前端资源 200、保留路由 200、已删路由 404；随后在 Pi 生产执行 stop/原子替换/start（`382ms`）并验证 `cubex.service` active、`sing-box` 运行、`core_ready=true`、`tun_ready=true`、69 节点/22 分组、嵌入前端 `main-ClSQPhYP.js` 提供 200 gzip 122942B、代理链路 Google 204/Baidu 200、监控三服务均 active；完成真实回滚演练（恢复旧二进制 `a0b3e007...`，切换 `354ms`，健康+代理正常）后重新部署新二进制（`379ms`）并复核通过。风险：已删除的模拟/孤儿 API 现返回 404，若外部脚本曾直接调用需回退；仓库 `dist/cubexd-linux-*` 为发版产物，本次未随架构收敛提交重编（Pi 已从当前源码重新交叉编译）；回滚备份 `/home/llll/cubex-backup-20261215-191749.tar.gz` 与 `/home/llll/cubexd-before-phase1-20261215` 均已验证可用。
+
+---
+
 ## [v10.2.6] - 2026-12-14
 ### 本版更新重点
 * **存储防爆破与日志原地裁剪**：PVE LXC 默认磁盘容量调整至 `4GB`；OpenRC 重启前清理孤立临时文件并对超 `10 MiB` 日志经内存盘原地裁剪保留尾部 `1 MiB`（保持原 inode 不变）；运行期 3 分钟巡检对超 `15 MiB` 或余量 `< 100 MiB` 日志原地截断，配合 `30s` 内核错行合并与 `60s` 编译器统计去重，根治长期运行写满引导盘问题。

@@ -158,16 +158,13 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 
 
 	mux.HandleFunc("/api/v1/chaos/status", s.handleChaosStatus)
-	mux.HandleFunc("/api/v1/chaos/drill", s.handleChaosDrill)
 
 	// QoS 智能流控与动态调度器 (维度一)
-	mux.HandleFunc("/api/v1/network/qos/status", s.handleQoSStatus)
 
 	// 双核规则增量热补丁与冷启动零等待 (维度二)
 	mux.HandleFunc("/api/v1/rules/delta/status", s.handleRulesDeltaStatus)
 
 	// 物理双 WAN 动态感知与对等运营商分流 (维度三)
-	mux.HandleFunc("/api/v1/host/multiwan/status", s.handleMultiWANStatus)
 
 	// 全链路一秒体检自省与极简故障自愈 (维度四)
 	mux.HandleFunc("/api/v1/diagnostics/run", s.handleDiagnosticsRun)
@@ -176,24 +173,16 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	// ── Test v7.0 四大核心架构维度路由 ──
 	// 维度一：TCP BBRv3 与 Happy Eyeballs v2 极速并发
 	mux.HandleFunc("/api/v1/network/bbr/status", s.handleBBRStatus)
-	mux.HandleFunc("/api/v1/network/bbr/optimize", s.handleBBROptimize)
-	mux.HandleFunc("/api/v1/network/happyeyeballs/status", s.handleHappyEyeballsStatus)
 
 	// 维度二：全网拓扑动态绘制与多宿主邻居透视
 	mux.HandleFunc("/api/v1/network/topology", s.handleNetworkTopology)
-	mux.HandleFunc("/api/v1/network/topology/refresh", s.handleNetworkTopologyRefresh)
 
 	// 维度三：全家终端精细化带宽画像与单设备 VIP 抢占流控
-	mux.HandleFunc("/api/v1/devices/telemetry", s.handleDevicesTelemetry)
-	mux.HandleFunc("/api/v1/devices/priority", s.handleDevicesPriority)
 
 	// 维度四：7x24h 智能哨兵巡检与异常自愈黑匣子
-	mux.HandleFunc("/api/v1/sentinel/status", s.handleSentinelStatus)
-	mux.HandleFunc("/api/v1/sentinel/trigger", s.handleSentinelTrigger)
 
 	// ── Test v7.1 四大核心架构演进路由 ──
 	// 维度一：QUIC 0-RTT 极速连接迁移
-	mux.HandleFunc("/api/v1/network/quic/migration/status", s.handleQUICMigrationStatus)
 
 	// 维度二：三大极客场景模式一键切换
 	mux.HandleFunc("/api/v1/profile/scene", s.handleProfileScene)
@@ -204,153 +193,78 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 
 	// 维度四：DNS 主动防劫持盲测雷达与未登记设备动态隔离沙盒
 	mux.HandleFunc("/api/v1/dns/radar", s.handleDNSRadar)
-	mux.HandleFunc("/api/v1/dns/radar/probe", s.handleDNSRadarProbe)
 
 	// ── Test v7.2 三大进阶演进路由 ──
 	// 维度一：双宽带多路径智能分流与毫秒容灾
-	mux.HandleFunc("/api/v1/host/multiwan/binding", s.handleMultiWANBinding)
 
 	// 维度二：全链路微突发抖动探测雷达
-	mux.HandleFunc("/api/v1/network/jitter/report", s.handleJitterRadarStatus)
-	mux.HandleFunc("/api/v1/network/jitter/probe", s.handleJitterRadarProbe)
 
 	// 维度三：AI 全维网络健康周报
 	mux.HandleFunc("/api/v1/telemetry/weekly", s.handleWeeklyReport)
 
 	// ── 智能自愈主动干预总线与驱动级 XDP/QoS 演进路由 ──
 	// 维度一：AI 智能自愈主动干预总线
-	mux.HandleFunc("/api/v1/healing/active-status", s.handleActiveHealingStatus)
-	mux.HandleFunc("/api/v1/healing/active-toggle", s.handleActiveHealingToggle)
-	mux.HandleFunc("/api/v1/healing/trigger-manual", s.handleActiveHealingTrigger)
 
 	// 维度二：Linux / PVE 网卡级 XDP / eBPF 零拷贝快转
-	mux.HandleFunc("/api/v1/netstack/xdp/status", s.handleXDPStatus)
-	mux.HandleFunc("/api/v1/netstack/xdp/toggle", s.handleXDPToggle)
 
 	// 维度三：局域网边缘弱网智能识别与动态微流控
-	mux.HandleFunc("/api/v1/netstack/wifi/qos/status", s.handleWiFiQoSStatus)
-	mux.HandleFunc("/api/v1/netstack/wifi/qos/tune", s.handleWiFiQoSTune)
-	mux.HandleFunc("/api/v1/netstack/wifi/qos/inspect", s.handleWiFiQoSInspect)
 
 	// ── Test v7.4 三大深度协同与物理防护路由 ──
 	// 维度一：软路由硬件 NAT 流表加速深度协同
-	mux.HandleFunc("/api/v1/host/flow-offload/status", s.handleFlowOffloadStatus)
-	mux.HandleFunc("/api/v1/host/flow-offload/toggle", s.handleFlowOffloadToggle)
-	mux.HandleFunc("/api/v1/host/flow-offload/optimize", s.handleFlowOffloadOptimize)
 
 	// 维度二：全链路智能 MTU / MSS 动态自协商与分片消除雷达
-	mux.HandleFunc("/api/v1/network/pmtu/status", s.handlePMTUStatus)
-	mux.HandleFunc("/api/v1/network/pmtu/probe", s.handlePMTUProbe)
 
 	// 维度三：局域网全拓扑 ARP 动态防欺骗与非法 DHCP 探针
-	mux.HandleFunc("/api/v1/security/guardian/status", s.handleLANGuardianStatus)
-	mux.HandleFunc("/api/v1/security/guardian/scan", s.handleLANGuardianScan)
 
 	// ── DNS 负缓存免疫与常访域名预取引擎 ──
-	mux.HandleFunc("/api/v1/network/dns/prefetch/status", s.handleDNSPrefetchStatus)
-	mux.HandleFunc("/api/v1/network/dns/prefetch/toggle", s.handleDNSPrefetchToggle)
-	mux.HandleFunc("/api/v1/network/dns/prefetch/flush", s.handleDNSPrefetchFlush)
 
 	// ── 宿主底座策略路由影子巡检与防篡改自愈器 ──
-	mux.HandleFunc("/api/v1/host/shadow/status", s.handleShadowAuditorStatus)
-	mux.HandleFunc("/api/v1/host/shadow/audit", s.handleShadowAuditorRun)
-	mux.HandleFunc("/api/v1/host/shadow/toggle", s.handleShadowAuditorToggle)
 
 	// ── Test v7.5 核心进阶架构路由 ──
 	// 维度一：高防风控自适应会话粘滞一致性哈希调度
-	mux.HandleFunc("/api/v1/proxy/session-affinity/status", s.handleSessionAffinityStatus)
-	mux.HandleFunc("/api/v1/proxy/session-affinity/toggle", s.handleSessionAffinityToggle)
-	mux.HandleFunc("/api/v1/proxy/session-affinity/reset", s.handleSessionAffinityReset)
 
 	// 维度二：双引擎内存极简回收与连接池热清洗
-	mux.HandleFunc("/api/v1/system/memory-conntrack/status", s.handleMemoryConntrackStatus)
-	mux.HandleFunc("/api/v1/system/memory/reclaim", s.handleMemoryReclaim)
-	mux.HandleFunc("/api/v1/system/conntrack/flush", s.handleConntrackFlush)
 
 	// ── Test v7.6 核心进阶架构路由 ──
 	// 维度一：RFC 8305 Happy Eyeballs v2 双栈竞速与 IPv6 零侧漏阻断引擎
-	mux.HandleFunc("/api/v1/network/happyeyeballs/v2/status", s.handleRFC8305HappyEyeballsStatus)
-	mux.HandleFunc("/api/v1/network/happyeyeballs/v2/probe", s.handleRFC8305HappyEyeballsProbe)
 
 	// 维度二：Linux 原生 Splice 零拷贝与 Socket 直通数据流管道
-	mux.HandleFunc("/api/v1/system/splice/status", s.handleSpliceStatus)
-	mux.HandleFunc("/api/v1/system/splice/flush", s.handleSpliceFlush)
 
 	// 维度三：RouterOS / 爱快 20ms 双向心跳与热修补影子总线
-	mux.HandleFunc("/api/v1/ros/bidirheartbeat/status", s.handleBidirHeartbeatStatus)
-	mux.HandleFunc("/api/v1/ros/bidirheartbeat/probe", s.handleBidirHeartbeatProbe)
-	mux.HandleFunc("/api/v1/ros/bidirheartbeat/patch", s.handleBidirHeartbeatPatch)
 
 	// ── Test v7.8 核心进阶架构路由 ──
 	// 维度一：UDP 智能避障与并发极速竞速总线
-	mux.HandleFunc("/api/v1/network/udp-racing/status", s.handleUDPRacingStatus)
-	mux.HandleFunc("/api/v1/network/udp-racing/probe", s.handleUDPRacingProbe)
-	mux.HandleFunc("/api/v1/network/udp-racing/toggle", s.handleUDPRacingToggle)
 
 	// 维度二：软路由硬件加速快路径与内核旁路协同
-	mux.HandleFunc("/api/v1/host/fasttrack/status", s.handleFastTrackStatus)
-	mux.HandleFunc("/api/v1/host/fasttrack/optimize", s.handleFastTrackOptimize)
-	mux.HandleFunc("/api/v1/host/fasttrack/toggle", s.handleFastTrackToggle)
 
 	// 维度三：全屋智能设备行为沙盒与异常上传拦截
-	mux.HandleFunc("/api/v1/devices/iot-guard/status", s.handleIoTGuardStatus)
-	mux.HandleFunc("/api/v1/devices/iot-guard/tune", s.handleIoTGuardTune)
-	mux.HandleFunc("/api/v1/devices/iot-guard/toggle", s.handleIoTGuardToggle)
 
 	// 维度四：AI 伴生管家三秒全网根因拓扑雷达与一键自愈
-	mux.HandleFunc("/api/v1/ai/root-cause/report", s.handleRootCauseReport)
-	mux.HandleFunc("/api/v1/ai/root-cause/heal", s.handleRootCauseHeal)
 
 	// ── Test v7.8 四大核心演进架构路由 ──
 	// 维度一：流媒体 4K 秒开专项诊断与单流吞吐深度体检卡
-	mux.HandleFunc("/api/v1/diagnostics/streaming/report", s.handleStreamingReport)
-	mux.HandleFunc("/api/v1/diagnostics/streaming/run", s.handleStreamingRun)
-	mux.HandleFunc("/api/v1/diagnostics/streaming/heal", s.handleStreamingHeal)
 
 	// 维度二：微流吞吐采样与多出口拥塞自适应智能切流
-	mux.HandleFunc("/api/v1/network/adaptive-slicing/status", s.handleAdaptiveSlicingStatus)
-	mux.HandleFunc("/api/v1/network/adaptive-slicing/tune", s.handleAdaptiveSlicingTune)
 
 	// 维度三：基于 BPF/XDP 的极速网络数据流旁路短路直通
-	mux.HandleFunc("/api/v1/host/bpf-bypass/status", s.handleBpfBypassStatus)
-	mux.HandleFunc("/api/v1/host/bpf-bypass/toggle", s.handleBpfBypassToggle)
-	mux.HandleFunc("/api/v1/host/bpf-bypass/optimize", s.handleBpfBypassOptimize)
 
 	// 维度四：全协议 DNS 泄漏深度阻断与客户端网格防污染
-	mux.HandleFunc("/api/v1/dns/privacy-mesh/status", s.handlePrivacyMeshStatus)
-	mux.HandleFunc("/api/v1/dns/privacy-mesh/optimize", s.handlePrivacyMeshOptimize)
 
 	// ── Test v7.9 四大核心演进架构路由 ──
 	// 维度一：多通道多路径智能微流并发聚合
-	mux.HandleFunc("/api/v1/network/multipath-bonding/status", s.handleMultiPathBondingStatus)
-	mux.HandleFunc("/api/v1/network/multipath-bonding/channel/toggle", s.handleMultiPathChannelToggle)
-	mux.HandleFunc("/api/v1/network/multipath-bonding/optimize", s.handleMultiPathBondingOptimize)
 
 	// 维度二：微秒级流量特征感知与智能 QoS 抢占调度
-	mux.HandleFunc("/api/v1/network/micro-qos/status", s.handleMicroQoSStatus)
-	mux.HandleFunc("/api/v1/network/micro-qos/flush", s.handleMicroQoSFlush)
 
 	// 维度三：运营商级智能 ECS 保真与 Anycast 就近调度总线
-	mux.HandleFunc("/api/v1/dns/ecs-dispatcher/status", s.handleECSDispatcherStatus)
-	mux.HandleFunc("/api/v1/dns/ecs-dispatcher/optimize", s.handleECSDispatcherOptimize)
 
 	// 维度四：局域网全协议零信任微隔离与设备沙盒
-	mux.HandleFunc("/api/v1/security/zerotrust/status", s.handleZeroTrustStatus)
-	mux.HandleFunc("/api/v1/security/zerotrust/device/policy", s.handleZeroTrustDevicePolicy)
-	mux.HandleFunc("/api/v1/security/zerotrust/scan", s.handleZeroTrustScan)
 
 	// ── Test v8.0 三大核心演进架构路由 ──
 	// 核心一：RFC 9000 原生 QUIC / HTTP3 智能识别与零拷贝旁路透传
-	mux.HandleFunc("/api/v1/network/quic-passthrough/status", s.handleQUICPassthroughStatus)
-	mux.HandleFunc("/api/v1/network/quic-passthrough/mode", s.handleQUICPassthroughMode)
-	mux.HandleFunc("/api/v1/network/quic-passthrough/fallback", s.handleQUICPassthroughFallback)
 	// 当前档位 QUIC 智能降级开关（quic_block → quic_policy）
 	mux.HandleFunc("/api/v1/network/quic-degradation", s.handleQUICDegradation)
 
 	// 核心二：多宽带出口毫秒级智能避障与动态选路
-	mux.HandleFunc("/api/v1/network/multiwan-racing/status", s.handleMultiWANRacingStatus)
-	mux.HandleFunc("/api/v1/network/multiwan-racing/policy", s.handleMultiWANRacingPolicy)
-	mux.HandleFunc("/api/v1/network/multiwan-racing/probe", s.handleMultiWANRacingProbe)
 
 	// 核心三：软路由宿主一键全量冷热灾备与秒级还原 (单文件原子快照)
 	mux.HandleFunc("/api/v1/network/wan-heal", s.handleWANHeal)

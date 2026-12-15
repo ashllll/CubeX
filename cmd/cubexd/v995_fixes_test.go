@@ -11,10 +11,8 @@ import (
 	"time"
 
 	"github.com/zyeyefyass/CubeX/internal/adblock"
-	"github.com/zyeyefyass/CubeX/internal/dnsradar"
 	"github.com/zyeyefyass/CubeX/internal/engine"
 	"github.com/zyeyefyass/CubeX/internal/host"
-	"github.com/zyeyefyass/CubeX/internal/netstack"
 	"github.com/zyeyefyass/CubeX/internal/ros"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
@@ -273,17 +271,7 @@ func TestSyncAdblockToEngines_PersistsIRToDisk(t *testing.T) {
 }
 
 func TestManagers_Close_Idempotent(t *testing.T) {
-	// 1. DNSPrefetchManager Close idempotent
-	dp := dnsradar.NewDNSPrefetchManager("127.0.0.1:53")
-	dp.Close()
-	dp.Close() // Second call must not panic
-
-	// 2. QUICMigrationManager Close idempotent
-	qm := netstack.NewQUICMigrationManager()
-	qm.Close()
-	qm.Close() // Second call must not panic
-
-	// 3. Adblock Manager Close idempotent
+	// Adblock Manager Close idempotent
 	ab := adblock.NewManager("")
 	ab.Close()
 	ab.Close() // Second call must not panic

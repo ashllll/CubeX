@@ -125,32 +125,10 @@ func (s *Server) handleDNSRadar(w http.ResponseWriter, r *http.Request) {
 }
 
 
-func (s *Server) handleDNSRadarProbe(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	rep := s.dnsRadarMgr.RunProbe()
-	s.logBuffer.Add("INFO", "DNSRADAR", fmt.Sprintf("DNS主动盲测巡检完成，综合评分: %d分", rep.OverallScore))
-	sendJSON(w, map[string]any{"status": "ok", "radar": rep})
-}
 
 
-func (s *Server) handleJitterRadarStatus(w http.ResponseWriter, r *http.Request) {
-	rep := s.jitterRadarMgr.GetReport()
-	sendJSON(w, map[string]any{"status": "ok", "jitter": rep})
-}
 
 
-func (s *Server) handleJitterRadarProbe(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	rep := s.jitterRadarMgr.RunHopProbe()
-	s.logBuffer.Add("INFO", "NETSTACK", fmt.Sprintf("全链路微突发抖动测距完成，综合抖动: %.2fms", rep.OverallJitterMs))
-	sendJSON(w, map[string]any{"status": "ok", "jitter": rep})
-}
 
 // 维度三：AI 全维网络健康周报
 
@@ -1644,55 +1622,16 @@ func (s *Server) handleFullHealthAudit(w http.ResponseWriter, r *http.Request) {
 // ── Test v7.6 维度一：RFC 8305 Happy Eyeballs v2 双栈竞速与 IPv6 零侧漏阻断 ──
 
 
-func (s *Server) handleRFC8305HappyEyeballsStatus(w http.ResponseWriter, r *http.Request) {
-	st := s.happyEyeballsMgr.GetStatus()
-	sendJSON(w, map[string]any{"status": "ok", "happy_eyeballs": st})
-}
 
 
-func (s *Server) handleRFC8305HappyEyeballsProbe(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req struct {
-		Domain string `json:"domain"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	res := s.happyEyeballsMgr.RunProbe(req.Domain)
-	s.logBuffer.Add("INFO", "NETWORK", fmt.Sprintf("RFC 8305 双栈竞速测算完成: domain=%s, winner=%s, IPv4=%.1fms, IPv6=%.1fms", res.Domain, res.Winner, res.IPv4Latency, res.IPv6Latency))
-	sendJSON(w, map[string]any{"status": "ok", "probe_result": res})
-}
 
 // ── Test v7.6 维度二：Linux 原生 Splice 零拷贝与 Socket 直通数据流管道 ──
 
 
-func (s *Server) handleBidirHeartbeatStatus(w http.ResponseWriter, r *http.Request) {
-	st := s.bidirHeartbeatMgr.GetStatus()
-	sendJSON(w, map[string]any{"status": "ok", "bidir_heartbeat": st})
-}
 
 
-func (s *Server) handleBidirHeartbeatProbe(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	res := s.bidirHeartbeatMgr.RunProbe()
-	s.logBuffer.Add("INFO", "ROS", fmt.Sprintf("20ms 宿主双向心跳巡检完成: latency=%.1fms, verified=%d/%d", res.LatencyMs, res.RulesVerified, res.RulesTotal))
-	sendJSON(w, map[string]any{"status": "ok", "probe_result": res})
-}
 
 
-func (s *Server) handleBidirHeartbeatPatch(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	res := s.bidirHeartbeatMgr.ApplyInstantPatch()
-	s.logBuffer.Add("INFO", "ROS", res.Message)
-	sendJSON(w, map[string]any{"status": "ok", "patch_result": res})
-}
 
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -1702,34 +1641,8 @@ func (s *Server) handleBidirHeartbeatPatch(w http.ResponseWriter, r *http.Reques
 // 维度一：UDP 智能避障与并发极速竞速总线
 
 
-func (s *Server) handleRootCauseReport(w http.ResponseWriter, r *http.Request) {
-	if s.rootCauseRadar == nil {
-		sendJSON(w, map[string]any{"status": "error", "message": "root cause radar not initialized"})
-		return
-	}
-	gatewayIP := s.resolveGatewayIP()
-	activeEng := "singbox"
-	if s.engMgr != nil {
-		activeEng = string(s.engMgr.GetActiveEngine())
-	}
-	rep := s.rootCauseRadar.RunDiagnosis(gatewayIP, gatewayIP, activeEng)
-	sendJSON(w, map[string]any{"status": "ok", "report": rep})
-}
 
 
-func (s *Server) handleRootCauseHeal(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if s.rootCauseRadar == nil {
-		sendJSON(w, map[string]any{"status": "error", "message": "root cause radar not initialized"})
-		return
-	}
-	res := s.rootCauseRadar.TriggerHeal()
-	s.logBuffer.Add("INFO", "AI", "AI 伴生管家全链路一键智能自愈执行成功")
-	sendJSON(w, map[string]any{"status": "ok", "heal_result": res})
-}
 
 // ════════════════════════════════════════════════════════════════════════════════
 // Test v7.8 四大核心演进架构 Handler 实现
@@ -1738,52 +1651,10 @@ func (s *Server) handleRootCauseHeal(w http.ResponseWriter, r *http.Request) {
 // 维度一：流媒体 4K 秒开专项诊断与单流吞吐深度体检卡
 
 
-func (s *Server) handleStreamingReport(w http.ResponseWriter, r *http.Request) {
-	if s.streamingProbeMgr == nil {
-		sendJSON(w, map[string]any{"status": "error", "message": "streaming probe manager not initialized"})
-		return
-	}
-	rep := s.streamingProbeMgr.GetReport()
-	sendJSON(w, map[string]any{"status": "ok", "report": rep})
-}
 
 
-func (s *Server) handleStreamingRun(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if s.streamingProbeMgr == nil {
-		sendJSON(w, map[string]any{"status": "error", "message": "streaming probe manager not initialized"})
-		return
-	}
-	rep, err := s.streamingProbeMgr.RunDiagnostic()
-	if err != nil {
-		sendJSON(w, map[string]any{"status": "error", "message": err.Error()})
-		return
-	}
-	s.logBuffer.Add("INFO", "AI", "完成流媒体 4K 秒开专项深度穿透诊断")
-	sendJSON(w, map[string]any{"status": "ok", "report": rep})
-}
 
 
-func (s *Server) handleStreamingHeal(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if s.streamingProbeMgr == nil {
-		sendJSON(w, map[string]any{"status": "error", "message": "streaming probe manager not initialized"})
-		return
-	}
-	res, err := s.streamingProbeMgr.ExecuteHeal()
-	if err != nil {
-		sendJSON(w, map[string]any{"status": "error", "message": err.Error()})
-		return
-	}
-	s.logBuffer.Add("INFO", "AI", "执行流媒体 4K 秒开专属自愈与 MSS 1420 保护锁定")
-	sendJSON(w, map[string]any{"status": "ok", "heal_result": res})
-}
 
 // 维度二：微流吞吐采样与多出口拥塞自适应智能切流
 
