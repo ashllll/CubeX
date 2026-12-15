@@ -222,9 +222,12 @@ func (s *Server) loadAndApplyHealthSnapshot(ir *schema.ConfigIR) {
 	}
 	s.delayCacheMu.Unlock()
 	if ir != nil && len(ir.Proxies) > 0 && (restoredCount > 0 || mismatchedCount > 0 || expiredCount > 0) {
-		schema.SyncAllStrategyGroups(ir)
 		if s.engMgr != nil {
-			s.engMgr.UpdateIR(ir)
+			if err := s.applyConfigIR(ir); err != nil {
+				log.Printf("[Diagnostics] 健康快照水合持久化失败: %v", err)
+			}
+		} else {
+			schema.SyncAllStrategyGroups(ir)
 		}
 	}
 	if migratedFromV1 || mismatchedCount > 0 || expiredCount > 0 {
