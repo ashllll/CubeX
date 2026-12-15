@@ -4,7 +4,7 @@
 
 # CubeX · 树莓派 5 × UniFi UCG Max
 
-[![CubeX 版本](https://img.shields.io/badge/Version-v10.2.5-007AFF?style=flat-square)](meta.json)
+[![CubeX 版本](https://img.shields.io/badge/Version-v10.2.6-007AFF?style=flat-square)](meta.json)
 
 **主网由 UCG 管理，需要分流的设备接入专用 Wi-Fi 或网口。**
 
@@ -14,7 +14,7 @@
 
 感谢原作者 **[@zyeyefyass](https://github.com/zyeyefyass)** 和 [CubeX 上游项目](https://github.com/zyeyefyass/CubeX) 的贡献者。得益于你们开发的 Web 控制台、订阅管理和规则编译器，用户可以用同一套配置管理 Mihomo 和 sing-box 两种代理内核。
 
-[ashllll/CubeX](https://github.com/ashllll/CubeX) 基于上游 [v10.2.5](https://github.com/zyeyefyass/CubeX/tree/v10.2.5)。CubeX 运行在树莓派 5 上，配合 UniFi Cloud Gateway Max（UCG Max）使用。电脑连上专用 Wi-Fi 后，树莓派负责解析域名并决定哪些连接直连、哪些走代理。电视和智能家居留在主网，继续使用 UCG。本分支与 Ubiquiti 无官方关联。
+[ashllll/CubeX](https://github.com/ashllll/CubeX) 基于上游 [v10.2.6](https://github.com/zyeyefyass/CubeX/tree/v10.2.6)。CubeX 运行在树莓派 5 上，配合 UniFi Cloud Gateway Max（UCG Max）使用。电脑连上专用 Wi-Fi 后，树莓派负责解析域名并决定哪些连接直连、哪些走代理。电视和智能家居留在主网，继续使用 UCG。本分支与 Ubiquiti 无官方关联。
 
 ## 网络拓扑
 
@@ -52,7 +52,7 @@
 | 场景 | 实际行为 |
 | --- | --- |
 | [识别 UniFi](internal/netenv/router_fingerprint.go) | 结合网关 MAC 厂商信息与 HTTP/HTTPS 特征识别 UniFi OS，供[主路由状态页](cmd/cubexd/routes_ha.go)显示。UCG 的网络设置仍由管理员维护 |
-| [TUN 与 QUIC](cmd/cubexd/routes_core.go) | 新配置默认使用 `gvisor`。在面板保存当前档位时，开启 `quic_block` 对应 `smart`，关闭对应 `direct`。重启保留已有策略。[Mihomo 智能规则](internal/compiler/mihomo.go)允许国内 IP 直连，对特定 YouTube/Google 流量拒绝 UDP 443/8443，让支持回退的客户端改用 TCP |
+| [TUN 与 QUIC](cmd/cubexd/routes_core.go) | 新配置默认使用 `mixed`，可在系统设置中切换 `system` / `gvisor`。在面板保存当前档位时，开启 `quic_block` 对应 `smart`，关闭对应 `direct`。重启保留已有策略。[Mihomo 智能规则](internal/compiler/mihomo.go)允许国内 IP 直连，对特定 YouTube/Google 流量拒绝 UDP 443/8443，让支持回退的客户端改用 TCP |
 | [订阅刷新](internal/sub/auto_sync.go) | 启动约 10 秒后异步刷新已启用、允许自动更新且有地址的订阅。手动订阅沿用缓存。[解析器](internal/sub/parser.go)先过滤无效条目。原有效节点至少 10 个且新数量不足原来的 30% 时，常规更新触发保护。内容未变可跳过重载 |
 | [AI 分组](internal/compiler/quic_ai.go) | 保留仍有效的自选成员。订阅改名等原因导致成员全部失效时，从合适的候选中补组，自动候选排除内地、香港和澳门。只有内建目标的组不会抢占有可用节点的组 |
 | [出口选择](internal/probe/scheduler_fallback.go) | `URLTest` 在组内按探测结果选节点，受管 `fallback` 按优先级取健康成员，`select` 保留手动选择。现场把 AI 和视频分别优先交给两个订阅池，具体出口由首条命中规则与实际组成员决定 |

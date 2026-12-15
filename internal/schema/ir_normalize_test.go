@@ -18,7 +18,7 @@ func TestConfigIR_NormalizeDefaults(t *testing.T) {
 	if ir.Meta.ActiveEngine != EngineMihomo || ir.Meta.ProxyMode != ModeRule || ir.Meta.LogLevel != "info" {
 		t.Fatalf("unexpected normalized Meta: %+v", ir.Meta)
 	}
-	if ir.Network.DNSPort != 53 || ir.Network.ClashAPIPort != 9090 || ir.Network.TunMTU != 1400 || ir.Network.TunInterface != "cubex-tun" || ir.Network.TunStack != "gvisor" {
+	if ir.Network.DNSPort != 53 || ir.Network.ClashAPIPort != 9090 || ir.Network.TunMTU != 1400 || ir.Network.TunInterface != "cubex-tun" || ir.Network.TunStack != "mixed" {
 		t.Fatalf("unexpected normalized Network: %+v", ir.Network)
 	}
 	if ir.DNS.FakeIPRange != "198.18.0.0/15" || len(ir.DNS.DirectDNS) == 0 || len(ir.DNS.RemoteDNS) == 0 {

@@ -514,7 +514,33 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 	if inherited {
 		engMgr.ActivateInherited()
 	}
+	dir := srv.workDir
+	dataDir := srv.dataDir()
+	runtimeTmpfsDir, _ := config.ResolveRuntimeTmpfsDir(dataDir)
+	managedLogPaths := []string{
+		"/var/log/cubexd.log",
+		"/var/log/cubexd.err",
+		"/var/log/cubex.log",
+		"/var/log/cubex.err",
+		filepath.Join(dataDir, "cubexd.log"),
+		filepath.Join(dir, "cubexd.log"),
+	}
+	orphanTempDirs := []string{
+		filepath.Join(dir, "etc"),
+		dataDir,
+		filepath.Join(dir, "store", "etc"),
+		filepath.Join(dir, "store", "data"),
+		runtimeTmpfsDir,
+	}
+	if removedTmp := perf.CleanupOrphanTempFiles(0, orphanTempDirs...); removedTmp > 0 {
+		log.Printf("🧹 [BootGuard] 已清扫 %d 个残留临时配置文件 (cubex-tmp-*)", removedTmp)
+	}
+	perf.GuardManagedLogsAndDisk(dir, managedLogPaths, perf.DefaultLogTruncateBytes, perf.DefaultMinDiskFreeMB)
 	srv.memGuard = perf.NewMemoryGuard(0, nil)
+	srv.memGuard.SetPeriodicHook(func() {
+		perf.CleanupOrphanTempFiles(5*time.Minute, orphanTempDirs...)
+		perf.GuardManagedLogsAndDisk(dir, managedLogPaths, perf.DefaultLogTruncateBytes, perf.DefaultMinDiskFreeMB)
+	})
 	SafeGo("IdleMemoryScavenger", func() {
 		srv.memGuard.StartIdleScavenger(stopCtx, 3*time.Minute)
 	})
@@ -1391,6 +1417,16 @@ func sendJSON(w http.ResponseWriter, data any) {
 
 }
 
+func sendJSONError(w http.ResponseWriter, statusCode int, msg string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(statusCode)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":      false,
+		"status":  "error",
+		"error":   msg,
+		"message": msg,
+	})
+}
 func (s *Server) syncAdblockToEngines() {
 
 	if s.adblockMgr == nil || s.engMgr == nil {

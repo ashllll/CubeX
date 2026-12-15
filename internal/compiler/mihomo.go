@@ -1096,6 +1096,13 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 				continue
 
 			}
+			delete(pMap, "alterId")
+			if cStr, ok := pMap["cipher"].(string); ok {
+				cTrim := strings.TrimSpace(cStr)
+				if cTrim == "" || strings.EqualFold(cTrim, "auto") {
+					delete(pMap, "cipher")
+				}
+			}
 
 		} else if ptype == "ss" {
 
@@ -1251,9 +1258,27 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			}
 			if sni != "" {
 				pMap["sni"] = sni
-				pMap["servername"] = sni
 			}
-			pMap["skip-cert-verify"] = true
+			delete(pMap, "servername")
+
+			if len(p.ALPN) > 0 && pMap["alpn"] == nil {
+				pMap["alpn"] = p.ALPN
+			}
+			explicitSkipSet := false
+			explicitSkipVal := false
+			if p.RawConfig != nil {
+				if rawVal, has := p.RawConfig["skip-cert-verify"]; has {
+					if b, ok := rawVal.(bool); ok {
+						explicitSkipSet = true
+						explicitSkipVal = b
+					}
+				}
+			}
+			if p.SkipCertVerify {
+				pMap["skip-cert-verify"] = true
+			} else if explicitSkipSet {
+				pMap["skip-cert-verify"] = explicitSkipVal
+			}
 			pMap["udp"] = true
 			if _, ok := pMap["client-fingerprint"]; !ok && p.RawConfig != nil {
 				if fp, ok := p.RawConfig["client-fingerprint"].(string); ok && fp != "" {
@@ -2292,7 +2317,10 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 
 		case "GEOSITE":
 
-			val := strings.ToLower(strings.TrimSpace(r.Value))
+			val := strings.ToLower(NormalizeGeoRuleValue(r.Value))
+			if !IsSafeGeoRuleName(val) {
+				continue
+			}
 
 			if hasCNDomainMRS {
 
@@ -2317,12 +2345,12 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 				default:
 
 					matched := false
+					altFile := "./rules/" + strings.ReplaceAll(val, "_", "-") + ".mrs"
+					expectedFile := "./rules/" + val + ".mrs"
 
 					for _, m := range bizMRSMappings {
 
-						expectedFile := "./rules/" + val + ".mrs"
-
-						if m.filename == expectedFile {
+						if m.filename == expectedFile || m.filename == altFile {
 
 							if _, ok := ruleProviders[m.tag]; ok {
 
@@ -2339,16 +2367,25 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 					}
 
 					if !matched {
+						candTag := strings.ReplaceAll(val, "-", "_") + "_mrs"
+						if _, ok := ruleProviders[val]; ok {
+							rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,%s", val, target))
+							matched = true
+						} else if _, ok := ruleProviders[candTag]; ok {
+							rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,%s", candTag, target))
+							matched = true
+						}
+					}
 
-						rulesList = append(rulesList, fmt.Sprintf("GEOSITE,%s,%s", r.Value, target))
-
+					if !matched && ShouldLogCompilerStat("RuleSanitizerUnmapped", val) {
+						log.Printf("[RuleSanitizer] Skipped unmapped Mihomo GEOSITE rule '%s' (no local .mrs provider)", r.Value)
 					}
 
 				}
 
 			} else {
 
-				rulesList = append(rulesList, fmt.Sprintf("GEOSITE,%s,%s", r.Value, target))
+				rulesList = append(rulesList, fmt.Sprintf("GEOSITE,%s,%s", val, target))
 
 			}
 
@@ -2392,7 +2429,18 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 
 		case "RULE_SET", "RULE-SET":
 
-			rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,%s", r.Value, target))
+			rsVal := strings.ToLower(NormalizeGeoRuleValue(r.Value))
+			if !IsSafeGeoRuleName(rsVal) {
+				continue
+			}
+			candTag := strings.ReplaceAll(rsVal, "-", "_") + "_mrs"
+			if _, ok := ruleProviders[rsVal]; ok {
+				rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,%s", rsVal, target))
+			} else if _, ok := ruleProviders[candTag]; ok {
+				rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,%s", candTag, target))
+			} else if ShouldLogCompilerStat("MihomoUnmappedRuleSet", rsVal) {
+				log.Printf("[RuleSanitizer] Skipped unregistered Mihomo RULE-SET '%s'", r.Value)
+			}
 
 		case "MATCH", "FINAL":
 
@@ -2438,7 +2486,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 
 	// Compact Radix Tree Optimization for Mihomo rules
 	optimizedRules, stats := OptimizeMihomoRules(rulesList)
-	if stats.PrunedCount > 0 {
+	if stats.PrunedCount > 0 && ShouldLogCompilerStat("MihomoRuleOptimizer", fmt.Sprintf("%d:%d->%d", stats.PrunedCount, stats.OriginalCount, stats.OptimizedCount)) {
 		log.Printf("[RuleOptimizer] Mihomo Radix Tree pruned %d redundant rules (%.1f%% reduction, %d -> %d)",
 			stats.PrunedCount, stats.CompressionPct, stats.OriginalCount, stats.OptimizedCount)
 	}
@@ -2521,7 +2569,7 @@ func pruneUnusedMihomoRuleProviders(allProviders map[string]any, dnsMap map[stri
 			pruned[tag] = val
 		}
 	}
-	if len(allProviders) > len(pruned) {
+	if len(allProviders) > len(pruned) && ShouldLogCompilerStat("MihomoRulePruner", fmt.Sprintf("%d->%d", len(allProviders), len(pruned))) {
 		log.Printf("[RulePruner] Mihomo rule-providers pruned from %d to %d active sets (saved %d unused .mrs sets from cold deserialization)",
 			len(allProviders), len(pruned), len(allProviders)-len(pruned))
 	}
