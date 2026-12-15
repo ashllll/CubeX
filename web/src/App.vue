@@ -1378,7 +1378,7 @@
                   </div>
                   <div class="flex items-center gap-2 flex-wrap">
                     <button
-                      v-if="!routingShowAll && routingRegionFilter !== 'ALL'"
+                      v-if="!routingShowAll && routingRegionFilter !== 'ALL' && filteredPolicies.some(g => !isChinaGroup(g) && g.type === 'select')"
                       type="button"
                       @click="applyRegionToCorePolicies(routingRegionFilter)"
                       class="px-3 py-1 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold transition active:scale-95 cursor-pointer"
@@ -1495,7 +1495,13 @@
 
                         <span class="text-xs font-mono cbx-text-muted font-tabular">
 
-                          Selector ({{ groupCandidateCountMap[grp.name] || 0 }})
+                          <template v-if="grp.type === 'urltest'">
+                            <template v-if="groupStatus[grp.name]?.type === 'URLTest'">
+                              {{ groupStatus[grp.name].fixed ? '手动固定' : '自动 · 最低延迟' }} (URLTest)
+                            </template>
+                            <template v-else>{{ groupStatus[grp.name]?.type || '等待内核状态' }}</template>
+                          </template>
+                          <template v-else>{{ groupStatus[grp.name]?.type || grp.type }} ({{ groupCandidateCountMap[grp.name] || 0 }})</template>
 
                         </span>
 
@@ -1507,7 +1513,14 @@
 
                       </div>
 
-                      <div class="text-xs font-mono cbx-text-sub flex items-center gap-1.5 truncate">
+                      <div v-if="grp.type === 'urltest'" class="text-xs cbx-text-sub break-words">
+                        <span v-if="!grp.now">等待内核选路</span>
+                        <template v-else>
+                          <span v-if="groupStatus[grp.now]">{{ cleanGroupNameMap[grp.now] || grp.now }} → </span>
+                          <span class="font-bold text-emerald-700 dark:text-emerald-300">{{ resolveActiveLeafNodeName(grp.now, routeGroups) }}</span>
+                        </template>
+                      </div>
+                      <div v-else class="text-xs font-mono cbx-text-sub flex items-center gap-1.5 truncate">
 
                         <CbxIcon
                           v-if="candidateFlagMap[grp.now || grp.proxies?.[0]]?.icon"
@@ -1537,7 +1550,7 @@
 
                     <select
 
-                      v-if="(groupAddableOptionsMap[grp.name] || []).length > 0"
+                      v-if="grp.type !== 'urltest' && (groupAddableOptionsMap[grp.name] || []).length > 0"
 
                       name="add-outbound"
 
@@ -1568,7 +1581,8 @@
                       <span class="w-1.5 h-1.5 rounded-full" :class="groupActiveLatencyDotClassMap[grp.name] || 'bg-slate-500'"></span>
 
                       <span v-if="(groupActiveLatencyMap[grp.name] || 0) > 0">{{ groupActiveLatencyMap[grp.name] }}ms</span>
-                      <span v-else-if="groupDirectMap[grp.name]">22ms</span>
+                      <span v-else-if="grp.type === 'urltest'">暂无有效测速</span>
+                      <span v-else-if="groupDirectMap[grp.name]">直连</span>
                       <span v-else class="inline-flex items-center gap-1"><CbxIcon name="bolt" :size="11" /><span>优选</span></span>
 
                     </span>
@@ -1597,9 +1611,17 @@
 
                 </div>
 
-                <!-- Candidates Selection Grid (7面旗帜整齐单行排列 · 间距微调至 gap-3 杜绝误操作) -->
-
-                <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-2.5 sm:gap-3 items-stretch">
+                <details v-if="grp.type === 'urltest'" class="text-xs cbx-text-sub">
+                  <summary class="cursor-pointer">
+                    {{ groupStatus[grp.name]?.count ?? grp.proxies?.length ?? 0 }} 个候选出口 · 每 {{ grp.interval || 60 }} 秒测速
+                  </summary>
+                  <ul class="mt-2 grid gap-1 sm:grid-cols-2 lg:grid-cols-3">
+                    <li v-for="name in grp.proxies" :key="name" class="break-words" :class="{ 'font-bold text-emerald-600': name === grp.now }">
+                      {{ name === grp.now ? '✓ ' : '' }}{{ name }}
+                    </li>
+                  </ul>
+                </details>
+                <div v-else class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-2.5 sm:gap-3 items-stretch">
 
                   <!-- 1. 🎯直连 (DIRECT) - 国外流量不可选国内直连 -->
 
@@ -1705,7 +1727,7 @@
 
                       ]">
 
-                        22
+                        DIRECT
 
                       </span>
 
@@ -4139,6 +4161,22 @@ const ir = ref({
   groups: []
 })
 
+// 运行时选路只供展示，保存配置时不能把测速赢家写回为手选节点。
+const groupStatus = ref({})
+const routeGroups = computed(() => (ir.value.groups || []).map(g => {
+  const live = groupStatus.value[g.name]
+  return { ...g, now: live?.now || (g.type === 'urltest' ? '' : g.now) }
+}))
+
+async function fetchGroupStatus() {
+  try {
+    const res = await apiFetch('/api/v1/engine/group/status', { timeoutMs: 3000, cache: 'no-store' })
+    groupStatus.value = res.ok ? await res.json() : {}
+  } catch {
+    groupStatus.value = {}
+  }
+}
+
 watch(() => ir.value?.proxies, (newProxies) => {
   if (newProxies && newProxies.length > 0) {
     nodeBuffer.value = freezeTelemetryPayload(newProxies)
@@ -4298,9 +4336,9 @@ function resolveActiveLeafNodeName(startName, groups) {
 
 const currentActiveRoute = computed(() => {
   try {
-    const groups = ir.value?.groups || []
+    const groups = routeGroups.value
     const proxyGroup =
-      groups.find(p => p.name === 'PROXY' || p.name === '国外流量' || p.name === 'GLOBAL') ||
+      groups.find(p => p.name === 'PROXY' || isForeignGroup(p)) ||
       (filteredPolicies.value || []).find(p => !isChinaGroup(p)) ||
       (filteredPolicies.value || [])[0]
     const rawTarget = proxyGroup?.now || ''
@@ -4312,7 +4350,11 @@ const currentActiveRoute = computed(() => {
     let delayStatus = match?.delay_status || ''
     let delayText = match?.delay_text || ''
 
-    if (leafNodeName && triangleScores.value?.[leafNodeName]?.median_ms > 0) {
+    if (proxyGroup?.type === 'urltest') {
+      latency = groupStatus.value[proxyGroup.name]?.delay || 0
+      delayStatus = ''
+      delayText = ''
+    } else if (leafNodeName && triangleScores.value?.[leafNodeName]?.median_ms > 0) {
       latency = Math.round(triangleScores.value[leafNodeName].median_ms)
     } else if (match && Number(match.delay) > 0) {
       latency = Number(match.delay)
@@ -4460,10 +4502,19 @@ const currentActiveRoute = computed(() => {
 const cockpitStatusTiles = computed(() => {
   const truth = healthRadar.value?.state_truth || systemStatus.value?.state_truth || null
   const cbCount = Number(autopilotStatus.value?.circuit_breaker?.quarantined_count || 0)
+  const tests = Object.values(groupStatus.value).filter(g => g.type === 'URLTest')
 
   let autoHeal = { dotColor: 'var(--cbx-text-muted)', text: '状态同步中' }
   if (!isBackendOnline.value) {
     autoHeal = { dotColor: 'var(--cbx-danger-fg)', text: '后端离线' }
+  } else if (isProxyPaused.value) {
+    autoHeal = { dotColor: 'var(--cbx-warn-fg)', text: '分流已暂停' }
+  } else if (tests.length) {
+    const ready = tests.filter(g => !g.fixed && g.now && g.delay > 0).length
+    autoHeal = {
+      dotColor: ready === tests.length ? 'var(--cbx-ok-fg)' : 'var(--cbx-warn-fg)',
+      text: `${ready}/${tests.length} 组自动选路`
+    }
   } else if (!autoPilotEnabled.value) {
     autoHeal = { dotColor: 'var(--cbx-text-muted)', text: '自动巡航已暂停' }
   } else if (cbCount > 0) {
@@ -4896,6 +4947,7 @@ watch(systemSubTab, (val) => {
 })
 
 watch(activeMasterTab, (newTab) => {
+  if (newTab === 'routing' && !needsAuthUnlock.value) fetchGroupStatus()
 
   if (VALID_TABS.includes(newTab)) {
 
@@ -12846,6 +12898,7 @@ function inferPacketRoute(input) {
   // Helper to dynamically get active outbound node for a group
 
   const getGroupActiveNode = (grpName) => {
+    if (groupStatus.value[grpName]?.now) return resolveActiveLeafNodeName(grpName, routeGroups.value)
 
     // 1. Explicit user selection in groupSelectedRegionMap
 
@@ -13012,6 +13065,7 @@ function inferPacketRoute(input) {
 // 递归向下解析策略组或节点名，直达真实的物理代理节点 (或 DIRECT / REJECT)
 
 const actualProxyNodeCache = new Map()
+watch(routeGroups, () => actualProxyNodeCache.clear(), { flush: 'sync' })
 
 function resolveActualProxyNode(name, depth = 0) {
 
@@ -13039,7 +13093,7 @@ function resolveActualProxyNode(name, depth = 0) {
 
   // 1. 如果匹配策略组，则顺着策略组当前选中的出站继续向下解析
 
-  const grp = (ir.value.groups || []).find(g => g.name === trimmed || g.name.toLowerCase() === trimmed.toLowerCase())
+  const grp = routeGroups.value.find(g => g.name === trimmed || g.name.toLowerCase() === trimmed.toLowerCase())
 
   if (grp) {
 
@@ -13089,7 +13143,7 @@ function resolveActualProxyNode(name, depth = 0) {
 
 const actualProxyNodeCacheMap = computed(() => {
   const map = {}
-  const groups = ir.value?.groups || []
+  const groups = routeGroups.value
   for (let i = 0; i < groups.length; i++) {
     const grp = groups[i]
     map[grp.name] = resolveActualProxyNode(grp.now || grp.proxies?.[0] || grp.name)
@@ -13964,7 +14018,7 @@ const lockedClientsCount = computed(() => {
 })
 
 const deviceTargetGroups = computed(() => {
-  const groups = (ir.value?.groups || []).filter(g => g && !g.disabled && g.name)
+  const groups = (routeGroups.value).filter(g => g && !g.disabled && g.name)
   const sorted = [...groups].sort((a, b) => {
     const aReg = a.category === 'region' ? 0 : 1
     const bReg = b.category === 'region' ? 0 : 1
@@ -17206,7 +17260,7 @@ function getCleanGroupName(name) {
 
   // 针对特定应用进行规范化显示
 
-  if (clean.includes('OpenAI') || clean.includes('Claude') || clean === 'AI' || clean.includes('AI') || clean.includes('ChatGPT')) return 'AI'
+  if (clean.includes('OpenAI') || clean.includes('Claude') || clean.includes('ChatGPT')) return 'AI'
 
   if (clean.includes('YouTube')) return 'YouTube'
 
@@ -17664,6 +17718,7 @@ function isRegionalOrInfrastructureGroup(grp) {
   if (grp.name === 'cubex-probe-slot') return true
 
   if (grp.category === 'region' || grp.region) return true
+  if (grp.category === 'business' && grp.type === 'urltest') return false
 
   if (grp.type === 'urltest' || grp.type === 'fallback') return true
 
@@ -17735,7 +17790,8 @@ function isRegionalOrInfrastructureGroup(grp) {
 
 const businessGroups = computed(() => {
 
-  const groups = (ir.value.groups || [])
+  const groups = routeGroups.value
+  if (!groups.length) return []
 
   let filtered = groups.filter(g => {
 
@@ -17809,7 +17865,7 @@ const businessGroups = computed(() => {
 
   if (deletedPolicyGroupNames.value.length > 0) {
 
-    filtered = filtered.filter(g => isImmutableGroup(g.name) || !deletedPolicyGroupNames.value.includes(g.name))
+    filtered = filtered.filter(g => isImmutableGroup(g.name) || g.type === 'urltest' || !deletedPolicyGroupNames.value.includes(g.name))
 
   }
 
@@ -17895,7 +17951,7 @@ const businessGroups = computed(() => {
 
   ]
 
-  for (const p of standardBusinessPresets) {
+  for (const p of ir.value.meta?.minimal_groups ? [] : standardBusinessPresets) {
 
     if (deletedPolicyGroupNames.value.includes(p.name)) continue
 
@@ -18459,7 +18515,7 @@ function getActiveRegionIdForGroup(grp) {
 
 const groupDirectMap = computed(() => {
   const map = {}
-  const groups = ir.value?.groups || []
+  const groups = routeGroups.value
   for (let i = 0; i < groups.length; i++) {
     const grp = groups[i]
     const activeNow = grp.now || grp.proxies?.[0] || 'DIRECT'
@@ -18470,7 +18526,7 @@ const groupDirectMap = computed(() => {
 
 const groupRejectMap = computed(() => {
   const map = {}
-  const groups = ir.value?.groups || []
+  const groups = routeGroups.value
   for (let i = 0; i < groups.length; i++) {
     const grp = groups[i]
     const activeNow = grp.now || grp.proxies?.[0] || 'DIRECT'
@@ -18535,7 +18591,7 @@ const cleanGroupNameMap = computed(() => {
 
 const candidateFlagMap = computed(() => {
   const map = {}
-  const groups = ir.value?.groups || []
+  const groups = routeGroups.value
   for (let i = 0; i < groups.length; i++) {
     const name = groups[i].now || groups[i].proxies?.[0] || ''
     map[name] = getCandidateFlag(name)
@@ -18605,7 +18661,7 @@ const groupActiveLatencyDotClassMap = computed(() => {
 
 const groupActiveRegionIdMap = computed(() => {
   const map = {}
-  const groups = ir.value?.groups || []
+  const groups = routeGroups.value
   for (let i = 0; i < groups.length; i++) {
     const grp = groups[i]
     const activeNow = grp.now || grp.proxies?.[0] || 'DIRECT'
@@ -18737,10 +18793,11 @@ function getGroupActiveLatency(grp) {
 }
 
 function computeGroupActiveLatency(grp) {
+  if (grp.type === 'urltest') return groupStatus.value[grp.name]?.delay || 0
 
   const activeNow = grp.now || grp.proxies?.[0] || 'DIRECT'
 
-  if (activeNow === 'DIRECT' || activeNow.includes('直连')) return 22
+  if (activeNow === 'DIRECT' || activeNow.includes('直连')) return 0
 
   if (activeNow === 'REJECT' || activeNow.includes('拒绝')) return 0
 
@@ -18861,6 +18918,7 @@ function handlePolicyTouchStart(e, grp) {
 }
 
 function handlePolicyTouchEnd(e, grp) {
+  if (grp.type === 'urltest') return
 
   if (!e.changedTouches || e.changedTouches.length !== 1) return
 
@@ -19461,7 +19519,7 @@ const displayedPolicies = computed(() => {
 })
 
 async function applyRegionToCorePolicies(regionId) {
-  const coreList = filteredPolicies.value.filter(grp => isCoreMinimalGroup(grp) && !isChinaGroup(grp))
+  const coreList = filteredPolicies.value.filter(grp => isCoreMinimalGroup(grp) && !isChinaGroup(grp) && grp.type === 'select')
   if (coreList.length === 0) return
   if (regionId === 'DIRECT') {
     for (const grp of coreList) {
@@ -20816,6 +20874,7 @@ async function selectGroupNode(groupName, nodeName) {
 
   const match = ir.value.groups?.find(g => g.name === groupName)
 
+  if (match?.type === 'urltest' && match.policy === 'auto') return
   if (match) match.now = nodeName
 
   const bMatch = businessGroups.value?.find(g => g.name === groupName)
@@ -22263,6 +22322,10 @@ async function setNodeAsPrimaryOutbound(nodeName) {
     }
   }
 
+  if (!switchedCount) {
+    showToast('当前策略组按延迟自动选路，未固定节点')
+    return
+  }
   activeSelectedNode.value = nodeName
   showToast(`⚡ 已成功将「${nodeName}」设为当前分流主力节点 (联动 ${switchedCount} 个业务组)`)
 
@@ -22504,6 +22567,9 @@ async function runAuthorizedMountLoad() {
   fetchDNSPrefetch()
   fetchShadowAuditor()
 
+  fetchAutoPilotStatus()
+  fetchGroupStatus()
+  appIntervalIds.push(setInterval(() => { if (isPageVisible()) fetchGroupStatus() }, 10000))
   if (dashboardInitialLoaded) return
   dashboardInitialLoaded = true
   const initialIRPromise = fetchIR()

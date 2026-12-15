@@ -1011,3 +1011,25 @@ func TestIRWriteFailureKeepsPublishedVersion(t *testing.T) {
 		t.Fatal("failed update published the new version")
 	}
 }
+
+func TestSnapshotDoesNotPinURLTestWinner(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"proxies":{"Foreign":{"type":"Selector","now":"Auto"},"Auto":{"type":"URLTest","now":"fast","fixed":""},"Pinned":{"type":"URLTest","now":"fast","fixed":"manual"}}}`)
+	}))
+	defer api.Close()
+	m := &Manager{httpClient: api.Client()}
+	groups := []schema.StrategyGroup{
+		{Name: "Auto", Type: "urltest", Now: "stale"},
+	}
+	snapshot := m.snapshotClashStateWithMeta(api.URL, "", groups)
+	if snapshot["Foreign"] != "Auto" || snapshot["Auto"] != "" || snapshot["Pinned"] != "manual" {
+		t.Fatalf("automatic result became a manual selection: %v", snapshot)
+	}
+	groups = append(groups, schema.StrategyGroup{Name: "Foreign", Type: "urltest", Policy: "auto"})
+	if m.snapshotClashStateWithMeta(api.URL, "", groups)["Foreign"] != "" {
+		t.Fatal("migrated selector must not pin the automatic group")
+	}
+	if m.snapshotClashStateWithMeta("", "", groups)["Auto"] != "" {
+		t.Fatal("missing live state must not pin a cached URLTest winner")
+	}
+}

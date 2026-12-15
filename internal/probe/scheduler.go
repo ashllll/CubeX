@@ -495,23 +495,26 @@ func (s *EWMAScheduler) filterManagedGroups(proxies map[string]clashProxyItem) [
 		if isExcludedFromEWMA(name) {
 			continue
 		}
-		isURLTest := strings.EqualFold(item.Type, "URLTest")
+		// URLTest 由内核按最低延迟直接管理，EWMA 不得 PUT 固定节点。
+		if strings.EqualFold(item.Type, "URLTest") {
+			continue
+		}
 		isFallback := strings.EqualFold(item.Type, "Fallback")
 		isSelector := strings.EqualFold(item.Type, "Selector")
-		if !isURLTest && !isFallback && !isSelector {
+		if !isFallback && !isSelector {
 			continue
 		}
 
 		if len(managedSet) == 0 {
-			// 自动探测模式：仅接管 URLTest / Fallback 组，绝不篡改任何手动 Selector 组
-			if !isURLTest && !isFallback {
+			// 自动探测模式：仅接管 Fallback 组，绝不篡改任何手动 Selector / URLTest 组
+			if !isFallback {
 				continue
 			}
 		} else {
 			if _, ok := managedSet[name]; !ok {
 				continue
 			}
-			// 显式白名单模式：允许 URLTest / Fallback，以及兼容 sing-box 将 *故转 组编译为 Selector 的场景
+			// 显式白名单模式：允许 Fallback，以及兼容 sing-box 将 *故转 组编译为 Selector 的场景
 			if isSelector && !strings.Contains(name, "故转") {
 				continue
 			}

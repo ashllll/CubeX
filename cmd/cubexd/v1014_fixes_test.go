@@ -93,6 +93,7 @@ func TestV1014_SmartPingPrefersRealNodeOverSuspectLowDelay(t *testing.T) {
 	_, _ = fmt.Sscanf(strings.TrimPrefix(clashSrv.URL, "http://127.0.0.1:"), "%d", &clashPort)
 
 	ir := schema.NewDefaultIR()
+	ir.Meta.MinimalGroups = true
 	ir.Network.ClashAPIPort = clashPort
 	ir.Proxies = []schema.ProxyNode{
 		{Name: "Bad-Active", Type: "vless", Server: "bad.example.com", Port: 443},
@@ -100,11 +101,19 @@ func TestV1014_SmartPingPrefersRealNodeOverSuspectLowDelay(t *testing.T) {
 		{Name: "Real-65ms", Type: "vless", Server: "real.example.com", Port: 443},
 	}
 	ir.Groups = []schema.StrategyGroup{
-		{Name: "PROXY", Type: "select", Proxies: []string{"Bad-Active", "Suspect-2ms", "Real-65ms"}, Now: "Bad-Active"},
+		{Name: "PROXY", Type: "select", IsCustom: true, Proxies: []string{"Bad-Active", "Suspect-2ms", "Real-65ms"}, Now: "Bad-Active"},
+		{Name: "Auto", Type: "urltest", IsCustom: true, Policy: "auto", Proxies: []string{"Bad-Active", "Real-65ms"}},
 	}
 
 	dir := t.TempDir()
 	engMgr := engine.NewManager(dir, ir)
+	curIR := engMgr.GetIR()
+	for i := range curIR.Groups {
+		if curIR.Groups[i].Name == "Auto" {
+			curIR.Groups[i].Now = "Bad-Active"
+		}
+	}
+	engMgr.UpdateIR(curIR)
 	srv := &Server{
 		workDir:      dir,
 		engMgr:       engMgr,
@@ -120,7 +129,7 @@ func TestV1014_SmartPingPrefersRealNodeOverSuspectLowDelay(t *testing.T) {
 	updatedIR := engMgr.GetIR()
 	verifiedGroup := false
 	for _, g := range updatedIR.Groups {
-		if g.Name == "🌐 其它自动" || g.Name == "PROXY" {
+		if g.Name == "PROXY" {
 			verifiedGroup = true
 			if g.Now != "Real-65ms" {
 				var switched string
@@ -132,7 +141,12 @@ func TestV1014_SmartPingPrefersRealNodeOverSuspectLowDelay(t *testing.T) {
 		}
 	}
 	if !verifiedGroup {
-		t.Fatalf("expected target group 🌐 其它自动 or PROXY in updatedIR")
+		t.Fatalf("expected target group PROXY in updatedIR")
+	}
+	for _, g := range updatedIR.Groups {
+		if g.Name == "Auto" && g.Now != "Bad-Active" {
+			t.Fatalf("SmartPing mutated URLTest group: now=%q", g.Now)
+		}
 	}
 }
 

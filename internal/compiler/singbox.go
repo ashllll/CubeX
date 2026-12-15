@@ -695,6 +695,10 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 
 						"chatgpt.com",
 
+						"onorca.dev",
+
+						"orca.dev",
+
 						"anthropic.com",
 
 						"claude.ai",
@@ -1990,7 +1994,12 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 
 			gOutbound["interval"] = fmt.Sprintf("%ds", interval)
 
-			if g.Tolerance > 0 {
+			if g.Policy == "auto" {
+
+				// sing-box treats tolerance 0 as unset and falls back to 50ms; 1ms is the minimum effective tolerance.
+				gOutbound["tolerance"] = 1
+
+			} else if g.Tolerance > 0 {
 
 				gOutbound["tolerance"] = g.Tolerance
 
@@ -2053,7 +2062,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		return validOutbounds[name]
 	})
 	if aiTargetGroup == "" {
-		aiTargetGroup = "🌐 国外流量"
+		aiTargetGroup = foreignDetour
 	}
 
 	activeSRSByGroup := make(map[string][]string)
@@ -2755,6 +2764,10 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 				"openai.com",
 
 				"chatgpt.com",
+
+				"onorca.dev",
+
+				"orca.dev",
 
 				"anthropic.com",
 

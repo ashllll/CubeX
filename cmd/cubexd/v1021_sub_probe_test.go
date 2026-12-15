@@ -239,6 +239,9 @@ func TestV1021_CustomGroupAddWithExcludeKeywords(t *testing.T) {
 	if created == nil {
 		t.Fatalf("custom group 港专线 not saved")
 	}
+	if created.Policy != "auto" || created.Now != "" {
+		t.Errorf("expected auto URLTest policy=auto now=\"\", got policy=%q now=%q", created.Policy, created.Now)
+	}
 	if len(created.ExcludeKeywords) != 1 || created.ExcludeKeywords[0] != "0.1x" {
 		t.Errorf("expected ExcludeKeywords=[0.1x], got %v", created.ExcludeKeywords)
 	}

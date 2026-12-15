@@ -1,7 +1,10 @@
 package compiler
 
 import (
+	"encoding/json"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -20,6 +23,119 @@ var (
 	propAIAliases  = []string{"AI 专线", "AI", "OpenAI"}
 	propAIBuiltins = []string{"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "direct", "block"}
 )
+
+func TestPropertyOrcaAIRoutingBeforeIP(t *testing.T) {
+	store := t.TempDir()
+	t.Setenv("CUBEX_STORE_DIR", store)
+	rules := filepath.Join(store, "etc", "rules")
+	if err := os.MkdirAll(rules, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rules, "telegram_ip.mrs"), make([]byte, 256), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rules, "telegram_ip.srs"), make([]byte, 128), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// 不论 AI 组名和已有自定义规则，Orca 都应像 Codex 一样在 IP 判定前命中。
+	check := func(seed uint8, custom bool) bool {
+		target := propAIAliases[int(seed)%len(propAIAliases)]
+		ir := schema.NewDefaultIR()
+		ir.Proxies = []schema.ProxyNode{{Name: "US-01-美国", Type: "ss", Server: "1.1.1.1", Port: 8388, Cipher: "aes-128-gcm", Password: "pwd"}}
+		ir.Groups = []schema.StrategyGroup{
+			{Name: target, Type: "select", Proxies: []string{ir.Proxies[0].Name}},
+			{Name: "Telegram", Type: "select", Proxies: []string{ir.Proxies[0].Name}},
+		}
+		domains := []string{"onorca.dev", "orca.dev"}
+		if custom {
+			for _, d := range domains {
+				ir.Rules = append(ir.Rules, schema.Rule{Type: "domain_suffix", Value: d, Target: target})
+			}
+		}
+		m, err := BuildMihomo(ir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ipSet := range []string{"telegram_ip_mrs", "cn_ip"} {
+			beforeIP, _, found := strings.Cut(string(m), "RULE-SET,"+ipSet+",")
+			if !found {
+				t.Fatalf("missing IP rule set %s", ipSet)
+			}
+			for _, d := range domains {
+				if !strings.Contains(beforeIP, "DOMAIN-SUFFIX,"+d+","+target+"\n") {
+					t.Logf("Mihomo missing %s -> %s before %s", d, target, ipSet)
+					return false
+				}
+			}
+		}
+		b, err := BuildSingBox(ir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sb struct {
+			DNS, Route struct {
+				Rules []struct {
+					Suffixes         []string `json:"domain_suffix"`
+					RuleSets         []string `json:"rule_set"`
+					Server, Outbound string
+				}
+			}
+		}
+		if err := json.Unmarshal(b, &sb); err != nil {
+			t.Fatal(err)
+		}
+		var dns bool
+		for _, r := range sb.DNS.Rules {
+			if slices.Contains(r.Suffixes, "chatgpt.com") && slices.Contains(r.Suffixes, domains[0]) && slices.Contains(r.Suffixes, domains[1]) {
+				dns = dns || r.Server == "dns-fakeip"
+			}
+		}
+		routeIndex, telegramIPRuleIndex, domesticRuleIndex := -1, -1, -1
+		for i, r := range sb.Route.Rules {
+			if slices.Contains(r.Suffixes, domains[0]) && slices.Contains(r.Suffixes, domains[1]) && r.Outbound == target {
+				routeIndex = i
+			}
+			if slices.Contains(r.RuleSets, "telegram_ip-srs") {
+				telegramIPRuleIndex = i
+			}
+			if slices.Contains(r.RuleSets, "geosite-cn") {
+				domesticRuleIndex = i
+			}
+		}
+		return dns && routeIndex >= 0 && telegramIPRuleIndex >= 0 && domesticRuleIndex >= 0 && routeIndex < telegramIPRuleIndex && routeIndex < domesticRuleIndex
+	}
+	if err := quick.Check(check, &quick.Config{MaxCount: 16, Rand: rand.New(rand.NewSource(1))}); err != nil {
+		t.Fatal(err)
+	}
+
+	ir := schema.NewDefaultIR()
+	ir.Proxies = []schema.ProxyNode{{Name: "CN-01-中国", Type: "ss", Server: "1.1.1.1", Port: 8388, Cipher: "aes-128-gcm", Password: "pwd"}}
+	ir.Groups = []schema.StrategyGroup{{Name: "🚀 国外", Type: "select", Proxies: []string{ir.Proxies[0].Name}}}
+	b, err := BuildSingBox(ir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sb struct {
+		Route struct {
+			Rules []struct {
+				Suffixes []string `json:"domain_suffix"`
+				Outbound string   `json:"outbound"`
+			} `json:"rules"`
+		} `json:"route"`
+	}
+	if err := json.Unmarshal(b, &sb); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range sb.Route.Rules {
+		if slices.Contains(r.Suffixes, "onorca.dev") && slices.Contains(r.Suffixes, "orca.dev") {
+			if r.Outbound != "🚀 国外" {
+				t.Fatalf("Orca fallback outbound = %q, want %q", r.Outbound, "🚀 国外")
+			}
+			return
+		}
+	}
+	t.Fatal("Sing-box missing Orca route when no AI group exists")
+}
 
 func propAIBuiltinSet() map[string]bool {
 	m := make(map[string]bool, len(propAIBuiltins))

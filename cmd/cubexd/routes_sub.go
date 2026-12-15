@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/zyeyefyass/CubeX/internal/adblock"
+	"github.com/zyeyefyass/CubeX/internal/clashapi"
 	"github.com/zyeyefyass/CubeX/internal/compiler"
 	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/dnsrewrite"
@@ -1163,6 +1164,39 @@ func (s *Server) handleNodeDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 
+func (s *Server) handleGroupStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	base, secret := s.resolveClashAPIBaseAndSecret()
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	proxies, err := clashapi.NewClient(base, secret, s.httpClient).GetProxies(ctx)
+	if err != nil {
+		http.Error(w, "内核策略组状态暂不可用", http.StatusBadGateway)
+		return
+	}
+	status := make(map[string]any)
+	for name, group := range proxies {
+		if len(group.All) == 0 || name == schema.ProbeSlotGroupName || name == "GLOBAL" {
+			continue
+		}
+		target := proxies[group.Now]
+		history := target.History
+		if group.TestURL != "" && len(target.Extra) > 0 {
+			history = target.Extra[group.TestURL].History
+		}
+		delay := 0
+		if len(history) > 0 {
+			delay = history[len(history)-1].Delay
+		}
+		status[name] = map[string]any{"type": group.Type, "now": group.Now, "fixed": group.Fixed, "delay": delay, "count": len(group.All)}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	sendJSON(w, status)
+}
+
 func (s *Server) handleGroupSelect(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method != http.MethodPost {
@@ -1203,6 +1237,10 @@ func (s *Server) handleGroupSelect(w http.ResponseWriter, r *http.Request) {
 
 		if ir.Groups[i].Name == req.Group {
 
+			if ir.Groups[i].Type == "urltest" && ir.Groups[i].Policy == "auto" {
+				http.Error(w, "自动测速组由内核选择线路", http.StatusConflict)
+				return
+			}
 			ir.Groups[i].Now = req.Node
 
 			updated = true
@@ -1339,6 +1377,8 @@ func (s *Server) handleCustomGroupAdd(w http.ResponseWriter, r *http.Request) {
 
 		Type string `json:"type"`
 
+		Policy string `json:"policy"`
+
 		Proxies []string `json:"proxies"`
 
 		Now string `json:"now"`
@@ -1394,6 +1434,29 @@ func (s *Server) handleCustomGroupAdd(w http.ResponseWriter, r *http.Request) {
 
 	}
 
+	if req.Type == "url-test" {
+
+		req.Type = "urltest"
+
+	}
+
+	if req.Policy == "" {
+
+		switch req.Type {
+
+		case "urltest":
+			req.Policy = "auto"
+
+		case "fallback":
+			req.Policy = "fallback"
+
+		case "loadbalance", "load-balance":
+			req.Policy = "disaster"
+
+		}
+
+	}
+
 	if req.Icon == "" {
 
 		req.Icon = "default"
@@ -1429,11 +1492,19 @@ func (s *Server) handleCustomGroupAdd(w http.ResponseWriter, r *http.Request) {
 
 	}
 
+	if req.Type == "urltest" {
+
+		req.Now = ""
+
+	}
+
 	newGroup := schema.StrategyGroup{
 
 		Name: req.Name,
 
 		Type: req.Type,
+
+		Policy: req.Policy,
 
 		Proxies: req.Proxies,
 

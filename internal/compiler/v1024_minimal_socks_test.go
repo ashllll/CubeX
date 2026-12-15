@@ -206,3 +206,59 @@ func TestV1024_MinimalGroupsZeroDanglingFallbackAndReversibility(t *testing.T) {
 		t.Fatalf("expected standard full groups restored when MinimalGroups=false, got %d", len(ir.Groups))
 	}
 }
+
+func TestExplicitAutomaticGroupUsesMinimumLatency(t *testing.T) {
+	ir := schema.NewDefaultIR()
+	ir.Groups = []schema.StrategyGroup{
+		{Name: "auto", Type: "urltest", Policy: "auto", Tolerance: 50, Proxies: []string{"DIRECT"}},
+		{Name: "default", Type: "urltest", Proxies: []string{"DIRECT"}},
+	}
+	data, err := BuildMihomo(ir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Groups []struct {
+			Name      string
+			Tolerance int
+		} `yaml:"proxy-groups"`
+	}
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Groups) < 2 || cfg.Groups[0].Tolerance != 0 || cfg.Groups[1].Tolerance != 50 {
+		t.Fatalf("unexpected tolerances: %+v", cfg.Groups)
+	}
+}
+
+func TestSingBoxAutomaticGroupUsesMinimumLatency(t *testing.T) {
+	ir := schema.NewDefaultIR()
+	ir.Proxies = []schema.ProxyNode{{Name: "node", Type: "ss", Server: "127.0.0.1", Port: 8388, Cipher: "aes-128-gcm", Password: "pwd"}}
+	ir.Groups = []schema.StrategyGroup{
+		{Name: "auto", Type: "urltest", Policy: "auto", Tolerance: 50, Proxies: []string{"node"}},
+		{Name: "default", Type: "urltest", Proxies: []string{"node"}},
+	}
+	data, err := BuildSingBox(ir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Outbounds []struct {
+			Type      string `json:"type"`
+			Tag       string `json:"tag"`
+			Tolerance int    `json:"tolerance"`
+		} `json:"outbounds"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, outbound := range cfg.Outbounds {
+		if outbound.Type == "urltest" {
+			got[outbound.Tag] = outbound.Tolerance
+		}
+	}
+	if got["auto"] != 1 || got["default"] != 50 {
+		t.Fatalf("unexpected tolerances: %+v", got)
+	}
+}

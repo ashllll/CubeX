@@ -540,3 +540,28 @@ func TestV1021_FilterNodesByKeywordsWithExclude_And_AllExcludedFallback(t *testi
 		t.Fatalf("expected all-excluded exemption to retain 2 HK matches, got %v", resExempt)
 	}
 }
+
+func TestMinimalGroupsKeepURLTestAfterRefresh(t *testing.T) {
+	ir := NewDefaultIR()
+	ir.Meta.MinimalGroups = true
+	ir.Subscriptions = []Subscription{{ID: "off", Enabled: false}}
+	ir.Proxies = []ProxyNode{{Name: "slow", Type: "vless"}, {Name: "fast", Type: "ss"}, {Name: "disabled", Type: "ss", SubID: "off"}}
+	ir.Groups = []StrategyGroup{
+		{Name: "🌐 国外流量", Type: "urltest", Now: "slow", Policy: "auto", Interval: 60},
+		{Name: "🐟 漏网之鱼", Type: "urltest", Policy: "auto", Interval: 60},
+		{Name: "video", Type: "urltest", IsCustom: true, FilterKeywords: []string{"fast"}, Now: "stale"},
+	}
+	SyncAllStrategyGroups(ir)
+	ir.Proxies[0].Name = "new"
+	SyncAllStrategyGroups(ir)
+	domestic, abroad, rest, video := ir.Groups[0], ir.Groups[1], ir.Groups[2], ir.Groups[3]
+	if domestic.Now != "DIRECT" || abroad.Type != "urltest" || abroad.Interval != 60 || abroad.Now != "" || rest.Type != "urltest" {
+		t.Fatalf("lost policy: %+v", ir.Groups)
+	}
+	if len(abroad.Proxies) != 2 || !containsString(abroad.Proxies, "fast") || !containsString(abroad.Proxies, "new") {
+		t.Fatalf("wrong overseas pool: %v", abroad.Proxies)
+	}
+	if len(rest.Proxies) != 1 || rest.Proxies[0] != abroad.Name || len(video.Proxies) != 1 || video.Proxies[0] != "fast" || video.Now != "" || video.Policy != "auto" {
+		t.Fatalf("wrong fallback or filter: %+v, %+v", rest, video)
+	}
+}

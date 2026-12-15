@@ -421,11 +421,8 @@ func NewServer(dir string, corePID int) (*Server, error) {
 		}
 	})
 
-	managedEWMA := make([]string, 0, len(schema.StandardRegions)*2)
+	managedEWMA := make([]string, 0, len(schema.StandardRegions))
 	for _, reg := range schema.StandardRegions {
-		if reg.AutoName != "" {
-			managedEWMA = append(managedEWMA, reg.AutoName)
-		}
 		if reg.FallName != "" {
 			managedEWMA = append(managedEWMA, reg.FallName)
 		}

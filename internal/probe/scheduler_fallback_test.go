@@ -191,7 +191,7 @@ func TestFallbackCycleReusesSharedCandidateProbes(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"proxies": map[string]clashProxyItem{
 				"A":      {Type: "Selector", Now: "Shared", All: []string{"Shared", "Other"}},
 				"B":      {Type: "Selector", Now: "Shared", All: []string{"Shared", "Other"}},
-				"Speed":  {Type: "URLTest", Now: "Shared", All: []string{"Shared", "Other"}},
+				"Speed":  {Type: "Fallback", Now: "Shared", All: []string{"Shared", "Other"}},
 				"Shared": {Type: "Shadowsocks"}, "Other": {Type: "Shadowsocks"},
 			}})
 			return

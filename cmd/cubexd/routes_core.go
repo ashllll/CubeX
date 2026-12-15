@@ -387,6 +387,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/config/subscriptions/node/delete", s.handleNodeDelete)
 
 	mux.HandleFunc("/api/v1/engine/group/select", s.handleGroupSelect)
+	mux.HandleFunc("/api/v1/engine/group/status", s.handleGroupStatus)
 
 	mux.HandleFunc("/api/v1/traffic/monthly", s.handleTrafficMonthly)
 

@@ -320,8 +320,8 @@ func TestEWMAScheduler_NeverTouchesDomesticOrManualSelectorOrDisasterGroups(t *t
 			t.Fatalf("EWMA must NEVER switch forbidden group %q, but observed %d PUT(s)", g, putCount[g])
 		}
 	}
-	if putCount["🇭🇰 香港自动"] == 0 {
-		t.Errorf("expected URLTest group 🇭🇰 香港自动 to be optimized by EWMA, got 0 PUTs")
+	if putCount["🇭🇰 香港自动"] != 0 {
+		t.Errorf("EWMA must NEVER pin URLTest group 🇭🇰 香港自动, got %d PUT(s)", putCount["🇭🇰 香港自动"])
 	}
 	if putCount["🇭🇰 香港故转"] == 0 {
 		t.Errorf("expected Fallback group 🇭🇰 香港故转 to be optimized by EWMA, got 0 PUTs")

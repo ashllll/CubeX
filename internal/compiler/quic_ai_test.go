@@ -104,8 +104,8 @@ func TestUpsertAICompliantGroup(t *testing.T) {
 		[]schema.StrategyGroup{{Name: "PROXY", Type: "select", Proxies: []string{"US-01-美国"}}},
 		candidates,
 	)
-	if len(got) != 2 || got[0].Name != "AI 专线" || got[0].Type != "urltest" {
-		t.Fatalf("expected injected AI 专线 group at index 0, got %+v", got)
+	if len(got) != 2 || got[0].Name != "AI 专线" || got[0].Type != "urltest" || got[0].Policy != "auto" {
+		t.Fatalf("expected injected AI 专线 urltest auto group at index 0, got %+v", got)
 	}
 	if !slices.Equal(got[0].Proxies, wantCandidates) {
 		t.Errorf("unexpected AI 专线 nodes: %v", got[0].Proxies)

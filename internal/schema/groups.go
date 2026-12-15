@@ -366,6 +366,15 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			Icon:     "fish",
 		}
 
+		// Keep automatic routes across subscription updates without racing DIRECT against proxies.
+		if g := existingMap[overseasGrp.Name]; g.Type == "urltest" {
+			g.Proxies, g.Now = concreteNodes, ""
+			overseasGrp = g
+		}
+		if g := existingMap[catchAllGrp.Name]; g.Type == "urltest" {
+			g.Proxies, g.Now = []string{overseasGrp.Name}, ""
+			catchAllGrp = g
+		}
 		newGroups = append(newGroups, domesticGrp, overseasGrp, catchAllGrp)
 		for _, g := range ir.Groups {
 			if !g.IsCustom || strings.Contains(g.Name, "??") || strings.Contains(g.Name, "\ufffd") || strings.TrimSpace(g.Name) == "" {
@@ -383,6 +392,9 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 					g.Now = g.Proxies[0]
 				}
 			}
+			if g.Type == "urltest" {
+				g.Now = ""
+			}
 			found := false
 			for _, ng := range newGroups {
 				if ng.Name == g.Name {
@@ -394,6 +406,7 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 				newGroups = append(newGroups, g)
 			}
 		}
+		normalizeURLTestGroups(newGroups)
 		ir.Groups = newGroups
 		return
 	}
@@ -759,7 +772,26 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		}
 	}
 
+	normalizeURLTestGroups(newGroups)
 	ir.Groups = newGroups
+}
+
+// normalizeURLTestGroups makes every URLTest group core-managed with minimum latency tolerance,
+// including legacy groups created before Policy was recorded by the UI.
+func normalizeURLTestGroups(groups []StrategyGroup) {
+	for i := range groups {
+		g := &groups[i]
+		if g.Type == "url-test" {
+			g.Type = "urltest"
+		}
+		if g.Type != "urltest" {
+			continue
+		}
+		g.Now = ""
+		if g.Policy == "" {
+			g.Policy = "auto"
+		}
+	}
 }
 
 // GetRegionSummary returns statistics for the 7 geographic regions.

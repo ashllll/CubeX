@@ -16,13 +16,20 @@ import (
 
 // ProxyEntry 描述 Clash REST API `/proxies` 返回的单个节点或策略组条目。
 type ProxyEntry struct {
-	Name    string   `json:"name"`
-	Type    string   `json:"type"`
-	Now     string   `json:"now"`
-	All     []string `json:"all"`
-	History []struct {
-		Delay int `json:"delay"`
-	} `json:"history"`
+	Name    string        `json:"name"`
+	Type    string        `json:"type"`
+	Now     string        `json:"now"`
+	Fixed   string        `json:"fixed,omitempty"`
+	All     []string      `json:"all"`
+	TestURL string        `json:"testUrl"`
+	History []DelaySample `json:"history"`
+	Extra   map[string]struct {
+		History []DelaySample `json:"history"`
+	} `json:"extra"`
+}
+
+type DelaySample struct {
+	Delay int `json:"delay"`
 }
 
 // ConnectionEntry 描述 Clash REST API `/connections` 中的单条活跃连接。

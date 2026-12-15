@@ -843,6 +843,10 @@ func (m *Manager) snapshotClashStateWithMeta(clashAPI, clashSecret string, group
 		cancel()
 		if err == nil {
 			for name, p := range proxies {
+				// Restoring an observed URLTest winner via PUT would pin it.
+				if strings.EqualFold(p.Type, "URLTest") || p.Type == "url-test" {
+					p.Now = p.Fixed
+				}
 				if p.Now != "" {
 					snapshot[name] = p.Now
 				}
@@ -852,6 +856,12 @@ func (m *Manager) snapshotClashStateWithMeta(clashAPI, clashSecret string, group
 
 	// Fallback / merge with IR defaults if any group is missing in snapshot
 	for _, g := range groups {
+		if g.Type == "urltest" || g.Type == "url-test" {
+			if g.Policy == "auto" {
+				delete(snapshot, g.Name)
+			}
+			continue
+		}
 		if snapshot[g.Name] == "" && g.Now != "" {
 			snapshot[g.Name] = g.Now
 		}

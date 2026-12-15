@@ -89,6 +89,10 @@ func (s *Server) executeSmartHealthPing(force bool) {
 	for gIdx := range ir.Groups {
 		group := &ir.Groups[gIdx]
 
+		// URLTest groups are owned by the core; legacy IR may still carry a stale Now.
+		if group.Type == "urltest" || group.Type == "url-test" {
+			continue
+		}
 		// Skip non-proxy groups
 		gUpper := strings.ToUpper(group.Name)
 		if gUpper == "DIRECT" || gUpper == "REJECT" || gUpper == "GLOBAL" || gUpper == "COMPATIBLE" || len(group.Proxies) == 0 {
@@ -197,6 +201,9 @@ func (s *Server) executeSmartHealthPing(force bool) {
 					switchGroup := grp.Name
 					switchNode := bestCandidate.Name
 					SafeGo("SmartPingClashNotify", func() {
+						if grp.Type == "urltest" {
+							return // PUT would pin the candidate and disable latency selection.
+						}
 						payload, _ := json.Marshal(map[string]string{"name": switchNode})
 						escapedGroup := encodeClashProxyPath(switchGroup)
 						reqURL := fmt.Sprintf("http://127.0.0.1:%d/proxies/%s", clashPort, escapedGroup)

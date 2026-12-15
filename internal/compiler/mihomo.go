@@ -1568,7 +1568,11 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 
 			gMap["expected-status"] = "204"
 
-			if g.Tolerance > 0 {
+			if g.Policy == "auto" {
+
+				gMap["tolerance"] = 0
+
+			} else if g.Tolerance > 0 {
 
 				gMap["tolerance"] = g.Tolerance
 
@@ -1944,6 +1948,12 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		} else {
 			rulesList = append(rulesList, "AND,((NETWORK,UDP),(OR,((DST-PORT,443),(DST-PORT,8443))),(DOMAIN-SUFFIX,google.com)),REJECT")
 		}
+	}
+
+	// Orca 域名应先于 Telegram 等 IP 规则集命中，避免中继连接等待 DNS 解析。
+	if aiTargetGroup != "" && validTargets[aiTargetGroup] {
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,onorca.dev,%s", aiTargetGroup))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,orca.dev,%s", aiTargetGroup))
 	}
 
 	// High-Performance Dynamic MRS Business Rules (Dual-Engine Symmetrical RulePruner)

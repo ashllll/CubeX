@@ -104,6 +104,7 @@ func UpsertAICompliantGroup(groups []schema.StrategyGroup, validNodes []string) 
 	aiGroup := schema.StrategyGroup{
 		Name:    aiGroupName,
 		Type:    "urltest",
+		Policy:  "auto",
 		Proxies: aiNodes,
 	}
 	return append([]schema.StrategyGroup{aiGroup}, groups...)
