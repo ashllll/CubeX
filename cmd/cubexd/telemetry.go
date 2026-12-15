@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/zyeyefyass/CubeX/internal/config"
+	"github.com/zyeyefyass/CubeX/internal/netenv"
 	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"github.com/zyeyefyass/CubeX/internal/probe"
 	"github.com/zyeyefyass/CubeX/internal/schema"
@@ -886,14 +887,25 @@ func (s *Server) handleDualCoreDiagnose(w http.ResponseWriter, r *http.Request) 
 
 	}
 
-	// 4. RouterOS Route Check
+	// 4. RouterOS Route Check (skipped in UniFi OS bypass mode; never probe UCG as RouterOS)
+	gatewayIP := netenv.DetectHostTopology("", "").GatewayIP
+	rosHost := ""
+	if s.rosMgr != nil {
+		rosHost = strings.TrimSpace(s.rosMgr.GetConfig()["host"])
+	}
+	unifiBypass := isUnifiBypassGateway(gatewayIP, rosHost)
 
 	rosRouteOK := false
 
 	rosGW := ""
+	routeMode := "unconfigured"
 
-	if s.rosMgr != nil {
-
+	if unifiBypass {
+		rosRouteOK = true
+		rosGW = "unifi-bypass"
+		routeMode = "unifi_bypass"
+	} else if s.rosMgr != nil && s.rosMgr.IsConfigured() {
+		routeMode = "routeros"
 		if data, err := s.rosMgr.QueryROS("/ip/route"); err == nil {
 
 			var routes []map[string]any
@@ -923,12 +935,11 @@ func (s *Server) handleDualCoreDiagnose(w http.ResponseWriter, r *http.Request) 
 			}
 
 		}
-
 	}
 
 	rosVer := ""
 
-	if s.rosMgr != nil {
+	if !unifiBypass && s.rosMgr != nil {
 
 		if ov := s.rosMgr.GetOverview(); ov != nil {
 
@@ -962,6 +973,8 @@ func (s *Server) handleDualCoreDiagnose(w http.ResponseWriter, r *http.Request) 
 
 		"ros_version": rosVer,
 
+		"route_mode": routeMode,
+
 		"dai_ready": true,
 
 		"all_healthy": directOK && proxyOK && dnsOK && rosRouteOK,
@@ -969,6 +982,18 @@ func (s *Server) handleDualCoreDiagnose(w http.ResponseWriter, r *http.Request) 
 		"timestamp": time.Now().Unix(),
 	})
 
+}
+
+func isUnifiBypassGateway(gatewayIP, rosHost string) bool {
+	gw := strings.TrimSpace(gatewayIP)
+	if gw == "" {
+		return false
+	}
+	host := strings.TrimSpace(rosHost)
+	if host != "" && host != gw {
+		return false
+	}
+	return netenv.DetectRouterFingerprintFast(gw).Family == "unifi"
 }
 
 

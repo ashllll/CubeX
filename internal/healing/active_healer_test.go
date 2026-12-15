@@ -6,6 +6,34 @@ import (
 	"testing"
 )
 
+func TestActiveHealerLoadRestoresLastInterventionFromHistory(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "active_healer.json")
+	w := &ActiveHealerManager{
+		storePath: storePath,
+		mode:      ModeAutonomous,
+		maxEvents: 50,
+		events: []ActiveHealingEvent{
+			{ID: "HEAL-2", UnixTime: 1797330000, Tier: Tier2WANFailover},
+			{ID: "HEAL-1", UnixTime: 1797300000, Tier: Tier1ConntrackFlush},
+		},
+	}
+	if err := w.saveUnlocked(); err != nil {
+		t.Fatal(err)
+	}
+	loaded := &ActiveHealerManager{storePath: storePath, maxEvents: 50}
+	loaded.load()
+	if len(loaded.events) != 2 {
+		t.Fatalf("expected 2 events loaded, got %d", len(loaded.events))
+	}
+	if loaded.lastInterventionTime.IsZero() {
+		t.Fatal("expected last intervention time restored from history")
+	}
+	if loaded.lastTierTriggered != Tier2WANFailover {
+		t.Fatalf("expected latest tier %s, got %s", Tier2WANFailover, loaded.lastTierTriggered)
+	}
+}
+
 func TestActiveHealerManager(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "cubex_healer_test")
 	if err != nil {

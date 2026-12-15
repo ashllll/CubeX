@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // RegionDef defines standard geographic routing clusters.
@@ -959,9 +960,20 @@ func containsHKOrMONodeName(name string) bool {
 		strings.Contains(name, "🇲🇴")
 }
 
+var informationalNodeCache sync.Map // node name -> bool; pure predicate, re-evaluated many times per sync
+
 // IsInformationalOrInvalidNode filters out airport notices, traffic balance notices, and expired tags
 // using unambiguous phrases and combined contextual features (never false-positing low-multiplier or custom nodes).
 func IsInformationalOrInvalidNode(name string) bool {
+	if cached, ok := informationalNodeCache.Load(name); ok {
+		return cached.(bool)
+	}
+	result := isInformationalOrInvalidNodeUncached(name)
+	informationalNodeCache.Store(name, result)
+	return result
+}
+
+func isInformationalOrInvalidNodeUncached(name string) bool {
 	lower := strings.ToLower(name)
 	explicitNotices := []string{
 		"剩余流量", "套餐到期", "下次重置", "距离下次重置", "到期时间", "过期时间",

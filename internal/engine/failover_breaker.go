@@ -102,16 +102,23 @@ func (m *Manager) setLastCoreError(msg string) {
 func isRoutineTrafficLogLine(low string) bool {
 	return strings.Contains(low, "outbound connection to ") ||
 		strings.Contains(low, "inbound connection from ") ||
+		strings.Contains(low, "inbound connection to ") ||
+		strings.Contains(low, "inbound packet connection") ||
 		strings.Contains(low, "inbound/tun") && strings.Contains(low, "open connection") ||
 		strings.Contains(low, "outbound/direct") && strings.Contains(low, "connection") ||
 		strings.Contains(low, "dns: match ") ||
 		strings.Contains(low, "dns: lookup succeed")
 }
 
+func isInfoLevelCoreLine(low string) bool {
+	return strings.Contains(low, " info ") ||
+		strings.Contains(low, " debug ") ||
+		strings.Contains(low, "level=info") ||
+		strings.Contains(low, "level=debug")
+}
+
 func isHighSignalCoreDiagLine(pipeType, low string) bool {
-	if isRoutineTrafficLogLine(low) && !strings.Contains(low, "error") && !strings.Contains(low, "fatal") && !strings.Contains(low, "panic") {
-		return false
-	}
+	// Real failures stay high-signal regardless of log level prefix.
 	if strings.Contains(low, "fatal") ||
 		strings.Contains(low, "panic") ||
 		strings.Contains(low, "error") ||
@@ -120,17 +127,27 @@ func isHighSignalCoreDiagLine(pipeType, low string) bool {
 		strings.Contains(low, "operation not permitted") ||
 		strings.Contains(low, "address already in use") ||
 		strings.Contains(low, "bind:") ||
-		strings.Contains(low, "listen") ||
 		strings.Contains(low, "microarchitecture") ||
 		strings.Contains(low, "exec format error") ||
-		strings.Contains(low, "no such file") ||
 		strings.Contains(low, "bbolt") ||
-		strings.Contains(low, "deprecated") ||
-		strings.Contains(low, "invalid") ||
 		strings.Contains(low, "unable to") {
 		return true
 	}
-	return pipeType == "stderr" && strings.Contains(low, "tun")
+	// sing-box logs normal traffic (including TUN connections) at INFO on stderr.
+	if isRoutineTrafficLogLine(low) || isInfoLevelCoreLine(low) {
+		return false
+	}
+	if strings.Contains(low, "listen") ||
+		strings.Contains(low, "no such file") ||
+		strings.Contains(low, "deprecated") ||
+		strings.Contains(low, "invalid") {
+		return true
+	}
+	// Only treat TUN mentions as diagnostics when they carry an actual failure verb.
+	return pipeType == "stderr" && strings.Contains(low, "tun") &&
+		(strings.Contains(low, "cannot") || strings.Contains(low, "create") ||
+			strings.Contains(low, "open") || strings.Contains(low, "busy") ||
+			strings.Contains(low, "unavailable") || strings.Contains(low, "no such"))
 }
 
 // TranslateCoreErrorToChinese 将内核启动/探针失败时的原始日志提纯并附带大白话中文归因

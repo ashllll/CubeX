@@ -223,31 +223,7 @@ func lookupMACInARPFile(path, targetIP string) string {
 	return ""
 }
 
-// DetectRouterFingerprint identifies the upstream gateway router via passive ARP OUI first,
-// optionally supplemented by a single bounded read-only HTTP fingerprint (1.2s timeout, cached 5m).
-func DetectRouterFingerprint(gatewayIP string, allowHTTPProbe bool) RouterFingerprint {
-	gw := strings.TrimSpace(gatewayIP)
-	now := time.Now()
-	if gw == "" {
-		return RouterFingerprint{
-			Brand:               "未探测到主路由",
-			Family:              "unknown",
-			Confidence:          "low",
-			RecommendedPlatform: "manual",
-			ManualGuideKey:      "generic",
-			Source:              "none",
-			DetectedAt:          now.Format(time.RFC3339),
-		}
-	}
-
-	cacheKey := gw + "|" + boolTag(allowHTTPProbe)
-	fpCacheMu.RLock()
-	if c, ok := fpCacheMap[cacheKey]; ok && now.Before(c.expiresAt) {
-		fpCacheMu.RUnlock()
-		return c.fp
-	}
-	fpCacheMu.RUnlock()
-
+func buildRouterFingerprint(gw string, allowHTTPProbe bool, probeBudget time.Duration, now time.Time) (RouterFingerprint, bool) {
 	fp := RouterFingerprint{
 		GatewayIP:           gw,
 		GatewayMAC:          LookupGatewayMACFromARP(gw),
@@ -277,8 +253,12 @@ func DetectRouterFingerprint(gatewayIP string, allowHTTPProbe bool) RouterFinger
 	}
 
 	// Only probe gateway HTTP passively if OUI wasn't a definitive soft-router/consumer brand
+	httpMatched := false
 	if allowHTTPProbe && (fp.Family == "unknown" || fp.Family == "virtual") {
-		if httpBrand, httpFamily, httpPlat, httpGuide, modelHint, ok := probeGatewayHTTP(gw); ok {
+		if probeBudget <= 0 {
+			probeBudget = 2500 * time.Millisecond
+		}
+		if httpBrand, httpFamily, httpPlat, httpGuide, modelHint, ok := probeGatewayHTTPWithBudget(gw, probeBudget); ok {
 			fp.Brand = httpBrand
 			fp.Family = httpFamily
 			fp.RecommendedPlatform = httpPlat
@@ -290,15 +270,97 @@ func DetectRouterFingerprint(gatewayIP string, allowHTTPProbe bool) RouterFinger
 			} else {
 				fp.Source = "http"
 			}
+			httpMatched = true
 		}
 	}
+	return fp, httpMatched
+}
 
+func cacheRouterFingerprint(cacheKey string, fp RouterFingerprint, now time.Time) {
 	fpCacheMu.Lock()
 	if len(fpCacheMap) >= 16 {
 		clear(fpCacheMap)
 	}
 	fpCacheMap[cacheKey] = cachedFP{fp: fp, expiresAt: now.Add(fpCacheTTL)}
 	fpCacheMu.Unlock()
+}
+
+// DetectRouterFingerprint identifies the upstream gateway router via passive ARP OUI first,
+// optionally supplemented by a single bounded read-only HTTP fingerprint (2.5s budget, cached 5m).
+func DetectRouterFingerprint(gatewayIP string, allowHTTPProbe bool) RouterFingerprint {
+	gw := strings.TrimSpace(gatewayIP)
+	now := time.Now()
+	if gw == "" {
+		return RouterFingerprint{
+			Brand:               "未探测到主路由",
+			Family:              "unknown",
+			Confidence:          "low",
+			RecommendedPlatform: "manual",
+			ManualGuideKey:      "generic",
+			Source:              "none",
+			DetectedAt:          now.Format(time.RFC3339),
+		}
+	}
+
+	cacheKey := gw + "|" + boolTag(allowHTTPProbe)
+	fpCacheMu.RLock()
+	if c, ok := fpCacheMap[cacheKey]; ok && now.Before(c.expiresAt) {
+		fpCacheMu.RUnlock()
+		return c.fp
+	}
+	fpCacheMu.RUnlock()
+
+	fp, _ := buildRouterFingerprint(gw, allowHTTPProbe, 2500*time.Millisecond, now)
+	cacheRouterFingerprint(cacheKey, fp, now)
+	return fp
+}
+
+var (
+	fpRefreshMu  sync.Mutex
+	fpRefreshing = make(map[string]bool)
+)
+
+func triggerFingerprintRefresh(gw string) {
+	fpRefreshMu.Lock()
+	if !fpRefreshing[gw] {
+		fpRefreshing[gw] = true
+		go func() {
+			_ = DetectRouterFingerprint(gw, true)
+			fpRefreshMu.Lock()
+			delete(fpRefreshing, gw)
+			fpRefreshMu.Unlock()
+		}()
+	}
+	fpRefreshMu.Unlock()
+}
+
+// DetectRouterFingerprintFast never blocks on gateway HTTP probing: it serves cached/stale
+// results immediately, does a bounded 120ms quick probe on first sight, and refreshes in background.
+func DetectRouterFingerprintFast(gatewayIP string) RouterFingerprint {
+	gw := strings.TrimSpace(gatewayIP)
+	if gw == "" {
+		return DetectRouterFingerprint(gw, false)
+	}
+	now := time.Now()
+	cacheKey := gw + "|1"
+	fpCacheMu.RLock()
+	c, ok := fpCacheMap[cacheKey]
+	fpCacheMu.RUnlock()
+	if ok && now.Before(c.expiresAt) {
+		return c.fp
+	}
+	if ok {
+		// Known gateway (e.g. UniFi with locally-administered MAC): keep classification, refresh in background.
+		triggerFingerprintRefresh(gw)
+		return c.fp
+	}
+
+	fp, httpMatched := buildRouterFingerprint(gw, true, 120*time.Millisecond, now)
+	if httpMatched {
+		cacheRouterFingerprint(cacheKey, fp, now)
+		return fp
+	}
+	triggerFingerprintRefresh(gw)
 	return fp
 }
 
@@ -310,12 +372,23 @@ func boolTag(b bool) string {
 }
 
 func probeGatewayHTTP(gatewayIP string) (brand, family, platform, guideKey, modelHint string, ok bool) {
-	// Total budget 2.5s: one plain-HTTP read (max 1.2s) plus at most one HTTPS read (max 1.2s).
-	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	return probeGatewayHTTPWithBudget(gatewayIP, 2500*time.Millisecond)
+}
+
+func probeGatewayHTTPWithBudget(gatewayIP string, totalBudget time.Duration) (brand, family, platform, guideKey, modelHint string, ok bool) {
+	if totalBudget <= 0 {
+		totalBudget = 2500 * time.Millisecond
+	}
+	// Total budget bounds one plain-HTTP read plus at most one HTTPS redirect read.
+	ctx, cancel := context.WithTimeout(context.Background(), totalBudget)
 	defer cancel()
+	perRequest := totalBudget
+	if perRequest > 1200*time.Millisecond {
+		perRequest = 1200 * time.Millisecond
+	}
 
 	plainClient := &http.Client{
-		Timeout: 1200 * time.Millisecond,
+		Timeout: perRequest,
 		Transport: &http.Transport{
 			Proxy: nil,
 		},
@@ -342,7 +415,7 @@ func probeGatewayHTTP(gatewayIP string) (brand, family, platform, guideKey, mode
 	// throwaway TLS config because the default LAN address uses a self-signed certificate; its title joins the signature.
 	if strings.HasPrefix(strings.ToLower(location), "https://") {
 		tlsClient := &http.Client{
-			Timeout: 1200 * time.Millisecond,
+			Timeout: perRequest,
 			Transport: &http.Transport{
 				Proxy:           nil,
 				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // ponytail: LAN device self-signed cert only, scoped to this one read

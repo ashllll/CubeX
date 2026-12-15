@@ -120,6 +120,14 @@ type Manager struct {
 	ikuaiEscaped      bool
 	ikuaiLastEscapeAt time.Time
 	bypassMu          sync.Mutex
+
+	// Read-path async probe cache: never block status handlers on an unreachable router.
+	probeCacheMu   sync.Mutex
+	probeCacheInfo *HostInfo
+	probeCacheErr  error
+	probeCacheAt   time.Time
+	probeInFlight  bool
+	probeDone      chan struct{}
 }
 
 // NewManager creates a new host Manager.
@@ -258,7 +266,11 @@ func (m *Manager) SaveConfig(cfg HostConfig) error {
 	if err != nil {
 		return err
 	}
-	return schema.WriteFileAtomicSecure(m.configFile, data)
+	if err := schema.WriteFileAtomicSecure(m.configFile, data); err != nil {
+		return err
+	}
+	m.invalidateHostProbeCache()
+	return nil
 }
 
 // GetConfig returns the current Host SSH configuration.
@@ -268,21 +280,108 @@ func (m *Manager) GetConfig() HostConfig {
 	return m.config
 }
 
+const (
+	hostInfoCacheTTL  = 10 * time.Second
+	hostInfoWaitLimit = 120 * time.Millisecond
+)
+
+func (m *Manager) localHostFallbackInfo() *HostInfo {
+	local := m.DetectLocalHostInfo()
+	return &HostInfo{
+		PlatformID:     local.PlatformID,
+		OSName:         local.OSName,
+		KernelVersion:  local.KernelVersion,
+		Arch:           local.Arch,
+		HostName:       local.HostName,
+		CPUCores:       local.CPUCores,
+		CPULoad:        local.CPULoad,
+		MemoryUsed:     local.MemoryUsed,
+		MemoryTotal:    local.MemoryTotal,
+		IsContainer:    local.IsContainer,
+		ContainerType:  local.ContainerType,
+		IPForward:      local.IPForward,
+	}
+}
+
+func cloneHostInfo(src *HostInfo) *HostInfo {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.WANList != nil {
+		cp.WANList = append([]WANInterface(nil), src.WANList...)
+	}
+	return &cp
+}
+
+// GetHostInfoCached serves cached host telemetry and refreshes in background so hung router
+// probes cannot block read handlers or pile up goroutines.
+func (m *Manager) GetHostInfoCached() (*HostInfo, error) {
+	m.probeCacheMu.Lock()
+	if m.probeCacheInfo != nil {
+		info := cloneHostInfo(m.probeCacheInfo)
+		err := m.probeCacheErr
+		if time.Since(m.probeCacheAt) >= hostInfoCacheTTL && !m.probeInFlight {
+			m.startHostProbeLocked()
+		}
+		m.probeCacheMu.Unlock()
+		return info, err
+	}
+	started := false
+	if !m.probeInFlight {
+		m.startHostProbeLocked()
+		started = true
+	}
+	done := m.probeDone
+	m.probeCacheMu.Unlock()
+	if !started {
+		return m.localHostFallbackInfo(), nil
+	}
+	timer := time.NewTimer(hostInfoWaitLimit)
+	defer timer.Stop()
+	select {
+	case <-done:
+		m.probeCacheMu.Lock()
+		defer m.probeCacheMu.Unlock()
+		if m.probeCacheInfo != nil {
+			return cloneHostInfo(m.probeCacheInfo), m.probeCacheErr
+		}
+	case <-timer.C:
+	}
+	return m.localHostFallbackInfo(), nil
+}
+
+func (m *Manager) startHostProbeLocked() {
+	done := make(chan struct{})
+	m.probeDone = done
+	m.probeInFlight = true
+	go func() {
+		info, err := m.ProbeHost()
+		m.probeCacheMu.Lock()
+		if info != nil {
+			m.probeCacheInfo = cloneHostInfo(info)
+		}
+		m.probeCacheErr = err
+		m.probeCacheAt = time.Now()
+		m.probeInFlight = false
+		close(done)
+		m.probeCacheMu.Unlock()
+	}()
+}
+
+func (m *Manager) invalidateHostProbeCache() {
+	m.probeCacheMu.Lock()
+	m.probeCacheInfo = nil
+	m.probeCacheErr = nil
+	m.probeCacheAt = time.Time{}
+	m.probeCacheMu.Unlock()
+}
+
 // GetCachedHostInfo returns the most recently successfully probed host telemetry.
 func (m *Manager) GetCachedHostInfo() *HostInfo {
 	m.mu.RLock()
-	cached := m.cachedInfo
-	cfg := m.config
-	m.mu.RUnlock()
-
-	if cached == nil && cfg.Enabled && cfg.Host != "" {
-		if _, err := m.TestSSH(cfg); err == nil {
-			m.mu.RLock()
-			cached = m.cachedInfo
-			m.mu.RUnlock()
-		}
-	}
-	return cached
+	defer m.mu.RUnlock()
+	return m.cachedInfo
 }
 
 // getSSHClient dials the host machine via SSH.

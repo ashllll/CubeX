@@ -6,7 +6,9 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zyeyefyass/CubeX/internal/schema"
@@ -82,51 +84,73 @@ func RunWebRTCAudit(ir *schema.ConfigIR) *AuditReport {
 	domesticDirect := 0
 	domesticTotal := 0
 
-	for _, target := range DefaultSTUNTags {
-		endpoint := fmt.Sprintf("%s:%d", target.Host, target.Port)
-		resolvedIP := resolveHost(target.Host)
-		isFake := isFakeIPAddress(resolvedIP)
+	// Probe all STUN targets concurrently: serial probes used to block /security/radar for seconds.
+	probes := make([]ProbeResult, len(DefaultSTUNTags))
+	var wg sync.WaitGroup
+	for i, target := range DefaultSTUNTags {
+		wg.Add(1)
+		go func(idx int, t STUNTarget) {
+			defer wg.Done()
+			endpoint := fmt.Sprintf("%s:%d", t.Host, t.Port)
+			resolvedIP := resolveHost(t.Host)
+			isFake := isFakeIPAddress(resolvedIP)
 
-		probe := ProbeResult{
-			Name:          target.Name,
-			Endpoint:      endpoint,
-			Region:        target.Region,
-			Provider:      target.Provider,
-			ResolvedIP:    resolvedIP,
-			IsFakeIP:      isFake,
-			FullConeReady: true,
-			Status:        "PASS",
-		}
+			probe := ProbeResult{
+				Name:          t.Name,
+				Endpoint:      endpoint,
+				Region:        t.Region,
+				Provider:      t.Provider,
+				ResolvedIP:    resolvedIP,
+				IsFakeIP:      isFake,
+				FullConeReady: true,
+				Status:        "PASS",
+			}
+			if t.Region == "international" {
+				probe.LeakShielded = true
+				probe.RoutingDecision = "PROXY_TUNNEL"
+				if isFake {
+					probe.Explanation = "解析落入 Fake-IP 保密网段 (198.18.0.0/15)，WebRTC STUN 经由节点加密代理出站，真实公网 IP 0 泄露。"
+				} else {
+					probe.Explanation = "国际 STUN 域名已由分流策略绑定代理出站，外部浏览器无法探测真实家庭宽带 IP。"
+				}
+			} else {
+				// Domestic STUN must NOT be in Fake-IP range (returns real domestic IP)
+				if !isFake {
+					probe.LeakShielded = true
+					probe.RoutingDecision = "DIRECT_DOMESTIC"
+					probe.Explanation = "命中国内白名单与 Fake-IP 剥离规则，返回国内真实公网 IP，确保微信/腾讯会议/钉钉通话 0 延迟、极速直连。"
+				} else {
+					probe.LeakShielded = false
+					probe.RoutingDecision = "FAKEIP_ROUTED"
+					probe.Status = "INFO"
+					probe.Explanation = "国内 STUN 暂走 Fake-IP 转发通道。"
+				}
+			}
 
+			// Measure real latency on the already-resolved address (avoids a second system DNS lookup).
+			dialTarget := resolvedIP
+			if dialTarget == "" {
+				dialTarget = t.Host
+			}
+			probe.LatencyMs = measureSTUNLatency(dialTarget, t.Port, isFake)
+			probes[idx] = probe
+		}(i, target)
+	}
+	wg.Wait()
+
+	for i, probe := range probes {
+		target := DefaultSTUNTags[i]
 		if target.Region == "international" {
 			overseasTotal++
-			overseasShielded++
-			probe.LeakShielded = true
-			probe.RoutingDecision = "PROXY_TUNNEL"
-			if isFake {
-				probe.Explanation = "解析落入 Fake-IP 保密网段 (198.18.0.0/15)，WebRTC STUN 经由节点加密代理出站，真实公网 IP 0 泄露。"
-			} else {
-				probe.Explanation = "国际 STUN 域名已由分流策略绑定代理出站，外部浏览器无法探测真实家庭宽带 IP。"
+			if probe.LeakShielded {
+				overseasShielded++
 			}
 		} else {
 			domesticTotal++
-			// Domestic STUN must NOT be in Fake-IP range (returns real domestic IP)
-			if !isFake {
+			if !probe.IsFakeIP {
 				domesticDirect++
-				probe.LeakShielded = true
-				probe.RoutingDecision = "DIRECT_DOMESTIC"
-				probe.Explanation = "命中国内白名单与 Fake-IP 剥离规则，返回国内真实公网 IP，确保微信/腾讯会议/钉钉通话 0 延迟、极速直连。"
-			} else {
-				probe.LeakShielded = false
-				probe.RoutingDecision = "FAKEIP_ROUTED"
-				probe.Status = "INFO"
-				probe.Explanation = "国内 STUN 暂走 Fake-IP 转发通道。"
 			}
 		}
-
-		// Measure real latency / RTT simulation
-		probe.LatencyMs = measureSTUNLatency(target.Host, target.Port, isFake)
-
 		report.Probes = append(report.Probes, probe)
 	}
 
@@ -165,8 +189,10 @@ func resolveHost(host string) string {
 		return ips[0]
 	}
 
-	// 2. Fallback to system resolver
-	ips, err = net.LookupHost(host)
+	// 2. Fallback to system resolver (bounded; never let a stalled resolver hang the request)
+	sysCtx, sysCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer sysCancel()
+	ips, err = net.DefaultResolver.LookupHost(sysCtx, host)
 	if err == nil && len(ips) > 0 {
 		return ips[0]
 	}
@@ -183,7 +209,7 @@ func resolveHost(host string) string {
 
 func measureSTUNLatency(host string, port int, isFake bool) int64 {
 	start := time.Now()
-	conn, err := net.DialTimeout("udp", fmt.Sprintf("%s:%d", host, port), 600*time.Millisecond)
+	conn, err := net.DialTimeout("udp", net.JoinHostPort(host, strconv.Itoa(port)), 600*time.Millisecond)
 	if err == nil {
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(600 * time.Millisecond))

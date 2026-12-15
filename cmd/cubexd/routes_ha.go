@@ -40,17 +40,17 @@ func (s *Server) handleChaosStatus(w http.ResponseWriter, r *http.Request) {
 	rosHost := ""
 	rosVersion := ""
 	cubexIP := ""
-	if s.rosMgr != nil {
+	if s.rosMgr != nil && s.rosMgr.IsConfigured() {
 		rosCfg := s.rosMgr.GetConfig()
 		rosHost = rosCfg["host"]
-		rosConnected = s.rosMgr.IsConnected()
+		rosConnected = s.rosMgr.IsConnectedCached()
 		cubexIP = s.rosMgr.GetOutboundIP()
 	}
 
 	escapeMode := "Netwatch 0秒逃生 + 爱快 Option 6 自愈"
 	gw := netenv.DetectHostTopology("", "").GatewayIP
 	trimmedHost := strings.TrimSpace(rosHost)
-	isUnifiGW := gw != "" && (trimmedHost == "" || trimmedHost == gw) && netenv.DetectRouterFingerprint(gw, true).Family == "unifi"
+	isUnifiGW := gw != "" && (trimmedHost == "" || trimmedHost == gw) && netenv.DetectRouterFingerprintFast(gw).Family == "unifi"
 	if isUnifiGW {
 		escapeMode = "UniFi OS 旁路模式：客户端直连兜底（未启用 RouterOS Netwatch 逃生）"
 	} else if trimmedHost == "" {
@@ -691,11 +691,62 @@ func (s *Server) handleConntrackFlush(w http.ResponseWriter, r *http.Request) {
 }
 
 
+const securityRadarCacheTTL = 30 * time.Second
+
+func cloneSecurityRadarReport(src *security.SecurityAuditReport) *security.SecurityAuditReport {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.Items = append([]security.SecurityTestItem(nil), src.Items...)
+	cp.AuditLogs = append([]string(nil), src.AuditLogs...)
+	return &cp
+}
+
+func (s *Server) computeSecurityRadarBase(ver uint64, ir *schema.ConfigIR) *security.SecurityAuditReport {
+	if ir == nil {
+		ir = s.engMgr.GetIR()
+	}
+	report := security.RunSecurityAudit(ir)
+	if s.engMgr.IRVersion() == ver {
+		s.securityRadarMu.Lock()
+		if s.engMgr.IRVersion() == ver {
+			s.securityRadarVer = ver
+			s.securityRadarAt = time.Now()
+			s.securityRadarData = cloneSecurityRadarReport(report)
+		}
+		s.securityRadarMu.Unlock()
+	}
+	return cloneSecurityRadarReport(report)
+}
+
+// getSecurityRadarBase returns the cached audit report (keyed by IR revision) and refreshes in background.
+func (s *Server) getSecurityRadarBase() *security.SecurityAuditReport {
+	ver := s.engMgr.IRVersion()
+	s.securityRadarMu.Lock()
+	if s.securityRadarData != nil && s.securityRadarVer == ver {
+		report := cloneSecurityRadarReport(s.securityRadarData)
+		if time.Since(s.securityRadarAt) >= securityRadarCacheTTL && !s.securityRadarBusy {
+			s.securityRadarBusy = true
+			go func() {
+				defer func() {
+					s.securityRadarMu.Lock()
+					s.securityRadarBusy = false
+					s.securityRadarMu.Unlock()
+				}()
+				_ = s.computeSecurityRadarBase(ver, nil)
+			}()
+		}
+		s.securityRadarMu.Unlock()
+		return report
+	}
+	s.securityRadarMu.Unlock()
+	return s.computeSecurityRadarBase(ver, nil)
+}
+
 func (s *Server) handleSecurityRadar(w http.ResponseWriter, r *http.Request) {
 
-	ir := s.engMgr.GetIR()
-
-	report := security.RunSecurityAudit(ir)
+	report := s.getSecurityRadarBase()
 
 	// 联动宿主底座安全与路由巡检 (RouterOS, 爱快 iKuai 或 OpenWrt)
 	appendHostLinkageItem := func(ok bool, details string, specs string, warnRec string, logPass string, logWarn string) {
@@ -1017,7 +1068,7 @@ func (s *Server) handleHostPreview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleHostInfo(w http.ResponseWriter, r *http.Request) {
 
-	info, err := s.hostMgr.ProbeHost()
+	info, err := s.hostMgr.GetHostInfoCached()
 
 	if err != nil && info != nil && info.RawError == "" {
 
@@ -1039,7 +1090,7 @@ func (s *Server) handleHostInfo(w http.ResponseWriter, r *http.Request) {
 		}
 		topo := netenv.DetectHostTopology("", "")
 		if topo.GatewayIP != "" {
-			fp := netenv.DetectRouterFingerprint(topo.GatewayIP, true)
+			fp := netenv.DetectRouterFingerprintFast(topo.GatewayIP)
 			info.RouterFingerprint = &fp
 		}
 	}
@@ -2763,7 +2814,7 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 	// rosMgr 默认会把网关填成 host；此时按网关指纹判定主路由类型，
 	// UniFi OS 网关不能再被当作 RouterOS 探测。
 	if gatewayIP != "" && (rosHost == "" || rosHost == gatewayIP) {
-		unifiMode = netenv.DetectRouterFingerprint(gatewayIP, true).Family == "unifi"
+		unifiMode = netenv.DetectRouterFingerprintFast(gatewayIP).Family == "unifi"
 	}
 	if rosHost == "" {
 		rosIP = gatewayIP
@@ -2776,7 +2827,7 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 	if unifiMode {
 		rosItem.IP = ""
 		rosItem.Detail = "未配置 RouterOS（当前主路由识别为 UniFi OS）"
-	} else if s.rosMgr != nil {
+	} else if s.rosMgr != nil && s.rosMgr.IsConfigured() {
 		start := time.Now()
 		report, err := s.rosMgr.InspectRouting()
 		rosItem.LatencyMs = int(time.Since(start).Milliseconds())
@@ -2885,7 +2936,7 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 			Detail:      "已识别 UniFi OS 主路由；198.18.0.0/15 回指需在 UniFi 静态路由中确认",
 		}
 		start := time.Now()
-		conn, err := net.DialTimeout("tcp", net.JoinHostPort(gatewayIP, "443"), 800*time.Millisecond)
+		conn, err := net.DialTimeout("tcp", net.JoinHostPort(gatewayIP, "443"), 150*time.Millisecond)
 		unifiItem.Online = err == nil
 		if conn != nil {
 			_ = conn.Close()

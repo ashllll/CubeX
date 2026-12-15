@@ -33,10 +33,11 @@ type ipv6PrefixTracker struct {
 	mu             sync.Mutex
 	debounceDelay  time.Duration
 	debounceTimer  *time.Timer
-	pendingEvent   IPv6AddressEvent
-	activePrefixes map[string]map[string]struct{}
-	isClosed       atomic.Bool
-	onChanged      func(event IPv6AddressEvent)
+	pendingEvent          IPv6AddressEvent
+	activePrefixes        map[string]map[string]struct{}
+	lastNotifiedPrefixKey string
+	isClosed              atomic.Bool
+	onChanged             func(event IPv6AddressEvent)
 }
 
 func newIPv6PrefixTracker(debounceDelay time.Duration, onChanged func(event IPv6AddressEvent)) *ipv6PrefixTracker {
@@ -127,6 +128,13 @@ func (t *ipv6PrefixTracker) fireDebouncedEvent() {
 		return
 	}
 	event := t.pendingEvent
+	prefixKey := ipv6PrefixKey(event.Interface, event.IP.To16(), event.PrefixLen)
+	if prefixKey == t.lastNotifiedPrefixKey {
+		// Same prefix re-added after a transient delete/RA renewal: not a real PD shift.
+		t.mu.Unlock()
+		return
+	}
+	t.lastNotifiedPrefixKey = prefixKey
 	t.mu.Unlock()
 
 	if t.onChanged != nil {

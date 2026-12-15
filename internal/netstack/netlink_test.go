@@ -64,6 +64,39 @@ func TestIPv6PrefixWatcherLifecycle(t *testing.T) {
 	}
 }
 
+func TestIPv6PrefixTracker_SamePrefixDeleteReaddDoesNotRetrigger(t *testing.T) {
+	var fired atomic.Int32
+	tracker := newIPv6PrefixTracker(25*time.Millisecond, func(event IPv6AddressEvent) {
+		fired.Add(1)
+	})
+	defer tracker.Close()
+
+	evt := IPv6AddressEvent{
+		IP:        net.ParseIP("2409:8a70:2a9:1640:eb9a:5dd8:22f:e06f"),
+		PrefixLen: 64,
+		IsDeleted: false,
+		Interface: "wan0",
+	}
+	if !tracker.HandleEvent(evt) {
+		t.Fatalf("expected initial prefix event to be accepted")
+	}
+	time.Sleep(60 * time.Millisecond)
+	if got := fired.Load(); got != 1 {
+		t.Fatalf("expected 1 callback after initial event, got %d", got)
+	}
+
+	// Simulate RA renewal/normal churn that removes and re-adds the same prefix.
+	del := evt
+	del.IsDeleted = true
+	tracker.HandleEvent(del)
+	time.Sleep(10 * time.Millisecond)
+	tracker.HandleEvent(evt)
+	time.Sleep(60 * time.Millisecond)
+	if got := fired.Load(); got != 1 {
+		t.Fatalf("same-prefix delete/re-add must not retrigger PD-shift callback, got %d", got)
+	}
+}
+
 func TestIPv6PrefixTracker_DualPrefixAlternatingRTMNewAddr(t *testing.T) {
 	var fired atomic.Int32
 	tracker := newIPv6PrefixTracker(25*time.Millisecond, func(event IPv6AddressEvent) {

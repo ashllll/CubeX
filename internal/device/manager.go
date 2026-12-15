@@ -410,9 +410,10 @@ func (m *Manager) GetDevices() []Device {
 	macToIP := make(map[string]string)
 
 	now := time.Now().Unix()
+	rosReachable := m.rosMgr != nil && m.rosMgr.IsConnectedCached()
 
 	var rosProxiedClients map[string]bool
-	if m.rosMgr != nil {
+	if rosReachable {
 		if proxiedIPs, err := m.rosMgr.GetProxiedClients(); err == nil {
 			rosProxiedClients = make(map[string]bool)
 			for _, pIP := range proxiedIPs {
@@ -422,7 +423,7 @@ func (m *Manager) GetDevices() []Device {
 	}
 
 	// 1. Fetch from RouterOS DHCP server leases (richest info)
-	if m.rosMgr != nil {
+	if rosReachable {
 		if data, err := m.rosMgr.QueryROS("/ip/dhcp-server/lease"); err == nil {
 			var leases []map[string]any
 			if json.Unmarshal(data, &leases) == nil {

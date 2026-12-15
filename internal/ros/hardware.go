@@ -6,7 +6,6 @@ import (
 	"net"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -52,21 +51,82 @@ type RouterHardwareInfo struct {
 	LastUpdated   int64             `json:"last_updated"`
 }
 
-var (
-	hwCacheLock sync.RWMutex
-	cachedHW    *RouterHardwareInfo
-	lastHWFetch time.Time
+const (
+	routerHWCacheTTL  = 8 * time.Second
+	routerHWWaitLimit = 120 * time.Millisecond
 )
 
-// GetRouterHardwareInfo collects live hardware telemetry, CPU load, memory, and interface status.
-func (m *Manager) GetRouterHardwareInfo() (*RouterHardwareInfo, error) {
-	hwCacheLock.RLock()
-	if cachedHW != nil && time.Since(lastHWFetch) < 2*time.Second {
-		defer hwCacheLock.RUnlock()
-		return cachedHW, nil
-	}
-	hwCacheLock.RUnlock()
+func newRouterHardwareFallback() *RouterHardwareInfo {
+	return &RouterHardwareInfo{Connected: false, Interfaces: make([]InterfaceStatus, 0), LastUpdated: time.Now().Unix()}
+}
 
+func cloneRouterHardwareInfo(src *RouterHardwareInfo) *RouterHardwareInfo {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	cp.Interfaces = append([]InterfaceStatus(nil), src.Interfaces...)
+	return &cp
+}
+
+// GetRouterHardwareInfo serves cached hardware telemetry and refreshes in background so a hung
+// router never stalls read handlers.
+func (m *Manager) GetRouterHardwareInfo() (*RouterHardwareInfo, error) {
+	m.routerHWCacheMu.Lock()
+	if m.routerHWInfo != nil {
+		info := cloneRouterHardwareInfo(m.routerHWInfo)
+		err := m.routerHWErr
+		fresh := time.Since(m.routerHWAt) < routerHWCacheTTL
+		if !fresh && !m.routerHWInFlight {
+			m.startRouterHWProbeLocked()
+		}
+		m.routerHWCacheMu.Unlock()
+		return info, err
+	}
+	started := false
+	if !m.routerHWInFlight {
+		m.startRouterHWProbeLocked()
+		started = true
+	}
+	done := m.routerHWDone
+	m.routerHWCacheMu.Unlock()
+	if !started {
+		return newRouterHardwareFallback(), nil
+	}
+	timer := time.NewTimer(routerHWWaitLimit)
+	defer timer.Stop()
+	select {
+	case <-done:
+		m.routerHWCacheMu.Lock()
+		defer m.routerHWCacheMu.Unlock()
+		if m.routerHWInfo != nil {
+			return cloneRouterHardwareInfo(m.routerHWInfo), m.routerHWErr
+		}
+	case <-timer.C:
+	}
+	return newRouterHardwareFallback(), nil
+}
+
+func (m *Manager) startRouterHWProbeLocked() {
+	done := make(chan struct{})
+	m.routerHWDone = done
+	m.routerHWInFlight = true
+	go func() {
+		info, err := m.fetchRouterHardwareInfo()
+		m.routerHWCacheMu.Lock()
+		if info != nil {
+			m.routerHWInfo = cloneRouterHardwareInfo(info)
+		}
+		m.routerHWErr = err
+		m.routerHWAt = time.Now()
+		m.routerHWInFlight = false
+		close(done)
+		m.routerHWCacheMu.Unlock()
+	}()
+}
+
+// fetchRouterHardwareInfo collects live hardware telemetry, CPU load, memory, and interface status.
+func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 	info := &RouterHardwareInfo{
 		Connected:   false,
 		Interfaces:  make([]InterfaceStatus, 0),
@@ -233,11 +293,6 @@ func (m *Manager) GetRouterHardwareInfo() (*RouterHardwareInfo, error) {
 			}
 		}
 	}
-
-	hwCacheLock.Lock()
-	cachedHW = info
-	lastHWFetch = time.Now()
-	hwCacheLock.Unlock()
 
 	return info, nil
 }

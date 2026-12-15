@@ -897,7 +897,7 @@ func (s *Server) buildCapabilitiesPayload(ir *schema.ConfigIR) map[string]any {
 	}
 	_ = host.HostInfo{}
 	faultStatus := s.engMgr.GetEngineFaultStatus()
-	rosConfigured := s.rosMgr != nil && strings.TrimSpace(s.rosMgr.GetConfig()["host"]) != ""
+	rosConfigured := s.rosMgr != nil && s.rosMgr.IsConfigured()
 	hostConfigured := s.hostMgr != nil && s.hostMgr.IsIKuaiOrOpenWrtConfigured()
 	ipv6Enabled := false
 	if ir != nil {
@@ -1264,11 +1264,39 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == http.MethodGet {
 
+		ver := s.engMgr.IRVersion()
+
+		s.configIRCacheMu.Lock()
+		if s.configIRCacheData != nil && s.configIRCacheVer == ver {
+			data := s.configIRCacheData
+			s.configIRCacheMu.Unlock()
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = w.Write(data)
+			return
+		}
+		s.configIRCacheMu.Unlock()
+
 		ir := s.engMgr.GetIR()
 
 		schema.SyncAllStrategyGroups(ir)
 
-		sendJSON(w, ir)
+		data, err := json.Marshal(ir)
+		if err != nil {
+			sendJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		data = append(data, '\n')
+
+		// Only cache if the IR did not change while this snapshot was being built.
+		if s.engMgr.IRVersion() == ver {
+			s.configIRCacheMu.Lock()
+			s.configIRCacheVer = ver
+			s.configIRCacheData = data
+			s.configIRCacheMu.Unlock()
+		}
+
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(data)
 
 		return
 

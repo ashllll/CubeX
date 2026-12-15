@@ -418,6 +418,16 @@ func (m *ActiveHealerManager) load() {
 		m.totalDurationMs = loaded.TotalDurationMs
 		if len(loaded.Events) > 0 {
 			m.events = loaded.Events
+			latest := loaded.Events[0]
+			for _, ev := range loaded.Events[1:] {
+				if ev.UnixTime > latest.UnixTime {
+					latest = ev
+				}
+			}
+			if latest.UnixTime > 0 {
+				m.lastInterventionTime = time.Unix(latest.UnixTime, 0)
+				m.lastTierTriggered = latest.Tier
+			}
 		}
 	}
 }

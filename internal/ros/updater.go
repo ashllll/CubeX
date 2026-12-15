@@ -142,6 +142,17 @@ type Manager struct {
 
 	lastGeoResult *GeoUpdateResult
 	lastGeoError  string
+
+	// Read-path async caches: router hangs must never block dashboard/status handlers.
+	connCacheMu     sync.Mutex
+	connCheckedAt   time.Time
+	connRefreshing  bool
+	routerHWCacheMu sync.Mutex
+	routerHWInfo    *RouterHardwareInfo
+	routerHWErr     error
+	routerHWAt      time.Time
+	routerHWInFlight bool
+	routerHWDone    chan struct{}
 }
 
 // SetPrecheckConfigProvider 注入实时 IR 配置渲染回调，确保在线热更前可基于真实业务配置对新二进制执行静态预检
@@ -452,7 +463,7 @@ func (m *Manager) GetOverview() map[string]any {
 
 	singboxVer := m.getLocalSingboxVersion()
 
-	rosConnected, rosVersion := m.checkROSConnection()
+	rosConnected, rosVersion := m.checkROSConnectionCached()
 
 	m.mu.RLock()
 	latestMihomo := m.cachedLatestMihomo
@@ -2276,7 +2287,69 @@ func (m *Manager) fetchLatestSingboxVersion() (string, error) {
 	return defSingboxVer, nil
 }
 
-func (m *Manager) checkROSConnection() (connected bool, version string) {
+const (
+	rosConnCacheTTL    = 10 * time.Second
+	rosConnFastTimeout = 50 * time.Millisecond
+)
+
+func (m *Manager) checkROSConnection() (bool, string) {
+	return m.probeROSConnection(3*time.Second, true, 0)
+}
+
+// checkROSConnectionCached keeps read paths (overview/status) fast even when the router hangs.
+// It serves the recent snapshot, runs at most one bounded fast probe, and refreshes in background.
+func (m *Manager) checkROSConnectionCached() (bool, string) {
+	m.mu.RLock()
+	host := strings.TrimSpace(m.config.Host)
+	user := strings.TrimSpace(m.config.User)
+	lastConn := m.lastConnected
+	lastVer := m.lastVersion
+	m.mu.RUnlock()
+	if host == "" || user == "" {
+		return false, ""
+	}
+
+	m.connCacheMu.Lock()
+	if !m.connCheckedAt.IsZero() && time.Since(m.connCheckedAt) < rosConnCacheTTL {
+		m.connCacheMu.Unlock()
+		return lastConn, lastVer
+	}
+	if m.connRefreshing {
+		m.connCacheMu.Unlock()
+		return lastConn, lastVer
+	}
+	m.connRefreshing = true
+	m.connCacheMu.Unlock()
+
+	conn, ver := m.probeROSConnection(rosConnFastTimeout, false, rosConnFastTimeout)
+	m.connCacheMu.Lock()
+	m.connCheckedAt = time.Now()
+	if conn {
+		m.connRefreshing = false
+		m.connCacheMu.Unlock()
+		return conn, ver
+	}
+	// Fast probe missed (slow or offline router): finish a full probe off the request path.
+	go func() {
+		_, _ = m.checkROSConnection()
+		m.connCacheMu.Lock()
+		m.connCheckedAt = time.Now()
+		m.connRefreshing = false
+		m.connCacheMu.Unlock()
+	}()
+	m.connCacheMu.Unlock()
+	return false, ""
+}
+
+// IsConnectedCached reports router reachability without blocking on a hung router.
+func (m *Manager) IsConnectedCached() bool {
+	conn, _ := m.checkROSConnectionCached()
+	return conn
+}
+
+// probeROSConnection checks RouterOS REST connectivity. When totalTimeout > 0 it bounds all
+// ports together; retry keeps the legacy 3s/2-attempt behavior for action paths.
+func (m *Manager) probeROSConnection(requestTimeout time.Duration, retry bool, totalTimeout time.Duration) (connected bool, version string) {
 
 	m.mu.RLock()
 	host := m.config.Host
@@ -2299,138 +2372,114 @@ func (m *Manager) checkROSConnection() (connected bool, version string) {
 
 	}
 
+	ctx := context.Background()
+	var cancel context.CancelFunc
+	if totalTimeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, totalTimeout)
+		defer cancel()
+	}
+
 	tr := &http.Transport{
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
 		DisableKeepAlives: true,
 	}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{
-		Timeout:   3 * time.Second,
+		Timeout:   requestTimeout,
 		Transport: tr,
 	}
 
 	for _, p := range ports {
+		if ctx.Err() != nil {
+			break
+		}
 
 		url, urlErr := buildROSURLFrom(host, p, "system/resource")
 		if urlErr != nil {
 			continue
 		}
 
-		req, err := http.NewRequest(http.MethodGet, url, nil)
-
-		if err != nil {
-
-			continue
-
+		attempts := 1
+		if retry {
+			attempts = 2
 		}
-
-		req.SetBasicAuth(user, pass)
-
-		resp, err := client.Do(req)
-
-		if err != nil || resp.StatusCode != http.StatusOK {
-
-			if resp != nil {
-
+		type rosResource struct {
+			Version       string `json:"version"`
+			BoardName     string `json:"board-name"`
+			FreeHddSpace  any    `json:"free-hdd-space"`
+			TotalHddSpace any    `json:"total-hdd-space"`
+		}
+		var resource rosResource
+		decoded := false
+		for attempt := 0; attempt < attempts && ctx.Err() == nil; attempt++ {
+			resource = rosResource{}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+			if err != nil {
+				break
+			}
+			req.SetBasicAuth(user, pass)
+			resp, err := client.Do(req)
+			if err == nil && resp.StatusCode == http.StatusOK {
+				decErr := json.NewDecoder(resp.Body).Decode(&resource)
 				_ = resp.Body.Close()
-
-			}
-
-			time.Sleep(200 * time.Millisecond)
-
-			resp, err = client.Do(req)
-
-			if err != nil || resp.StatusCode != http.StatusOK {
-
-				if resp != nil {
-
-					_ = resp.Body.Close()
-
+				if decErr == nil && resource.Version != "" {
+					decoded = true
+					break
 				}
-
-				continue
-
+			} else if resp != nil {
+				_ = resp.Body.Close()
 			}
-
+			if attempt+1 < attempts {
+				select {
+				case <-ctx.Done():
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+		}
+		if !decoded {
+			continue
 		}
 
-		var resource struct {
-			Version string `json:"version"`
-
-			BoardName string `json:"board-name"`
-
-			FreeHddSpace any `json:"free-hdd-space"`
-
-			TotalHddSpace any `json:"total-hdd-space"`
+		ver := strings.TrimSpace(resource.Version)
+		if !strings.HasPrefix(strings.ToLower(ver), "v") {
+			ver = "v" + ver
 		}
-
-		decErr := json.NewDecoder(resp.Body).Decode(&resource)
-		_ = resp.Body.Close()
-		if decErr == nil && resource.Version != "" {
-
-			ver := strings.TrimSpace(resource.Version)
-
-			if !strings.HasPrefix(strings.ToLower(ver), "v") {
-
-				ver = "v" + ver
-
-			}
-
-			if resource.BoardName != "" && !strings.EqualFold(resource.BoardName, "x86") {
-
-				ver = fmt.Sprintf("%s · %s", ver, resource.BoardName)
-
-			}
-
-			parseSpace := func(val any) int64 {
-
-				if val == nil {
-
-					return 0
-
-				}
-
-				switch v := val.(type) {
-
-				case float64:
-
-					return int64(v)
-
-				case string:
-
-					n, _ := strconv.ParseInt(v, 10, 64)
-
-					return n
-
-				}
-
+		if resource.BoardName != "" && !strings.EqualFold(resource.BoardName, "x86") {
+			ver = fmt.Sprintf("%s · %s", ver, resource.BoardName)
+		}
+		parseSpace := func(val any) int64 {
+			if val == nil {
 				return 0
-
 			}
-
-			free := parseSpace(resource.FreeHddSpace)
-			total := parseSpace(resource.TotalHddSpace)
-
-			m.mu.Lock()
-			m.lastConnected = true
-			m.lastConnectedAt = time.Now()
-			m.lastVersion = ver
-			if free > 0 {
-				m.lastFreeHddSpace = free
+			switch v := val.(type) {
+			case float64:
+				return int64(v)
+			case string:
+				n, _ := strconv.ParseInt(v, 10, 64)
+				return n
 			}
-			if total > 0 {
-				m.lastTotalHddSpace = total
-			}
-			if m.config.Host == host && m.config.User == user && m.config.Port != p {
-				m.config.Port = p
-				_ = m.saveConfigLocked()
-			}
-			m.mu.Unlock()
-
-			return true, ver
-
+			return 0
 		}
+		free := parseSpace(resource.FreeHddSpace)
+		total := parseSpace(resource.TotalHddSpace)
 
+		m.mu.Lock()
+		m.lastConnected = true
+		m.lastConnectedAt = time.Now()
+		m.lastVersion = ver
+		if free > 0 {
+			m.lastFreeHddSpace = free
+		}
+		if total > 0 {
+			m.lastTotalHddSpace = total
+		}
+		if m.config.Host == host && m.config.User == user && m.config.Port != p {
+			m.config.Port = p
+			_ = m.saveConfigLocked()
+		}
+		m.mu.Unlock()
+
+		return true, ver
 	}
 
 	m.mu.Lock()
@@ -3364,7 +3413,11 @@ func (m *Manager) SaveConfig(v any) error {
 
 	}
 
-	return m.saveConfigLocked()
+	if err := m.saveConfigLocked(); err != nil {
+		return err
+	}
+	m.invalidateReadProbeCaches()
+	return nil
 
 }
 
@@ -3397,7 +3450,22 @@ func (m *Manager) ClearConfig() error {
 	defer m.mu.Unlock()
 	m.config = ROSConfig{Port: "80"}
 	m.lastConnected = false
-	return m.saveConfigLocked()
+	if err := m.saveConfigLocked(); err != nil {
+		return err
+	}
+	m.invalidateReadProbeCaches()
+	return nil
+}
+
+func (m *Manager) invalidateReadProbeCaches() {
+	m.connCacheMu.Lock()
+	m.connCheckedAt = time.Time{}
+	m.connCacheMu.Unlock()
+	m.routerHWCacheMu.Lock()
+	m.routerHWAt = time.Time{}
+	m.routerHWInfo = nil
+	m.routerHWErr = nil
+	m.routerHWCacheMu.Unlock()
 }
 
 func (m *Manager) saveConfigLocked() error {

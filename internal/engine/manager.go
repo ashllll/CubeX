@@ -850,6 +850,14 @@ func (m *Manager) GetIR() *schema.ConfigIR {
 
 }
 
+// IRVersion returns the monotonic IR revision used by read-side caches.
+func (m *Manager) IRVersion() uint64 {
+	if m == nil {
+		return 0
+	}
+	return m.irVersion.Load()
+}
+
 // UpdateIRWithErr publishes a new IR and invalidates the standby cache only after the atomic write succeeds.
 func (m *Manager) UpdateIRWithErr(newIR *schema.ConfigIR) error {
 	if newIR == nil {

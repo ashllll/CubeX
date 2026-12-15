@@ -90,7 +90,7 @@ func (s *Server) handleEWMAMatrix(w http.ResponseWriter, r *http.Request) {
 
 	groups := make([]PyramidTier, 0, len(ir.Groups))
 	for _, grp := range ir.Groups {
-		if grp.Type != "select" && grp.Type != "url-test" {
+		if grp.Type != "select" && grp.Type != "urltest" && grp.Type != "url-test" {
 			continue
 		}
 		allNodes := grp.Proxies

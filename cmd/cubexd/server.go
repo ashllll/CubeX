@@ -224,11 +224,15 @@ func NewServer(dir string, corePID int) (*Server, error) {
 			return
 		}
 
-		logBuffer.Add(level, module, msg)
-
 		if domain, clientIP, rule, ok := parseAdblockIntercept(msg); ok && adblockMgr != nil {
 			adblockMgr.RecordBlocked(domain, clientIP, rule)
 		}
+
+		if isRoutineEngineLogMessage(level, module, msg) {
+			return
+		}
+
+		logBuffer.Add(level, module, msg)
 
 	})
 
@@ -547,6 +551,10 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 
 	SafeGo("EWMAScheduler", func() {
 		srv.ewmaSched.Run(stopCtx)
+	})
+
+	SafeGo("SecurityRadarPrewarm", func() {
+		_ = srv.getSecurityRadarBase()
 	})
 
 	SafeGo("WANHealerWatch", func() {
@@ -1137,6 +1145,14 @@ type Server struct {
 	memGuard           *perf.MemoryGuard
 	coreVerMu          sync.Mutex
 	coreVerCache       map[string]cachedCoreBinaryVer
+	configIRCacheMu    sync.Mutex
+	configIRCacheVer   uint64
+	configIRCacheData  []byte
+	securityRadarMu    sync.Mutex
+	securityRadarVer   uint64
+	securityRadarAt    time.Time
+	securityRadarData  *security.SecurityAuditReport
+	securityRadarBusy  bool
 	isMaintenance      atomic.Bool
 	draining           atomic.Bool
 	dataplaneSnapshot  atomic.Pointer[DataplaneHealthSnapshot]
@@ -1597,6 +1613,21 @@ func (s *Server) detectHostIP() string {
 	return ""
 }
 
+// isRoutineEngineLogMessage filters high-frequency per-connection DNS/traffic INFO lines so the
+// fixed-size ring buffer keeps control-plane and warning/error logs visible in the UI.
+func isRoutineEngineLogMessage(level, module, msg string) bool {
+	if level != "INFO" || (module != "SINGBOX" && module != "MIHOMO") {
+		return false
+	}
+	low := strings.ToLower(msg)
+	return strings.Contains(low, "outbound connection to ") ||
+		strings.Contains(low, "inbound connection from ") ||
+		strings.Contains(low, "inbound connection to ") ||
+		strings.Contains(low, "inbound packet connection") ||
+		strings.HasPrefix(low, "dns: ") ||
+		strings.Contains(low, " outbound/direct") && strings.Contains(low, "connection")
+}
+
 // parseAdblockIntercept extracts intercepted ad/tracking domain from engine log stream (supports both Mihomo and sing-box).
 func parseAdblockIntercept(msg string) (domain, clientIP, rule string, ok bool) {
 	lower := strings.ToLower(msg)
@@ -1676,6 +1707,10 @@ func (s *Server) handleIPv6PrefixChanged(evt netstack.IPv6AddressEvent) bool {
 	log.Printf("🌐 [IPv6自愈总线] 捕获公网单播前缀变更: %s/%d (网卡: %s, 删除: %v)，触发策略路由平滑刷新",
 		evt.IP, evt.PrefixLen, evt.Interface, evt.IsDeleted)
 	s.syncKernelFastPath(curIR)
+	// UniFi / standalone bypass has no host policy-route linkage to refresh; never fabricate a route-heal event.
+	if !s.hasHostRouteLinkage() {
+		return true
+	}
 	if s.activeHealerMgr != nil {
 		s.activeHealerMgr.TriggerRemediation(healing.Tier3HostRouteHeal, "IPv6-PD-Shift: "+evt.IP.String(), 0, 0)
 	} else if s.hostMgr != nil && s.hostMgr.IsIKuaiOrOpenWrtConfigured() {
@@ -1689,6 +1724,13 @@ func (s *Server) handleIPv6PrefixChanged(evt netstack.IPv6AddressEvent) bool {
 		_ = s.rosMgr.RestoreRulesAfterBoot()
 	}
 	return true
+}
+
+func (s *Server) hasHostRouteLinkage() bool {
+	if s.shouldRunROSPatrol() {
+		return true
+	}
+	return s.hostMgr != nil && s.hostMgr.IsIKuaiOrOpenWrtConfigured()
 }
 
 // ──────────────────────────────────────────────

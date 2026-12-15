@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLookupOUIAndHTTPSignatures(t *testing.T) {
@@ -88,6 +89,25 @@ func TestProbeGatewayHTTPUniFiOSThroughHTTPSRedirect(t *testing.T) {
 	_, family, platform, _, hint, ok := probeGatewayHTTP(strings.TrimPrefix(plainSrv.URL, "http://"))
 	if !ok || family != "unifi" || platform != "unifi" || hint != "UniFi OS" {
 		t.Fatalf("probeGatewayHTTP() = (ok=%v family=%s platform=%s hint=%s), want unifi/UniFi OS", ok, family, platform, hint)
+	}
+}
+
+func TestDetectRouterFingerprintFastBoundedOnHungGateway(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		_, _ = w.Write([]byte("<html><title>UniFi OS</title></html>"))
+	}))
+	defer srv.Close()
+	gw := strings.TrimPrefix(srv.URL, "http://")
+
+	start := time.Now()
+	fp := DetectRouterFingerprintFast(gw)
+	elapsed := time.Since(start)
+	if elapsed > 250*time.Millisecond {
+		t.Fatalf("DetectRouterFingerprintFast blocked %v on hung gateway", elapsed)
+	}
+	if fp.GatewayIP != gw {
+		t.Fatalf("expected gateway ip %q, got %q", gw, fp.GatewayIP)
 	}
 }
 
