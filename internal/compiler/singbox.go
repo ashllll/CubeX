@@ -194,6 +194,20 @@ func resolveSafeLocalDNSServer(resolvConfPath string, localIPs []string, gateway
 	}, audit
 }
 
+func singboxRuleTarget(t RuleTarget) string {
+	switch t.Kind {
+	case RuleTargetDirect:
+		return "direct"
+	case RuleTargetReject:
+		return "block"
+	default:
+		if t.Group != "" {
+			return t.Group
+		}
+		return "direct"
+	}
+}
+
 // BuildSingBoxWithResolvConf compiles CubeX IR into sing-box JSON using the supplied resolv.conf path,
 // local interface IP list, and upstream gateway IP for deterministic DNS self-loop immunity.
 func BuildSingBoxWithResolvConf(ir *schema.ConfigIR, resolvConfPath string, localIPs []string, gatewayIP string) ([]byte, error) {
@@ -201,15 +215,13 @@ func BuildSingBoxWithResolvConf(ir *schema.ConfigIR, resolvConfPath string, loca
 }
 
 func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath string, localIPs []string, gatewayIP string, slot *SlotCompileOptions) ([]byte, error) {
-	if ir == nil {
-		return nil, fmt.Errorf("config IR is nil")
+	policy, err := CompilePolicy(ir, slot, PolicyOptions{})
+	if err != nil {
+		return nil, err
 	}
-	ir = ir.Clone()
-	SanitizeIR(ir)
-	portableActive := slot != nil && slot.PortableMode
-	if portableActive {
-		prepareIRForPortable(ir)
-	}
+	ir = policy.IR
+	portableActive := policy.Portable
+	slotActive := policy.SlotEnabled
 	net := ir.Network
 	if strings.TrimSpace(net.TunInterface) == "" {
 		net.TunInterface = "cubex-tun"
@@ -223,24 +235,6 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	if net.ClashAPIPort <= 0 {
 		net.ClashAPIPort = 9090
 	}
-	slotActive := slot != nil && slot.Enabled && !portableActive
-	if slotActive {
-		if slot.TunInterface != "" {
-			net.TunInterface = slot.TunInterface
-		}
-		if slot.TunIPv4 != "" {
-			net.TunIPv4 = slot.TunIPv4
-		}
-		if slot.DNSPort > 0 {
-			net.DNSPort = slot.DNSPort
-		}
-		if slot.MixedPort > 0 {
-			net.MixedPort = slot.MixedPort
-		}
-		if slot.ClashAPIPort > 0 {
-			net.ClashAPIPort = slot.ClashAPIPort
-		}
-	}
 	dns := ir.DNS
 	// Root config map with optimized log throttling
 	// Set to "info" to enable DNS and router rule match & reject telemetry callbacks
@@ -252,11 +246,11 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	}
 	cfg := map[string]any{
 		"log": map[string]any{
-			"level": singboxLogLevel,
+			"level":     singboxLogLevel,
 			"timestamp": true,
 		},
 	}
-	isDirectPassthrough := ir.Meta.ProxyPaused || ir.Meta.ProxyMode == schema.ModeDirect
+	isDirectPassthrough := policy.DirectPassthrough
 	// 1. DNS Section (v1.14+ compliant)
 	directDNSAddr := "223.5.5.5"
 	if len(dns.DirectDNS) > 0 {
@@ -267,21 +261,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		remoteDNSAddr = dns.RemoteDNS[0]
 	}
 	// Find foreign outbound group tag for remote DNS tunnel detour
-	foreignDetour := ""
-	for _, g := range ir.Groups {
-		if g.Name == "🌐 国外流量" || g.Name == "🚀 国外" || g.Name == "PROXY" || g.Name == "🐟 漏网之鱼" {
-			foreignDetour = g.Name
-			break
-		}
-	}
-	if foreignDetour == "" {
-		for _, g := range ir.Groups {
-			if !g.Disabled && g.Name != "DIRECT" && g.Name != "REJECT" && g.Name != "🎯 全球直连" && g.Name != "🛑 广告拦截" {
-				foreignDetour = g.Name
-				break
-			}
-		}
-	}
+	foreignDetour := policy.ForeignGroup
 	if foreignDetour == "" {
 		foreignDetour = "direct"
 	}
@@ -292,8 +272,8 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	if srvHost, ok := directServer["server"].(string); ok && srvHost != "" && !isIPAddress(srvHost) {
 		directServer["domain_resolver"] = "dns-bootstrap"
 	}
-	hasRealProxy := hasUsableProxyNodes(ir)
-	hasProxyPath := !isDirectPassthrough && hasRealProxy && foreignDetour != "" && foreignDetour != "direct" && foreignDetour != "DIRECT"
+	hasRealProxy := policy.HasUsableProxies
+	hasProxyPath := policy.HasProxyPath
 	effectiveRemoteAddr := remoteDNSAddr
 	effectiveRemoteDetour := foreignDetour
 	if !hasProxyPath {
@@ -309,7 +289,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	if srvHost, ok := remoteServer["server"].(string); ok && srvHost != "" && !isIPAddress(srvHost) {
 		remoteServer["domain_resolver"] = "dns-hosts"
 	}
-	dnsPolicy := ResolveDomainDNSPolicy(ir, false)
+	dnsPolicy := policy.DNSPolicy
 	// Collect all proxy server domains & camouflage SNIs so they NEVER resolve to Fake-IP
 	proxyDirectDomains := make([]string, 0)
 	proxyDirectDomainMap := make(map[string]bool)
@@ -338,7 +318,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	dnsServers := []map[string]any{
 		localDNSServer,
 		{
-			"tag": "dns-hosts",
+			"tag":  "dns-hosts",
 			"type": "hosts",
 			"predefined": func() map[string]any {
 				pre := map[string]any{
@@ -352,7 +332,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 				if !portableActive {
 					pre["probe.test"] = []string{"127.0.0.1"}
 					pre["probe.internal"] = []string{"127.0.0.1"}
-					pre[CubexHealthSentinelHost] = []string{CubexHealthSentinelIPv4}
+					pre[policy.HealthSentinelHost] = []string{policy.HealthSentinelIPv4}
 					if lanIP := ResolveCubexLocalIPv4(ir.Network.LocalLANIP); lanIP != "" {
 						pre[CubexLocalHostname] = []string{lanIP}
 					}
@@ -361,18 +341,18 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 			}(),
 		},
 		{
-			"tag": "dns-bootstrap",
-			"type": "udp",
-			"server": "223.5.5.5",
+			"tag":         "dns-bootstrap",
+			"type":        "udp",
+			"server":      "223.5.5.5",
 			"server_port": 53,
-			"detour": "direct",
+			"detour":      "direct",
 		},
 		{
-			"tag": "dns-bootstrap-backup",
-			"type": "udp",
-			"server": "119.29.29.29",
+			"tag":         "dns-bootstrap-backup",
+			"type":        "udp",
+			"server":      "119.29.29.29",
 			"server_port": 53,
-			"detour": "direct",
+			"detour":      "direct",
 		},
 		directServer,
 		remoteServer,
@@ -381,39 +361,34 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		dnsServers = append(dnsServers, map[string]any{
 			"tag":         "dns-fakeip",
 			"type":        "fakeip",
-			"inet4_range": ResolveCoreFakeIPRange(dns.FakeIPRange, schema.EngineSingbox),
+			"inet4_range": policy.SingboxFakeIPRange,
 		})
 	}
 	cfg["dns"] = map[string]any{
 		"servers": dnsServers,
 		"rules": func() []map[string]any {
 			rules := make([]map[string]any, 0)
-			if ir.DNSRewriteEnabled {
-				for _, rw := range ir.DNSRewrites {
-					if !rw.Enabled || rw.Domain == "" || rw.Target == "" {
-						continue
-					}
-					domainClean := strings.TrimSuffix(strings.ToLower(rw.Domain), ".")
-					targetClean := strings.TrimSuffix(rw.Target, ".")
-					var rr string
-					if rw.Type == schema.DNSRewriteTypeCNAME || (!isIPAddress(targetClean) && rw.Type != schema.DNSRewriteTypeA) {
-						rr = fmt.Sprintf("%s. 300 IN CNAME %s.", domainClean, targetClean)
-					} else {
-						rr = fmt.Sprintf("%s. 300 IN A %s", domainClean, targetClean)
-					}
-					rules = append(rules, map[string]any{
-						"domain": []string{domainClean},
-						"action": "predefined",
-						"rcode": "NOERROR",
-						"answer": []string{rr},
-					})
+			for _, rw := range policy.DNSRewrites {
+				domainClean := strings.TrimSuffix(strings.ToLower(rw.Domain), ".")
+				targetClean := strings.TrimSuffix(rw.Target, ".")
+				var rr string
+				if rw.Type == schema.DNSRewriteTypeCNAME || (!isIPAddress(targetClean) && rw.Type != schema.DNSRewriteTypeA) {
+					rr = fmt.Sprintf("%s. 300 IN CNAME %s.", domainClean, targetClean)
+				} else {
+					rr = fmt.Sprintf("%s. 300 IN A %s", domainClean, targetClean)
 				}
+				rules = append(rules, map[string]any{
+					"domain": []string{domainClean},
+					"action": "predefined",
+					"rcode":  "NOERROR",
+					"answer": []string{rr},
+				})
 			}
 			rules = append(rules, map[string]any{
-				"domain": []string{CubexHealthSentinelHost},
+				"domain": []string{policy.HealthSentinelHost},
 				"action": "predefined",
 				"rcode":  "NOERROR",
-				"answer": []string{fmt.Sprintf("%s. 5 IN A %s", CubexHealthSentinelHost, CubexHealthSentinelIPv4)},
+				"answer": []string{fmt.Sprintf("%s. 5 IN A %s", policy.HealthSentinelHost, policy.HealthSentinelIPv4)},
 			})
 			cubexLocalIP := ResolveCubexLocalIPv4(ir.Network.LocalLANIP)
 			if cubexLocalIP != "" {
@@ -459,7 +434,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 				{
 					"domain": []string{"probe.test", "probe.internal"},
 					"action": "predefined",
-					"rcode": "NOERROR",
+					"rcode":  "NOERROR",
 					"answer": []string{"probe.test. 60 IN A 127.0.0.1", "probe.internal. 60 IN A 127.0.0.1"},
 				},
 				{
@@ -471,7 +446,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 						return qt
 					}(),
 					"action": "predefined",
-					"rcode": "NOERROR",
+					"rcode":  "NOERROR",
 				},
 				{
 					"domain": []string{
@@ -484,11 +459,11 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 				},
 				{
 					"domain_suffix": []string{".lan", ".local", ".home", ".internal", ".home.arpa", ".test"},
-					"server": "dns-local",
+					"server":        "dns-local",
 				},
 				{
 					"domain_regex": []string{"^[^.]+$"},
-					"server": "dns-local",
+					"server":       "dns-local",
 				},
 			}
 			if len(proxyDirectDomains) > 0 {
@@ -500,11 +475,11 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 			baseRules = append(baseRules, []map[string]any{
 				{
 					"clash_mode": "direct",
-					"server": "dns-direct",
+					"server":     "dns-direct",
 				},
 				{
-					"clash_mode": "global",
-					"server": "dns-fakeip",
+					"clash_mode":  "global",
+					"server":      "dns-fakeip",
 					"rewrite_ttl": 1,
 				},
 				// 1. Google / YouTube / GStatic / Media / AI Strict Fake-IP Protection (Overrides geosite-cn to prevent DNS leak/pollution)
@@ -549,7 +524,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 						"1e100.net",
 						"gvt1.com",
 					},
-					"server": "dns-fakeip",
+					"server":      "dns-fakeip",
 					"rewrite_ttl": 1,
 				},
 			}...)
@@ -586,8 +561,8 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 					"server":   "dns-direct",
 				},
 				{
-					"query_type": []string{"A", "AAAA"},
-					"server": "dns-fakeip",
+					"query_type":  []string{"A", "AAAA"},
+					"server":      "dns-fakeip",
 					"rewrite_ttl": 1,
 				},
 			}...)
@@ -706,19 +681,19 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	}
 	inbounds = append(inbounds,
 		map[string]any{
-			"type": "mixed",
-			"tag": "mixed-in",
-			"listen": listenBind,
+			"type":        "mixed",
+			"tag":         "mixed-in",
+			"listen":      listenBind,
 			"listen_port": net.MixedPort,
 		},
 	)
 	if !portableActive {
 		inbounds = append(inbounds, map[string]any{
-			"type": "direct",
-			"tag": "dns-in",
-			"listen": listenBind,
+			"type":        "direct",
+			"tag":         "dns-in",
+			"listen":      listenBind,
 			"listen_port": dnsPort,
-			"network": []string{"tcp", "udp"},
+			"network":     []string{"tcp", "udp"},
 		})
 	}
 	cfg["inbounds"] = inbounds
@@ -726,24 +701,24 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	outbounds := make([]map[string]any, 0)
 	// Built-in fixed endpoints
 	outbounds = append(outbounds, map[string]any{
-		"type": "direct",
-		"tag": "direct",
-		"tcp_fast_open": true,
+		"type":            "direct",
+		"tag":             "direct",
+		"tcp_fast_open":   true,
 		"domain_resolver": "dns-direct",
 	})
 	outbounds = append(outbounds, map[string]any{
-		"type": "direct",
-		"tag": "DIRECT",
-		"tcp_fast_open": true,
+		"type":            "direct",
+		"tag":             "DIRECT",
+		"tcp_fast_open":   true,
 		"domain_resolver": "dns-direct",
 	})
 	outbounds = append(outbounds, map[string]any{
 		"type": "block",
-		"tag": "block",
+		"tag":  "block",
 	})
 	outbounds = append(outbounds, map[string]any{
 		"type": "block",
-		"tag": "REJECT",
+		"tag":  "REJECT",
 	})
 	// Build map of disabled or exhausted subscriptions
 	disabledSubIDs := make(map[string]bool)
@@ -786,8 +761,8 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 			continue
 		}
 		nodeMap := map[string]any{
-			"tag": p.Name,
-			"server": p.Server,
+			"tag":         p.Name,
+			"server":      p.Server,
 			"server_port": p.Port,
 		}
 		switch pType {
@@ -863,9 +838,9 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 					if pluginOpts, ok := p.RawConfig["plugin-opts"].(map[string]any); ok {
 						stlsTag := p.Name + "-shadowtls"
 						stlsMap := map[string]any{
-							"type": "shadowtls",
-							"tag": stlsTag,
-							"server": p.Server,
+							"type":        "shadowtls",
+							"tag":         stlsTag,
+							"server":      p.Server,
 							"server_port": p.Port,
 						}
 						if pwd, ok := pluginOpts["password"].(string); ok {
@@ -881,12 +856,12 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 							stlsHost = h
 						}
 						tlsObj := map[string]any{
-							"enabled": true,
+							"enabled":     true,
 							"server_name": stlsHost,
 						}
 						if fp, ok := p.RawConfig["client-fingerprint"].(string); ok && fp != "" {
 							tlsObj["utls"] = map[string]any{
-								"enabled": true,
+								"enabled":     true,
 								"fingerprint": fp,
 							}
 						}
@@ -1111,7 +1086,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 			}
 			if clientFp != "" {
 				tlsMap["utls"] = map[string]any{
-					"enabled": true,
+					"enabled":     true,
 					"fingerprint": clientFp,
 				}
 			}
@@ -1330,8 +1305,8 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 		proxies = dedupProxies
 		gOutbound := map[string]any{
-			"type": gType,
-			"tag": g.Name,
+			"type":      gType,
+			"tag":       g.Name,
 			"outbounds": proxies,
 		}
 		if gType == "urltest" {
@@ -1452,33 +1427,27 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	}
 	routeRules = append(routeRules, map[string]any{
 		"protocol": "dns",
-		"action": "hijack-dns",
+		"action":   "hijack-dns",
 	})
 	// User Custom Overrides (Strict Priority: Reject > ForceProxyDomains > ForceDirectDomains)
-	if ir.UserOverrides != nil {
-		if len(ir.UserOverrides.ForceRejectDomains) > 0 {
-			routeRules = append(routeRules, map[string]any{
-				"domain_suffix": ir.UserOverrides.ForceRejectDomains,
-				"action":        "reject",
-				"method":        "drop",
-			})
-		}
-		if len(dnsPolicy.ForceProxyDomains) > 0 {
-			proxyTarget := foreignDetour
-			if !hasProxyPath || !validOutbounds[proxyTarget] {
-				proxyTarget = "direct"
-			}
-			routeRules = append(routeRules, map[string]any{
-				"domain_suffix": dnsPolicy.ForceProxyDomains,
-				"outbound":      proxyTarget,
-			})
-		}
-		if len(dnsPolicy.ForceDirectDomains) > 0 {
-			routeRules = append(routeRules, map[string]any{
-				"domain_suffix": dnsPolicy.ForceDirectDomains,
-				"outbound":      "direct",
-			})
-		}
+	if len(dnsPolicy.ForceRejectDomains) > 0 {
+		routeRules = append(routeRules, map[string]any{
+			"domain_suffix": dnsPolicy.ForceRejectDomains,
+			"action":        "reject",
+			"method":        "drop",
+		})
+	}
+	if len(dnsPolicy.ForceProxyDomains) > 0 {
+		routeRules = append(routeRules, map[string]any{
+			"domain_suffix": dnsPolicy.ForceProxyDomains,
+			"outbound":      singboxRuleTarget(policy.OverrideProxyTarget(validOutbounds)),
+		})
+	}
+	if len(dnsPolicy.ForceDirectDomains) > 0 {
+		routeRules = append(routeRules, map[string]any{
+			"domain_suffix": dnsPolicy.ForceDirectDomains,
+			"outbound":      "direct",
+		})
 	}
 	// Domestic DNS IP-CIDR & domain direct routing rules (prevents bypass/detour even if 🎯 国内流量 is non-DIRECT)
 	routeRules = append(routeRules, map[string]any{
@@ -1643,9 +1612,9 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 			})
 		}
 		routeRules = append(routeRules, map[string]any{
-			"domain_suffix": []string{"youtube.com", "ytimg.com", "googlevideo.com", "youtu.be", "youtubei.googleapis.com", "yt3.ggpht.com", "yt4.ggpht.com", "gvt1.com", "1e100.net", "googleusercontent.com"},
+			"domain_suffix":  []string{"youtube.com", "ytimg.com", "googlevideo.com", "youtu.be", "youtubei.googleapis.com", "yt3.ggpht.com", "yt4.ggpht.com", "gvt1.com", "1e100.net", "googleusercontent.com"},
 			"domain_keyword": []string{"googlevideo", "sponsorblock"},
-			"outbound": "YouTube",
+			"outbound":       "YouTube",
 		})
 	}
 	if validOutbounds["Google"] {
@@ -1657,17 +1626,17 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 		routeRules = append(routeRules, map[string]any{
 			"domain_suffix": []string{"google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "ggpht.com", "goog", "run.app", "1e100.net", "gvt1.com"},
-			"outbound": "Google",
+			"outbound":      "Google",
 		})
 	}
 	// C. Direct Private IP & NTP (Port 123)
 	routeRules = append(routeRules, map[string]any{
 		"ip_is_private": true,
-		"outbound": "direct",
+		"outbound":      "direct",
 	})
 	routeRules = append(routeRules, map[string]any{
-		"network": []string{"udp"},
-		"port": []int{123},
+		"network":  []string{"udp"},
+		"port":     []int{123},
 		"outbound": "direct",
 	})
 	routeRules = append(routeRules, map[string]any{
@@ -1800,11 +1769,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 			} else if target == "" || !validOutbounds[target] {
 				target = "direct"
 			}
-			var extraMedia []string
-			if ir.FamilyScenes != nil {
-				extraMedia = ir.FamilyScenes.CustomMediaDomains
-			}
-			mediaKeywords, mediaSuffixes := ResolveMediaDomains(extraMedia)
+			mediaKeywords, mediaSuffixes := policy.MediaKeywords, policy.MediaSuffixes
 			// 影音/NAS 专属模式：拆分为独立 domain_keyword 与 domain_suffix 规则，确保 sing-box 语义为逻辑 OR
 			if len(mediaKeywords) > 0 {
 				routeRules = append(routeRules, map[string]any{
@@ -1891,14 +1856,14 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	if len(ir.AdBlockWhitelist) > 0 {
 		routeRules = append(routeRules, map[string]any{
 			"domain_suffix": ir.AdBlockWhitelist,
-			"outbound": "direct",
+			"outbound":      "direct",
 		})
 	}
 	// E2. Adaptive SRS Rule-Set Interception (Adblock & Anti-Tracking native sing-box)
 	if ir.AdBlockEnabled {
 		routeRules = append(routeRules, map[string]any{
 			"rule_set": []string{"217heidai-ads", "privacy-tracking"},
-			"action": "reject",
+			"action":   "reject",
 		})
 	}
 	// H. 11 Major Business Strategy Groups (Comprehensive Domain & SRS Matching)
@@ -1947,7 +1912,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 		routeRules = append(routeRules, map[string]any{
 			"domain_suffix": []string{"github.com", "githubusercontent.com", "docker.com", "docker.io", "ghcr.io"},
-			"outbound": "GitHub & Docker",
+			"outbound":      "GitHub & Docker",
 		})
 	}
 	if validOutbounds["Telegram"] {
@@ -1959,7 +1924,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 		routeRules = append(routeRules, map[string]any{
 			"domain_suffix": []string{"telegram.org", "t.me", "telegram.me", "telegra.ph"},
-			"outbound": "Telegram",
+			"outbound":      "Telegram",
 		})
 	}
 	if validOutbounds["Twitter (X)"] {
@@ -1971,7 +1936,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 		routeRules = append(routeRules, map[string]any{
 			"domain_suffix": []string{"twitter.com", "x.com", "twimg.com", "t.co"},
-			"outbound": "Twitter (X)",
+			"outbound":      "Twitter (X)",
 		})
 	}
 	if validOutbounds["Netflix & 流媒体"] {
@@ -1983,7 +1948,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 		routeRules = append(routeRules, map[string]any{
 			"domain_suffix": []string{"netflix.com", "netflix.net", "nflximg.net", "nflxvideo.net", "nflxso.net", "nflxext.com", "disneyplus.com", "hbo.com"},
-			"outbound": "Netflix & 流媒体",
+			"outbound":      "Netflix & 流媒体",
 		})
 	}
 	if validOutbounds["Apple 服务"] {
@@ -1995,7 +1960,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 		routeRules = append(routeRules, map[string]any{
 			"domain_suffix": []string{"apple.com", "icloud.com", "aaplimg.com", "itunes.com"},
-			"outbound": "Apple 服务",
+			"outbound":      "Apple 服务",
 		})
 	}
 	if validOutbounds["Microsoft"] {
@@ -2007,7 +1972,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 		routeRules = append(routeRules, map[string]any{
 			"domain_suffix": []string{"microsoft.com", "windows.com", "live.com", "office.com", "azure.com", "msftconnecttest.com"},
-			"outbound": "Microsoft",
+			"outbound":      "Microsoft",
 		})
 	}
 	if validOutbounds["Spotify"] {
@@ -2019,7 +1984,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 		routeRules = append(routeRules, map[string]any{
 			"domain_suffix": []string{"spotify.com", "scdn.co", "spoti.fi"},
-			"outbound": "Spotify",
+			"outbound":      "Spotify",
 		})
 	}
 	if validOutbounds["Steam 游戏"] {
@@ -2031,7 +1996,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 		routeRules = append(routeRules, map[string]any{
 			"domain_suffix": []string{"steampowered.com", "steamcommunity.com", "steamgames.com", "steamusercontent.com", "steamcontent.com"},
-			"outbound": "Steam 游戏",
+			"outbound":      "Steam 游戏",
 		})
 	}
 	// F. Domestic Direct Routing (geosite-cn + Pure-IP GeoIP Isolation)
@@ -2050,13 +2015,13 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		"outbound": domesticTarget,
 	})
 	routeRules = append(routeRules, map[string]any{
-		"type": "logical",
-		"mode": "and",
+		"type":   "logical",
+		"mode":   "and",
 		"invert": false,
 		"rules": []map[string]any{
 			{
 				"domain_regex": []string{"^[^:]*[a-z][^:]*$"},
-				"invert": true,
+				"invert":       true,
 			},
 			{
 				"rule_set": []string{"geoip-cn"},
@@ -2098,61 +2063,40 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		return "", false
 	}
 	// I. Custom / User Defined Generic Rules (Deduplicated)
-	for _, r := range ir.Rules {
-		rType := strings.ToLower(r.Type)
-		targetOutbound := r.Target
-		for _, g := range ir.Groups {
-			if g.Name == targetOutbound && g.Disabled {
-				targetOutbound = "direct"
-				break
-			}
-		}
-		if !validOutbounds[targetOutbound] {
-			if strings.Contains(targetOutbound, "拦截") || strings.EqualFold(targetOutbound, "REJECT") || strings.EqualFold(targetOutbound, "block") {
-				targetOutbound = "block"
-			} else if strings.Contains(targetOutbound, "直连") || strings.EqualFold(targetOutbound, "DIRECT") || strings.EqualFold(targetOutbound, "direct") {
-				targetOutbound = "direct"
-			} else if validOutbounds["🌐 国外流量"] {
-				targetOutbound = "🌐 国外流量"
-			} else if validOutbounds["🐟 漏网之鱼"] {
-				targetOutbound = "🐟 漏网之鱼"
-			} else {
-				targetOutbound = "direct"
-			}
-		}
+	for _, r := range policy.NormalizeRules(validOutbounds) {
 		// Deduplicate built-in rules
 		val := strings.ToLower(NormalizeGeoRuleValue(r.Value))
 		isBuiltinAdGeosite := val == "ad" || val == "ads" || val == "category-ads" || val == "category-ads-all" || val == "adblock"
-		if (rType == "geosite" && (val == "cn" || isBuiltinAdGeosite)) ||
-			(rType == "geoip" && (val == "cn" || val == "private")) ||
-			(rType == "port" && (val == "443" || val == "80" || val == "123")) ||
-			rType == "match" || rType == "final" {
+		if (r.Type == "geosite" && (val == "cn" || isBuiltinAdGeosite)) ||
+			(r.Type == "geoip" && (val == "cn" || val == "private")) ||
+			r.Type == "match" {
 			continue
 		}
-		isReject := strings.EqualFold(targetOutbound, "block") || strings.EqualFold(targetOutbound, "reject")
 		ruleMap := map[string]any{}
+		isReject := r.Target.Kind == RuleTargetReject ||
+			(r.Target.Kind == RuleTargetGroup && (strings.EqualFold(r.Target.Group, "block") || strings.EqualFold(r.Target.Group, "REJECT")))
 		if isReject {
 			ruleMap["action"] = "reject"
 			ruleMap["method"] = "drop"
 		} else {
-			ruleMap["outbound"] = targetOutbound
+			ruleMap["outbound"] = singboxRuleTarget(r.Target)
 		}
-		switch rType {
+		switch r.Type {
 		case "domain":
 			ruleMap["domain"] = []string{r.Value}
-		case "domain_suffix", "domain-suffix":
+		case "domain_suffix":
 			ruleMap["domain_suffix"] = []string{r.Value}
-		case "domain_keyword", "domain-keyword":
+		case "domain_keyword":
 			ruleMap["domain_keyword"] = []string{r.Value}
-		case "ip_cidr", "ip-cidr":
+		case "ip_cidr":
 			ruleMap["ip_cidr"] = []string{r.Value}
-		case "src_ip_cidr", "src-ip-cidr":
+		case "src_ip_cidr":
 			ruleMap["source_ip_cidr"] = []string{r.Value}
-		case "geosite", "rule_set", "rule-set":
+		case "geosite", "rule_set":
 			if matchedTag, ok := resolveSingboxRuleSetTag(r.Value); ok {
 				ruleMap["rule_set"] = []string{matchedTag}
 			} else if ShouldLogCompilerStat("SingboxUnmappedRule", r.Value) {
-				log.Printf("[RuleSanitizer] Skipped unmapped Sing-box %s rule '%s' (no matching registered rule_set)", rType, r.Value)
+				log.Printf("[RuleSanitizer] Skipped unmapped Sing-box %s rule '%s' (no matching registered rule_set)", r.Type, r.Value)
 			}
 		}
 		if len(ruleMap) > 1 {

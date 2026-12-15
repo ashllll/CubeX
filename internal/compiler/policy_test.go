@@ -127,7 +127,7 @@ func TestCompilePolicyNormalizesRulesAndOverrideTargets(t *testing.T) {
 		{Type: "domain_keyword", Value: "kw", Target: RuleTarget{Kind: RuleTargetReject}},
 		{Type: "ip_cidr", Value: "192.0.2.0/24", Target: RuleTarget{Kind: RuleTargetDirect}},
 		{Type: "src_ip_cidr", Value: "198.51.100.0/24", Target: RuleTarget{Kind: RuleTargetGroup, Group: "🌐 国外流量"}},
-		{Type: "geosite", Value: "openai", Target: RuleTarget{Kind: RuleTargetReject}},
+		{Type: "geosite", Value: "openai", Target: RuleTarget{Kind: RuleTargetGroup, Group: "REJECT"}},
 		{Type: "geoip", Value: "TELEGRAM", Target: RuleTarget{Kind: RuleTargetGroup, Group: "CustomGroup"}},
 		{Type: "rule_set", Value: "custom_set", Target: RuleTarget{Kind: RuleTargetGroup, Group: "CustomGroup"}},
 		{Type: "match", Value: "final-value", Target: RuleTarget{Kind: RuleTargetGroup, Group: "🐟 漏网之鱼"}},
