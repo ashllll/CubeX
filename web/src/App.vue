@@ -2675,7 +2675,7 @@
   <!-- 动态壁纸背景由 ThemeBackground 独立承载，主题视效中心抽屉已下线 -->
 </template>
 <script setup>
-import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick, provide, defineAsyncComponent } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick, provide, defineAsyncComponent, toRefs } from 'vue'
 import TwilightTopBar from './components/TwilightTopBar.vue'
 import FamilyScenesCard from './components/FamilyScenesCard.vue'
 import HealthTimelineCard from './components/HealthTimelineCard.vue'
@@ -2705,6 +2705,7 @@ import { frameScheduler } from './utils/scheduler'
 import { GeekCommandController, bindGeekCommandPalette } from './utils/command-palette'
 import { apiFetch, configureApiClient, translateRequestError } from './utils/apiFetch'
 import { freezeTelemetryPayload } from './utils/perf-freeze.js'
+import { createSubscriptionState } from './subscription-state.js'
 import { formatBytes } from './utils/format.js'
 import { copyTextToClipboard } from './utils/clipboard.js'
 // ── Global Console Auth & Unified Confirm Dialog ──
@@ -2804,6 +2805,16 @@ const ir = ref({
   proxies: [],
   groups: []
 })
+const subscriptionState = reactive(createSubscriptionState({
+  apiFetch,
+  refreshIR: fetchIR,
+  onRollbackOpen: async () => {
+    await nextTick()
+    const dlgEl = Array.isArray(subRollbackDialogRef.value) ? subRollbackDialogRef.value[0] : subRollbackDialogRef.value
+    if (dlgEl && !dlgEl.open) dlgEl.showModal()
+  }
+}))
+const { snapshotCounts: subSnapshotCounts, batchFailures: subBatchFailures, rollbackTarget: rollbackTargetSub, rollbackSnapshots, loadingSnapshots: loadingSubSnapshots, rollingBack: rollingBackSub } = toRefs(subscriptionState)
 // 运行时选路只供展示，保存配置时不能把测速赢家写回为手选节点。
 const groupStatus = ref({})
 const routeGroups = computed(() => (ir.value.groups || []).map(g => {
@@ -10138,23 +10149,17 @@ async function saveSubEdit(subId) {
   }
   editingSubSaving.value = true
   try {
-    const res = await apiFetch('/api/v1/config/subscriptions/edit', {
-      method: 'POST',
-      json: { id: subId, name: newName, url: newUrl },
-      timeoutMs: 45000
-    })
-    const data = await res.json()
-    if (data.ok) {
+    const { data, error } = await subscriptionState.edit(subId, newName, newUrl)
+    if (data?.ok) {
       showToast(`🎉 订阅已成功保存修改 (共 ${data.node_count || 0} 个节点)`)
       editingSubId.value = null
       editingSubName.value = ''
       editingSubUrl.value = ''
-      await fetchIR()
+    } else if (error) {
+      showToast(`⚠️ 网络请求异常: ${error.message}`)
     } else {
       showToast(`⚠️ 修改失败: ${formatSubFetchError(data, '未知错误')}`, true)
     }
-  } catch (e) {
-    showToast(`⚠️ 网络请求异常: ${e.message}`)
   } finally {
     editingSubSaving.value = false
   }
@@ -10166,176 +10171,85 @@ async function deleteSubscription(subId) {
     confirmText: '确认删除',
     variant: 'danger'
   }))) return
-  try {
-    const res = await apiFetch('/api/v1/config/subscriptions/delete', {
-      method: 'POST',
-      json: { id: subId }
-    })
-    const data = await res.json()
-    if (data.ok) {
-      showToast('已成功移除该订阅源及所属节点')
-      await fetchIR()
-    }
-  } catch (e) {}
+  const { data } = await subscriptionState.delete(subId)
+  if (data?.ok) showToast('已成功移除该订阅源及所属节点')
 }
 async function toggleSubscription(subId, enabled) {
-  try {
-    const res = await apiFetch('/api/v1/config/subscriptions/toggle', {
-      method: 'POST',
-      json: { id: subId, enabled }
-    })
-    const data = await res.json()
-    if (data.ok) {
-      showToast(enabled ? '订阅源已启用' : '订阅源已停用')
-      await fetchIR()
-    }
-  } catch (e) {}
+  const { data } = await subscriptionState.toggle(subId, enabled)
+  if (data?.ok) showToast(enabled ? '订阅源已启用' : '订阅源已停用')
 }
 async function toggleSubAutoUpdate(sub) {
-  if (!sub || !sub.id) return
-  const nextAuto = sub.auto_update === false
-  try {
-    const res = await apiFetch('/api/v1/config/subscriptions/edit', {
-      method: 'POST',
-      json: { id: sub.id, name: sub.name || '', url: sub.url || '', auto_update: nextAuto },
-      timeoutMs: 15000
-    })
-    const data = await res.json().catch(() => ({}))
-    if (data?.ok) {
-      showToast(nextAuto ? '已开启该订阅每 12 小时自动更新' : '已关闭该订阅后台自动更新（仅手动拉取）')
-      await fetchIR()
-    } else {
-      showToast(`切换失败: ${data?.error || '请求失败'}`, true)
-    }
-  } catch (e) {
-    showToast('网络请求异常: ' + (e?.message || '未知错误'), true)
+  const { data, error, enabled, ignored } = await subscriptionState.toggleAutoUpdate(sub)
+  if (ignored) return
+  if (data?.ok) {
+    showToast(enabled ? '已开启该订阅每 12 小时自动更新' : '已关闭该订阅后台自动更新（仅手动拉取）')
+  } else if (error) {
+    showToast('网络请求异常: ' + (error?.message || '未知错误'), true)
+  } else {
+    showToast(`切换失败: ${data?.error || '请求失败'}`, true)
   }
 }
-const subSnapshotCounts = ref({})
-const subBatchFailures = ref([])
 const subRollbackDialogRef = ref(null)
-const rollbackTargetSub = ref(null)
-const rollbackSnapshots = ref([])
-const loadingSubSnapshots = ref(false)
-const rollingBackSub = ref(false)
 async function fetchSubSnapshotCounts() {
-  try {
-    const res = await apiFetch('/api/v1/config/subscriptions/snapshots', { timeoutMs: 4000 })
-    const data = await res.json()
-    if (data?.ok && data.counts) {
-      subSnapshotCounts.value = data.counts
-    }
-  } catch (e) {}
+  await subscriptionState.fetchSnapshotCounts()
 }
 async function openSubRollbackDialog(sub) {
-  if (!sub || !sub.id) return
-  rollbackTargetSub.value = sub
-  rollbackSnapshots.value = []
-  loadingSubSnapshots.value = true
-  await nextTick()
-  const dlgEl = Array.isArray(subRollbackDialogRef.value) ? subRollbackDialogRef.value[0] : subRollbackDialogRef.value
-  if (dlgEl && !dlgEl.open) {
-    dlgEl.showModal()
-  }
-  try {
-    const res = await apiFetch(`/api/v1/config/subscriptions/snapshots?id=${encodeURIComponent(sub.id)}`, { timeoutMs: 5000 })
-    const data = await res.json()
-    rollbackSnapshots.value = Array.isArray(data?.snapshots) ? data.snapshots : []
-  } catch (e) {
-    showToast('读取订阅历史快照失败: ' + (e?.message || '网络异常'), true)
-  } finally {
-    loadingSubSnapshots.value = false
-  }
+  const result = await subscriptionState.openRollback(sub)
+  if (result.error) showToast('读取订阅历史快照失败: ' + (result.error?.message || '网络异常'), true)
 }
 function closeSubRollbackDialog() {
   const dlgEl = Array.isArray(subRollbackDialogRef.value) ? subRollbackDialogRef.value[0] : subRollbackDialogRef.value
-  if (dlgEl && dlgEl.open) {
-    dlgEl.close()
-  }
-  rollbackTargetSub.value = null
+  if (dlgEl && dlgEl.open) dlgEl.close()
+  subscriptionState.closeRollback()
 }
 async function confirmSubRollback(snapshotId) {
-  const target = rollbackTargetSub.value
-  if (!target || !target.id || rollingBackSub.value) return
-  rollingBackSub.value = true
-  try {
-    const res = await apiFetch('/api/v1/config/subscriptions/rollback', {
-      method: 'POST',
-      json: { id: target.id, snapshot_id: snapshotId || '' },
-      timeoutMs: 30000
-    })
-    const data = await res.json()
-    if (data?.ok) {
-      subBatchFailures.value = (subBatchFailures.value || []).filter(f => f.id !== target.id)
-      showToast(data.message || `已恢复「${target.name}」至历史快照（${data.node_count || 0} 个节点）`)
-      closeSubRollbackDialog()
-      await fetchIR()
-    } else {
-      showToast('订阅回退失败: ' + (data?.error || '未知错误'), true)
-    }
-  } catch (e) {
-    showToast('订阅回退请求异常: ' + (e?.message || '网络异常'), true)
-  } finally {
-    rollingBackSub.value = false
+  const result = await subscriptionState.rollback(snapshotId)
+  if (result.ignored) return
+  const { data, error, target } = result
+  if (data?.ok) {
+    showToast(data.message || `已恢复「${target.name}」至历史快照（${data.node_count || 0} 个节点）`)
+    closeSubRollbackDialog()
+  } else if (error) {
+    showToast('订阅回退请求异常: ' + (error?.message || '网络异常'), true)
+  } else {
+    showToast('订阅回退失败: ' + (data?.error || '未知错误'), true)
   }
 }
 async function updateSubscription(subId) {
   showToast('正在重新拉取此订阅源最新节点...')
-  try {
-    const res = await apiFetch('/api/v1/config/subscriptions/update', {
-      method: 'POST',
-      json: { id: subId },
-      timeoutMs: 45000
-    })
-    const data = await res.json()
-    if (data.ok) {
-      if (data.status === 'skipped_unchanged') {
-        showToast('🛡️ 节点配置无变更，已静默刷新流量配额（0 内核重启、0 连接打断）')
-      } else if (data.status === 'circuit_broken') {
-        showToast('⚠️ 触发订阅防跌落熔断保护：' + (data.message || '已保留原配置'), true)
-      } else if (data.reload_error || data.warning) {
-        lastSpeedTestErrorSummary.value = data.warning || data.reload_error
-        subBatchFailures.value = (subBatchFailures.value || []).filter(f => f.id !== subId)
-        showToast(`⚠️ ${data.warning || data.reload_error}`, true)
-      } else {
-        subBatchFailures.value = (subBatchFailures.value || []).filter(f => f.id !== subId)
-        showToast(data.message || `🎉 订阅已更新！当前收录 ${data.total_nodes || 0} 个有效节点`)
-      }
-      await fetchIR()
-    } else if (data.status === 'fetch_failed' || data.error_category) {
-      showToast('⚠️ 订阅更新失败: ' + formatSubFetchError(data, '拉取异常') + '，已保留现有节点', true)
-      await fetchIR()
-    }
-  } catch (e) {
+  const { data, error } = await subscriptionState.refreshOne(subId)
+  if (error) {
     showToast('⚠️ 订阅更新超时或网络异常，请核实订阅状态并重试', true)
-    await fetchIR()
+  } else if (data?.ok) {
+    if (data.status === 'skipped_unchanged') {
+      showToast('🛡️ 节点配置无变更，已静默刷新流量配额（0 内核重启、0 连接打断）')
+    } else if (data.status === 'circuit_broken') {
+      showToast('⚠️ 触发订阅防跌落熔断保护：' + (data.message || '已保留原配置'), true)
+    } else if (data.reload_error || data.warning) {
+      lastSpeedTestErrorSummary.value = data.warning || data.reload_error
+      showToast(`⚠️ ${data.warning || data.reload_error}`, true)
+    } else {
+      showToast(data.message || `🎉 订阅已更新！当前收录 ${data.total_nodes || 0} 个有效节点`)
+    }
+  } else if (data?.status === 'fetch_failed' || data?.error_category) {
+    showToast('⚠️ 订阅更新失败: ' + formatSubFetchError(data, '拉取异常') + '，已保留现有节点', true)
   }
 }
 async function updateAllSubscriptions() {
   showToast('正在并发拉取所有订阅源最新节点...')
-  try {
-    const res = await apiFetch('/api/v1/config/subscriptions/update', {
-      method: 'POST',
-      json: {},
-      timeoutMs: 60000
-    })
-    const data = await res.json()
-    if (data.ok) {
-      subBatchFailures.value = Array.isArray(data.failed_items) ? data.failed_items : []
-      if (data.failed_count > 0) {
-        showToast(`⚠️ 全量同步完成，但有 ${data.failed_count} 个订阅源异常（已保留原可用节点），请在订阅卡片查看排障提示`, true)
-      } else if (data.status === 'skipped_unchanged') {
-        showToast('🛡️ 节点无变更，已静默刷新流量配额（0 内核重启）')
-      } else if (data.status === 'circuit_broken') {
-        showToast('⚠️ 触发订阅防跌落熔断保护，已自动拦截并保留原配置', true)
-      } else {
-        showToast(`🎉 所有订阅源已全量同步完成！共 ${data.total_nodes || 0} 个节点`)
-      }
-      await fetchIR()
-    }
-  } catch (e) {
+  const { data, error } = await subscriptionState.refreshAll()
+  if (error) {
     showToast('⚠️ 全量订阅更新请求超时或网络异常，请核实订阅状态', true)
-    await fetchIR()
+  } else if (data?.ok) {
+    if (data.failed_count > 0) {
+      showToast(`⚠️ 全量同步完成，但有 ${data.failed_count} 个订阅源异常（已保留原可用节点），请在订阅卡片查看排障提示`, true)
+    } else if (data.status === 'skipped_unchanged') {
+      showToast('🛡️ 节点无变更，已静默刷新流量配额（0 内核重启）')
+    } else if (data.status === 'circuit_broken') {
+      showToast('⚠️ 触发订阅防跌落熔断保护，已自动拦截并保留原配置', true)
+    } else {
+      showToast(`🎉 所有订阅源已全量同步完成！共 ${data.total_nodes || 0} 个节点`)
+    }
   }
 }
 async function deleteNode(nodeName) {
@@ -10670,6 +10584,10 @@ async function fetchIR() {
         }
       }
       data.proxies = freezeTelemetryPayload(data.proxies || [])
+      if (Array.isArray(data.subscriptions)) {
+        subscriptionState.setSubscriptions(data.subscriptions)
+        data.subscriptions = subscriptionState.subscriptions
+      }
       ir.value = { ...ir.value, ...data }
       fetchSubSnapshotCounts()
     }
