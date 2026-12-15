@@ -27,49 +27,16 @@ func NewIKuaiController() IKuaiController {
 	return &ikuaiClientAdapter{}
 }
 
-func (a *ikuaiClientAdapter) ProbeAndInspect(_ context.Context, cfg ikuai.Config, cubexIP string) (string, bool, bool, error) {
-	cli := ikuai.NewClient(cfg)
-	if err := cli.Login(); err != nil {
-		return "", false, false, err
-	}
-	ver := "iKuai"
-	if stat, err := cli.GetSysStat(); err == nil && stat != nil {
-		ver = firstNonEmpty(stat.Version, stat.SysName, "iKuai")
-	}
-	if strings.TrimSpace(cubexIP) == "" {
-		return ver, false, false, nil
-	}
-	hasRoute, hasDNS, _, _ := cli.InspectRouting(cubexIP)
-	return ver, hasRoute, hasDNS, nil
+func (a *ikuaiClientAdapter) ProbeAndInspect(ctx context.Context, cfg ikuai.Config, cubexIP string) (string, bool, bool, error) {
+	return host.ProbeIKuaiDeployLink(ctx, cfg, cubexIP)
 }
 
-func (a *ikuaiClientAdapter) ApplySymbiosis(_ context.Context, cfg ikuai.Config, cubexIP string) ([]string, error) {
-	cli := ikuai.NewClient(cfg)
-	if err := cli.Login(); err != nil {
-		return nil, err
-	}
-	var allLogs []string
-	bypassLogs, err := cli.ApplyBypass(cubexIP)
-	allLogs = append(allLogs, bypassLogs...)
-	if err != nil {
-		return allLogs, err
-	}
-	lanIf := cli.DetectLANInterface(cubexIP)
-	if mwLogs, mwErr := cli.ApplyMultiWANExemption(cubexIP, lanIf); mwErr == nil {
-		allLogs = append(allLogs, mwLogs...)
-	}
-	if optLogs, optErr := cli.ApplyDHCPOption6(cubexIP, lanIf); optErr == nil {
-		allLogs = append(allLogs, optLogs...)
-	}
-	return allLogs, nil
+func (a *ikuaiClientAdapter) ApplySymbiosis(ctx context.Context, cfg ikuai.Config, cubexIP string) ([]string, error) {
+	return host.ApplyIKuaiDeployLink(ctx, cfg, cubexIP)
 }
 
-func (a *ikuaiClientAdapter) RemoveSymbiosis(_ context.Context, cfg ikuai.Config, cubexIP, fallbackDNS string) ([]string, error) {
-	cli := ikuai.NewClient(cfg)
-	if err := cli.Login(); err != nil {
-		return nil, err
-	}
-	return cli.RemoveBypass(cubexIP, fallbackDNS)
+func (a *ikuaiClientAdapter) RemoveSymbiosis(ctx context.Context, cfg ikuai.Config, cubexIP, fallbackDNS string) ([]string, error) {
+	return host.RemoveIKuaiDeployLink(ctx, cfg, cubexIP, fallbackDNS)
 }
 
 // IKuaiDriver 实现架构决议 4A：动态探测 + 可选独立隔离私网段模板（零硬编码 IP）+ Web-RPC 一键静态回指与 DHCP 联动

@@ -278,6 +278,16 @@ func NewServer(dir string, corePID int) (*Server, error) {
 		log.Printf("[KernelTuner] UDP Buffer: %v, Conntrack: %v, BBR: %v",
 			tuneReport.UDPBuffersOptimized, tuneReport.ConntrackOptimized, tuneReport.BBRDetected)
 	}
+	hostMgr.SetRouterOSLinkHooks(
+		func() bool { return rosMgr != nil && rosMgr.IsConfigured() },
+		func() bool { return rosMgr != nil && rosMgr.IsConnected() },
+		func() (any, error) {
+			if rosMgr == nil {
+				return nil, fmt.Errorf("RouterOS 管理器未初始化")
+			}
+			return rosMgr.ApplyRouting("")
+		},
+	)
 	srv.coordinator = NewRuntimeCoordinator(srv.engMgr, srv.rosMgr, srv.ewmaSched)
 	srv.upstreamReg = upstream.NewRegistry(4, 30*time.Second)
 	srv.registerDefaultUpstreamProviders()

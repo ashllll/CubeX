@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/zyeyefyass/CubeX/internal/host"
-	"github.com/zyeyefyass/CubeX/internal/ikuai"
 	"github.com/zyeyefyass/CubeX/internal/netenv"
-	"github.com/zyeyefyass/CubeX/internal/openwrt"
 	"github.com/zyeyefyass/CubeX/internal/ros"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 	"github.com/zyeyefyass/CubeX/internal/security"
@@ -183,14 +181,7 @@ func (s *Server) handleSecurityRadar(w http.ResponseWriter, r *http.Request) {
 				)
 			}
 		} else if isIKuai && hostCfg.Host != "" {
-			client := ikuai.NewClient(ikuai.Config{
-				Host:     hostCfg.Host,
-				Port:     hostCfg.Port,
-				User:     hostCfg.User,
-				Password: hostCfg.Password,
-			})
-			cubexIP := s.hostMgr.GetOutboundIP(hostCfg.Host)
-			hasRoute, hasDNS, details, err := client.InspectRouting(cubexIP)
+			_, hasRoute, hasDNS, details, err := s.hostMgr.InspectHostLinkage()
 			ts := time.Now().Format("15:04:05")
 			if err == nil {
 				appendHostLinkageItem(
@@ -203,14 +194,7 @@ func (s *Server) handleSecurityRadar(w http.ResponseWriter, r *http.Request) {
 				)
 			}
 		} else if isOpenWrt {
-			client := openwrt.NewClient(openwrt.Config{
-				Host:     hostCfg.Host,
-				Port:     hostCfg.Port,
-				User:     hostCfg.User,
-				Password: hostCfg.Password,
-			})
-			cubexIP := s.hostMgr.GetOutboundIP(hostCfg.Host)
-			hasRoute, hasDNS, details, err := client.InspectRouting(cubexIP)
+			_, hasRoute, hasDNS, details, err := s.hostMgr.InspectHostLinkage()
 			ts := time.Now().Format("15:04:05")
 			if err == nil {
 				appendHostLinkageItem(
@@ -323,71 +307,11 @@ func (s *Server) handleHostPreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	cfg := s.hostMgr.GetConfig()
-	cached := s.hostMgr.GetCachedHostInfo()
-	plat := strings.ToLower(strings.TrimSpace(cfg.PlatformType))
-	if plat == "" || plat == "auto" {
-		if cached != nil && cached.Connected && strings.TrimSpace(cached.PlatformID) != "" {
-			plat = strings.ToLower(strings.TrimSpace(cached.PlatformID))
-		} else if s.rosMgr != nil && s.rosMgr.IsConfigured() {
-			plat = "routeros"
-		}
-	}
 	localIP := detectOutboundIP()
 	if localIP == "" {
 		localIP = "<本机探测IP>"
 	}
-	hasCreds := strings.TrimSpace(cfg.Host) != "" && strings.TrimSpace(cfg.User) != ""
-	var items []string
-	var title, rollbackNote string
-	switch plat {
-	case "routeros":
-		title = "RouterOS v7 主路由联动变更预览"
-		items = []string{
-			fmt.Sprintf("新增/校准静态回指路由：198.18.0.0/15 -> %s（仅分流虚拟地址池走旁路，国内大流量直出）", localIP),
-			fmt.Sprintf("创建/校验独立路由表 table cubex 与 Mangle 标记，不修改原默认网关 (%s)", cfg.Host),
-			fmt.Sprintf("配置 DHCP / DNS 指向 %s 并注册 Netwatch 探针，容器离线毫秒级无缝切回直连", localIP),
-		}
-		rollbackNote = "随时可点击「撤回主路由规则」一键零残留清除全部回指与 Netwatch 联动。"
-	case "ikuai":
-		title = "爱快 iKuai 主路由 Web-RPC 联动预览"
-		items = []string{
-			fmt.Sprintf("通过 Web-RPC 新增静态路由：198.18.0.0/15 -> %s（不改动现有多 WAN 拨号规则）", localIP),
-			fmt.Sprintf("校准 LAN DHCP 首选 DNS 指向 %s，保留默认网关为爱快主路由本身", localIP),
-		}
-		rollbackNote = "随时可点击「撤回主路由规则」自动删除爱快静态路由并恢复原 DHCP DNS。"
-	case "openwrt", "istoreos":
-		title = "OpenWrt / iStoreOS 协同自愈预览"
-		items = []string{
-			fmt.Sprintf("通过 UCI 写入 198.18.0.0/15 静态回指 -> %s", localIP),
-			fmt.Sprintf("配置 dnsmasq 上游转发至 %s（跳过 127.0.0.1 环路），并豁免 nftables Flow Offloading 防断流", localIP),
-		}
-		rollbackNote = "随时可点击「撤回主路由规则」自动恢复原始 dnsmasq 与防火墙配置。"
-	case "generic_router":
-		title = "通用硬路由 SSH 静态回指预览"
-		items = []string{
-			fmt.Sprintf("仅通过 SSH 写入 198.18.0.0/15 -> %s 静态路由表项（不触碰 dnsmasq、防火墙与无线设置）", localIP),
-			fmt.Sprintf("DHCP 首选 DNS 需按 2 步引导在路由器 Web 页手动填入 %s", localIP),
-		}
-		rollbackNote = "支持随时一键「撤回主路由规则」清理该静态路由表项。"
-	default:
-		title = "当前为纯单臂旁路由模式（零改动主路由）"
-		items = []string{
-			"未检测到已填写的主路由管理凭据，CubeX 不会主动访问或修改主路由任何配置。",
-			fmt.Sprintf("若需旁路分流，可按设备把网关/DNS 设为 %s，或在填好主路由凭据后再执行一键联动。", localIP),
-		}
-		rollbackNote = "纯旁路由停用服务即恢复直连，零残留。"
-	}
-	sendJSON(w, map[string]any{
-		"ok":            true,
-		"platform":      plat,
-		"configured":    hasCreds,
-		"local_ip":      localIP,
-		"router_host":   cfg.Host,
-		"title":         title,
-		"items":         items,
-		"rollback_note": rollbackNote,
-	})
+	sendJSON(w, s.hostMgr.PreviewHostLinkWithLocalIP(localIP))
 }
 
 func (s *Server) handleHostInfo(w http.ResponseWriter, r *http.Request) {
@@ -1258,74 +1182,12 @@ func (s *Server) handleHostAutoSetup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	// 1. Check if iKuai Host is active
-	cached := s.hostMgr.GetCachedHostInfo()
-	hostCfg := s.hostMgr.GetConfig()
-	if (cached != nil && cached.PlatformID == "ikuai") || hostCfg.PlatformType == "ikuai" {
-		fwRes, err := s.hostMgr.ApplyFirewall("permissive", true)
-		if err == nil {
-			sendJSON(w, map[string]any{
-				"ok":        true,
-				"host_type": "ikuai",
-				"message":   "爱快 iKuai 原生联动完成：198.18.0.0/15 静态回指路由与 DHCP DNS 已校准生效。",
-				"result":    fwRes,
-			})
-			return
-		}
-	}
-	if (cached != nil && host.IsGenericRouterPlatform(cached.PlatformID)) || host.IsGenericRouterPlatform(hostCfg.PlatformType) {
-		fwRes, err := s.hostMgr.ApplyFirewall("permissive", true)
-		if err == nil {
-			sendJSON(w, map[string]any{
-				"ok":        true,
-				"host_type": "generic_router",
-				"message":   "普通硬路由 SSH 静态回指已生效：198.18.0.0/15 回指路由已写入（未触动 dnsmasq 与防火墙）。",
-				"result":    fwRes,
-			})
-			return
-		}
-	}
-	// 2. Check if ROS is connected
-	if s.rosMgr.IsConnected() {
-		res, err := s.rosMgr.ApplyRouting("")
-		if err == nil {
-			sendJSON(w, map[string]any{
-				"ok":        true,
-				"host_type": "routeros",
-				"message":   "RouterOS 原生联动完成：策略路由与防 DNS 泄露规则已校准生效。",
-				"result":    res,
-			})
-			return
-		}
-	}
-	// 3. Check if Host SSH is connected (Linux/fnOS/PVE)
-	if cached != nil && cached.Connected {
-		fwRes, err := s.hostMgr.ApplyFirewall("permissive", true)
-		if err == nil {
-			sendJSON(w, map[string]any{
-				"ok":        true,
-				"host_type": cached.PlatformID,
-				"message":   fmt.Sprintf("%s 宿主机联动完成：内核数据包转发 (ip_forward=1) 与防火墙放行规则已生效。", cached.OSName),
-				"result":    fwRes,
-			})
-			return
-		}
-	}
-	// 3. Fallback try ROS anyway
-	res, err := s.rosMgr.ApplyRouting("")
-	if err == nil {
-		sendJSON(w, map[string]any{
-			"ok":        true,
-			"host_type": "routeros",
-			"message":   "RouterOS 原生联动已生效。",
-			"result":    res,
-		})
+	res, err := s.hostMgr.AutoSetupHostLink(r.Context())
+	if err != nil {
+		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	sendJSON(w, map[string]any{
-		"ok":    false,
-		"error": "未能自动探测到有效宿主连接。请在「宿主共生」凭据中配置 RouterOS 或宿主机 SSH 凭证后再试。",
-	})
+	sendJSON(w, res)
 }
 
 func (s *Server) handleIkuaiSync(w http.ResponseWriter, r *http.Request) {
@@ -1588,37 +1450,20 @@ func (s *Server) handleOpenWrtInspect(w http.ResponseWriter, r *http.Request) {
 	if cubexIP == "" {
 		cubexIP = detectOutboundIP()
 	}
-	client := openwrt.NewClient(openwrt.Config{
+	resp, err := s.hostMgr.InspectOpenWrtHost(r.Context(), host.HostConfig{
 		Host:     hostIP,
 		Port:     port,
 		User:     user,
 		Password: pass,
-	})
-	sysInfo, probeErr := client.Probe()
-	hasRoute, hasDNS, details, inspectErr := client.InspectRouting(cubexIP)
-	resp := map[string]any{
-		"host_ip":   hostIP,
-		"port":      port,
-		"cubex_ip":  cubexIP,
-		"has_route": hasRoute,
-		"has_dns":   hasDNS,
-		"details":   details,
-		"connected": probeErr == nil || inspectErr == nil,
-	}
-	if sysInfo != nil {
-		resp["hostname"] = sysInfo.Hostname
-		resp["model"] = sysInfo.Model
-		resp["release"] = sysInfo.Release
-		resp["kernel"] = sysInfo.Kernel
-		resp["firewall_ver"] = sysInfo.FirewallVer
-		resp["memory_total_mb"] = sysInfo.MemoryTotalMB
-		resp["memory_free_mb"] = sysInfo.MemoryFreeMB
-	}
-	if probeErr != nil {
-		resp["probe_warning"] = probeErr.Error()
-	}
-	if inspectErr != nil {
-		resp["inspect_warning"] = inspectErr.Error()
+	}, cubexIP)
+	if err != nil {
+		sendJSON(w, map[string]any{
+			"host_ip":  hostIP,
+			"port":     port,
+			"cubex_ip": cubexIP,
+			"error":    err.Error(),
+		})
+		return
 	}
 	sendJSON(w, resp)
 }
@@ -1665,30 +1510,27 @@ func (s *Server) handleOpenWrtApply(w http.ResponseWriter, r *http.Request) {
 	if cubexIP == "" {
 		cubexIP = detectOutboundIP()
 	}
-	client := openwrt.NewClient(openwrt.Config{
+	applyRes, err := s.hostMgr.ApplyOpenWrtHost(r.Context(), host.HostConfig{
 		Host:     hostIP,
 		Port:     port,
 		User:     user,
 		Password: pass,
-	})
-	bypassLogs, err1 := client.ApplyBypass(cubexIP)
-	fwLogs, err2 := client.ApplyFirewall()
-	ipv6Logs, _ := client.ApplyIPv6Hardening()
-	allLogs := append([]string{}, bypassLogs...)
-	allLogs = append(allLogs, fwLogs...)
-	allLogs = append(allLogs, ipv6Logs...)
-	success := (err1 == nil && err2 == nil)
-	errMsg := ""
-	if err1 != nil {
-		errMsg = err1.Error()
-	} else if err2 != nil {
-		errMsg = err2.Error()
+	}, cubexIP)
+	if err != nil {
+		sendJSON(w, map[string]any{
+			"success":  false,
+			"logs":     []string{},
+			"error":    err.Error(),
+			"cubex_ip": cubexIP,
+		})
+		return
 	}
+	success := applyRes.Success
 	resp := map[string]any{
-		"success":  success,
-		"logs":     allLogs,
-		"error":    errMsg,
-		"cubex_ip": cubexIP,
+		"success":  applyRes.Success,
+		"logs":     applyRes.Logs,
+		"error":    applyRes.Error,
+		"cubex_ip": applyRes.CubexIP,
 	}
 	if success {
 		if cc := s.armCommitConfirm(r, req.ConfirmMode, "OpenWrt 旁路路由与防火墙加固", "host_bypass", cubexIP, prevIRJSON, req.TTLSeconds); cc != nil {

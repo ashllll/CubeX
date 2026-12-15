@@ -2,10 +2,9 @@ package host
 
 import (
 	"bytes"
-	"crypto/tls"
+	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"net"
 	"net/http"
 	"os"
@@ -20,9 +19,8 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/zyeyefyass/CubeX/internal/config"
-	"github.com/zyeyefyass/CubeX/internal/ikuai"
 	"github.com/zyeyefyass/CubeX/internal/netenv"
-	"github.com/zyeyefyass/CubeX/internal/openwrt"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
 
@@ -107,16 +105,14 @@ type FirewallResult struct {
 }
 
 // Manager orchestrates host-level system maintenance and Docker companion tasks.
+// Remote host-link operations are delegated to the HostLink module; Manager keeps
+// the stable exported facade and local telemetry/cache access.
 type Manager struct {
 	configFile string
 	mu         sync.RWMutex
 	config     HostConfig
 	cachedInfo *HostInfo
-	// v10.1.1 iKuai data-plane Fail-Open escape state with 60s anti-flap cooldown (credentials stay memory-only)
-	ikuaiEscapeMu     sync.Mutex
-	ikuaiEscaped      bool
-	ikuaiLastEscapeAt time.Time
-	bypassMu          sync.Mutex
+	link       *HostLink
 	// Read-path async probe cache: never block status handlers on an unreachable router.
 	probeCacheMu   sync.Mutex
 	probeCacheInfo *HostInfo
@@ -138,7 +134,64 @@ func NewManager(rootDir string) *Manager {
 		},
 	}
 	m.loadConfig()
+	m.link = m.buildHostLink()
 	return m
+}
+
+func (m *Manager) ensureHostLink() *HostLink {
+	if m.link != nil {
+		return m.link
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.link == nil {
+		m.link = m.buildHostLink()
+	}
+	return m.link
+}
+
+func (m *Manager) localMetricsSnapshot() localMetricsSnapshot {
+	isCt, ctType, locOS, locCores, locLoad, locMemUsed, locMemTotal, locKernel := probeLocalMetrics()
+	return localMetricsSnapshot{
+		IsContainer:   isCt,
+		ContainerType: ctType,
+		OSName:        locOS,
+		CPUCores:      locCores,
+		CPULoad:       locLoad,
+		MemoryUsed:    locMemUsed,
+		MemoryTotal:   locMemTotal,
+		KernelVersion: locKernel,
+	}
+}
+
+func (m *Manager) readROSConfigTarget() (host string, port int, user, password string) {
+	rosFile := filepath.Join(filepath.Dir(m.configFile), "ros-config.json")
+	data, err := os.ReadFile(rosFile)
+	if err != nil {
+		return "", 0, "", ""
+	}
+	var rosCfg map[string]string
+	if json.Unmarshal(data, &rosCfg) != nil || rosCfg["host"] == "" || rosCfg["user"] == "" || rosCfg["user"] == "admin" {
+		return "", 0, "", ""
+	}
+	p, _ := strconv.Atoi(rosCfg["port"])
+	return rosCfg["host"], p, rosCfg["user"], rosCfg["password"]
+}
+
+func (m *Manager) buildHostLink() *HostLink {
+	return newHostLink(HostLinkDeps{
+		GetConfig:           m.GetConfig,
+		GetCached:           m.GetCachedHostInfo,
+		SetCached:           func(info *HostInfo) { m.mu.Lock(); m.cachedInfo = info; m.mu.Unlock() },
+		OutboundIP:          m.GetOutboundIP,
+		DialSSH:             m.getSSHClient,
+		RunCommand:          m.RunCommand,
+		SyncROSConfig:       m.syncToROSConfig,
+		ReadROSConfigTarget: m.readROSConfigTarget,
+		LocalMetrics:        m.localMetricsSnapshot,
+		GOOS:                runtime.GOOS,
+		Now:                 time.Now,
+	})
 }
 
 func NormalizeHostConfigDefaults(cfg HostConfig) HostConfig {
@@ -488,456 +541,9 @@ func parseROSResourcePrint(outStr string) (ver, arch string, cores int, load, me
 	return
 }
 
-func (m *Manager) testRouterOSRest(cfg HostConfig) (map[string]any, error) {
-	var ports []string
-	if cfg.Port > 0 && cfg.Port != 22 {
-		ports = append(ports, strconv.Itoa(cfg.Port))
-	}
-	for _, p := range []string{"80", "443"} {
-		found := false
-		for _, ep := range ports {
-			if ep == p {
-				found = true
-				break
-			}
-		}
-		if !found {
-			ports = append(ports, p)
-		}
-	}
-	transport := &http.Transport{
-		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
-		DisableKeepAlives: true,
-	}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{
-		Timeout:   4 * time.Second,
-		Transport: transport,
-	}
-	var lastErr error
-	for _, p := range ports {
-		scheme := "http"
-		if p == "443" {
-			scheme = "https"
-		}
-		baseURL := fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(cfg.Host, p))
-		url := fmt.Sprintf("%s/rest/system/resource", baseURL)
-		req, err := http.NewRequest(http.MethodGet, url, nil)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		req.SetBasicAuth(cfg.User, cfg.Password)
-		resp, err := client.Do(req)
-		if err != nil {
-			lastErr = fmt.Errorf("无法连接至 RouterOS REST API (端口 %s): %w", p, err)
-			continue
-		}
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			_ = resp.Body.Close()
-			return nil, fmt.Errorf("RouterOS 鉴权失败: 用户名或密码错误 (HTTP %d Unauthorized)", resp.StatusCode)
-		}
-		if resp.StatusCode >= 400 {
-			_ = resp.Body.Close()
-			lastErr = fmt.Errorf("RouterOS 返回错误状态 (HTTP %d)", resp.StatusCode)
-			continue
-		}
-		defer resp.Body.Close()
-		var res struct {
-			Platform         string `json:"platform"`
-			ArchitectureName string `json:"architecture-name"`
-			BoardName        string `json:"board-name"`
-			Version          string `json:"version"`
-			CpuCount         string `json:"cpu-count"`
-			CpuLoad          string `json:"cpu-load"`
-			TotalMemory      string `json:"total-memory"`
-			FreeMemory       string `json:"free-memory"`
-			Uptime           string `json:"uptime"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&res); err == nil && (res.Platform == "MikroTik" || res.Version != "") {
-			cores, _ := strconv.Atoi(res.CpuCount)
-			if cores <= 0 {
-				cores = 1
-			}
-			var totalMB, freeMB float64
-			memTotalStr := ""
-			if totalBytes, err := strconv.ParseFloat(res.TotalMemory, 64); err == nil {
-				if totalBytes > 1000000 {
-					totalMB = totalBytes / 1024 / 1024
-				} else {
-					totalMB = totalBytes
-				}
-				memTotalStr = fmt.Sprintf("%.0fMiB", totalMB)
-			}
-			if freeBytes, err := strconv.ParseFloat(res.FreeMemory, 64); err == nil {
-				if freeBytes > 1000000 {
-					freeMB = freeBytes / 1024 / 1024
-				} else {
-					freeMB = freeBytes
-				}
-			}
-			memUsedStr := ""
-			if totalMB > 0 && freeMB > 0 {
-				used := totalMB - freeMB
-				if used < 0 {
-					used = 0
-				}
-				memUsedStr = fmt.Sprintf("%.0fMiB", used)
-			}
-			loadStr := ""
-			if res.CpuLoad != "" {
-				loadStr = res.CpuLoad + "%"
-			}
-			result := map[string]any{
-				"ok":                  true,
-				"connected":           true,
-				"os_pretty":           fmt.Sprintf("MikroTik RouterOS %s", res.Version),
-				"os_name":             "MikroTik RouterOS",
-				"arch":                res.ArchitectureName,
-				"platform_id":         "routeros",
-				"ip_forward":          true,
-				"kernel":              res.Version,
-				"cpu_cores":           cores,
-				"cpu_load":            loadStr,
-				"memory_used":         memUsedStr,
-				"memory_total":        memTotalStr,
-				"uptime":              res.Uptime,
-				"firewall_configured": true,
-			}
-			isCt, ctType, locOS, locCores, locLoad, locMemUsed, locMemTotal, locKernel := probeLocalMetrics()
-			hInfo := &HostInfo{
-				Connected:          true,
-				OSName:             fmt.Sprintf("MikroTik RouterOS %s", res.Version),
-				PlatformID:         "routeros",
-				KernelVersion:      res.Version,
-				Arch:               res.ArchitectureName,
-				HostName:           res.BoardName,
-				Uptime:             res.Uptime,
-				IPForward:          true,
-				FirewallConfigured: true,
-				LinkedGateway:      fmt.Sprintf("MikroTik RouterOS %s", res.Version),
-				GatewayMemoryUsed:  memUsedStr,
-				GatewayMemoryTotal: memTotalStr,
-				IsContainer:        isCt,
-				ContainerType:      ctType,
-				LocalOSName:        locOS,
-				CPUCores:           cores,
-				CPULoad:            loadStr,
-				MemoryUsed:         memUsedStr,
-				MemoryTotal:        memTotalStr,
-			}
-			if isCt {
-				if memUsedStr != "" && memTotalStr != "" {
-					// Propagate true physical host gateway telemetry
-					hInfo.MemoryUsed = memUsedStr
-					hInfo.MemoryTotal = memTotalStr
-					hInfo.CPUCores = cores
-					hInfo.CPULoad = loadStr
-				} else {
-					hInfo.CPUCores = locCores
-					hInfo.CPULoad = locLoad
-					hInfo.MemoryUsed = locMemUsed
-					hInfo.MemoryTotal = locMemTotal
-				}
-				if locKernel != "" {
-					hInfo.KernelVersion = locKernel
-				}
-			} else {
-				hInfo.KernelVersion = fmt.Sprintf("RouterOS v%s", res.Version)
-			}
-			wanList := probeRouterOSWANList(client, baseURL, cfg.User, cfg.Password)
-			hInfo.WANList = wanList
-			hInfo.MultiWANEnabled = len(wanList) >= 2
-			m.mu.Lock()
-			m.cachedInfo = hInfo
-			m.mu.Unlock()
-			return result, nil
-		}
-	}
-	if lastErr != nil {
-		return nil, lastErr
-	}
-	return nil, fmt.Errorf("RouterOS REST API 连接失败 (尝试端口 80/443)")
-}
-
-func (m *Manager) testIKuaiRPC(cfg HostConfig) (map[string]any, error) {
-	ports := []int{80, 443}
-	if cfg.Port > 0 && cfg.Port != 22 {
-		ports = []int{cfg.Port, 80, 443}
-	}
-	for _, p := range ports {
-		client := ikuai.NewClient(ikuai.Config{
-			Host:     cfg.Host,
-			Port:     p,
-			User:     cfg.User,
-			Password: cfg.Password,
-		})
-		stat, err := client.GetSysStat()
-		if err == nil && stat != nil {
-			result := map[string]any{
-				"ok":                  true,
-				"connected":           true,
-				"os_pretty":           fmt.Sprintf("爱快 iKuai %s", stat.Version),
-				"os_name":             "爱快 iKuai 企业级路由",
-				"arch":                stat.Arch,
-				"platform_id":         "ikuai",
-				"ip_forward":          true,
-				"kernel":              stat.Version,
-				"hostname":            stat.SysName,
-				"uptime":              stat.Uptime,
-				"cpu_cores":           4,
-				"cpu_load":            stat.CPULoad,
-				"memory_used":         stat.MemoryUsed,
-				"memory_total":        stat.MemoryTot,
-				"firewall_configured": true,
-			}
-			m.mu.Lock()
-			m.cachedInfo = &HostInfo{
-				Connected:          true,
-				OSName:             fmt.Sprintf("爱快 iKuai %s", stat.Version),
-				PlatformID:         "ikuai",
-				KernelVersion:      stat.Version,
-				Arch:               stat.Arch,
-				HostName:           stat.SysName,
-				Uptime:             stat.Uptime,
-				IPForward:          true,
-				FirewallConfigured: true,
-				CPUCores:           4,
-				CPULoad:            stat.CPULoad,
-				MemoryUsed:         stat.MemoryUsed,
-				MemoryTotal:        stat.MemoryTot,
-				LinkedGateway:      fmt.Sprintf("爱快 iKuai %s", stat.Version),
-			}
-			m.mu.Unlock()
-			return result, nil
-		}
-	}
-	return nil, fmt.Errorf("爱快 iKuai Web-RPC 连接失败 (尝试端口 80/443)")
-}
-
-func (m *Manager) testOpenWrt(cfg HostConfig) (map[string]any, error) {
-	ports := []int{80, 443, 22}
-	if cfg.Port > 0 {
-		ports = []int{cfg.Port, 80, 443, 22}
-	}
-	var lastErr error
-	for _, p := range ports {
-		client := openwrt.NewClient(openwrt.Config{
-			Host:     cfg.Host,
-			Port:     p,
-			User:     cfg.User,
-			Password: cfg.Password,
-		})
-		info, err := client.Probe()
-		if err == nil && info != nil {
-			result := map[string]any{
-				"ok":                  true,
-				"connected":           true,
-				"os_pretty":           info.Release,
-				"os_name":             "OpenWrt 智能路由",
-				"arch":                "amd64",
-				"platform_id":         "openwrt",
-				"ip_forward":          true,
-				"kernel":              info.Kernel,
-				"hostname":            info.Hostname,
-				"model":               info.Model,
-				"firewall_configured": true,
-				"firewall_ver":        info.FirewallVer,
-				"memory_total":        info.MemoryTotalMB,
-				"memory_free":         info.MemoryFreeMB,
-			}
-			m.mu.Lock()
-			m.cachedInfo = &HostInfo{
-				Connected:          true,
-				OSName:             info.Release,
-				PlatformID:         "openwrt",
-				KernelVersion:      info.Kernel,
-				Arch:               "amd64",
-				HostName:           info.Hostname,
-				IPForward:          true,
-				FirewallConfigured: true,
-				LinkedGateway:      info.Release,
-			}
-			m.mu.Unlock()
-			return result, nil
-		}
-		lastErr = err
-	}
-	if lastErr != nil {
-		return nil, fmt.Errorf("OpenWrt 连接失败: %w", lastErr)
-	}
-	return nil, fmt.Errorf("OpenWrt 连接失败: 无法通过 UBUS / SSH 访问")
-}
-
-func (m *Manager) testSSHClientSession(client *ssh.Client, cfg HostConfig) (map[string]any, error) {
-	// 1. Try RouterOS CLI first
-	session, err := client.NewSession()
-	if err == nil {
-		var b bytes.Buffer
-		session.Stdout = &b
-		session.Stderr = &b
-		rErr := session.Run("/system/resource/print")
-		session.Close()
-		outStr := b.String()
-		if rErr == nil && (strings.Contains(outStr, "platform: MikroTik") || strings.Contains(outStr, "version:") || strings.Contains(outStr, "uptime:")) {
-			ver, arch, cores, load, memUsed, memTotal := parseROSResourcePrint(outStr)
-			res := map[string]any{
-				"ok":                  true,
-				"connected":           true,
-				"os_pretty":           fmt.Sprintf("MikroTik RouterOS %s", ver),
-				"os_name":             "MikroTik RouterOS",
-				"arch":                arch,
-				"platform_id":         "routeros",
-				"ip_forward":          true,
-				"kernel":              ver,
-				"cpu_cores":           cores,
-				"cpu_load":            load,
-				"memory_used":         memUsed,
-				"memory_total":        memTotal,
-				"firewall_configured": true,
-			}
-			_ = m.syncToROSConfig(cfg)
-			m.mu.Lock()
-			m.cachedInfo = &HostInfo{
-				Connected:          true,
-				OSName:             fmt.Sprintf("MikroTik RouterOS %s", ver),
-				PlatformID:         "routeros",
-				KernelVersion:      ver,
-				Arch:               arch,
-				IPForward:          true,
-				FirewallConfigured: true,
-				CPUCores:           cores,
-				CPULoad:            load,
-				MemoryUsed:         memUsed,
-				MemoryTotal:        memTotal,
-				LinkedGateway:      fmt.Sprintf("MikroTik RouterOS %s", ver),
-			}
-			m.mu.Unlock()
-			return res, nil
-		}
-	}
-	// 2. Linux OS probing fallback
-	session2, err := client.NewSession()
-	if err != nil {
-		return map[string]any{
-			"ok":        true,
-			"connected": true,
-			"os_name":   "Linux Host",
-			"arch":      "unknown",
-		}, nil
-	}
-	defer session2.Close()
-	var b2 bytes.Buffer
-	session2.Stdout = &b2
-	_ = session2.Run("cat /etc/issue 2>/dev/null; cat /etc/os-release 2>/dev/null; uname -r; uname -m")
-	osName, platID := parseOSRelease(b2.String())
-	arch := "amd64"
-	for _, l := range strings.Split(b2.String(), "\n") {
-		l = strings.TrimSpace(l)
-		if l == "x86_64" || l == "aarch64" || l == "arm64" {
-			arch = l
-		}
-	}
-	return map[string]any{
-		"ok":          true,
-		"connected":   true,
-		"os_pretty":   osName,
-		"os_name":     osName,
-		"platform_id": platID,
-		"arch":        arch,
-		"ip_forward":  true,
-	}, nil
-}
-
-func isSelfLANIP(host string) bool {
-	trimmed := strings.TrimSpace(host)
-	ip := net.ParseIP(trimmed)
-	if ip == nil || ip.IsLoopback() {
-		return false
-	}
-	addrs, err := net.InterfaceAddrs()
-	if err == nil {
-		for _, addr := range addrs {
-			if ipNet, ok := addr.(*net.IPNet); ok {
-				if !ipNet.IP.IsLoopback() && ipNet.IP.Equal(ip) {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
 // TestSSH tests the host credentials, auto-detecting MikroTik RouterOS REST API, iKuai Web-RPC, or standard Linux SSH.
 func (m *Manager) TestSSH(cfg HostConfig) (map[string]any, error) {
-	// 0. Defense: Verify user is not inadvertently targeting CubeX's own container IP
-	if isSelfLANIP(cfg.Host) {
-		return nil, fmt.Errorf("检测到输入的 IP (%s) 为 CubeX 容器/本机自身 IP！此处必须填写上级主路由的管理 IP (例如主路由的真实 LAN IP，如 192.168.88.1 或当前网关)，切勿填写 CubeX 自身 IP", cfg.Host)
-	}
-	if normPort, err := ValidateHostPortForPlatform(cfg.PlatformType, cfg.Port); err != nil {
-		return nil, err
-	} else {
-		cfg.Port = normPort
-	}
-	// 1. If explicitly set to ikuai, openwrt, or generic_router, test directly
-	if cfg.PlatformType == "ikuai" {
-		return m.testIKuaiRPC(cfg)
-	}
-	if cfg.PlatformType == "openwrt" {
-		return m.testOpenWrt(cfg)
-	}
-	if IsGenericRouterPlatform(cfg.PlatformType) {
-		return m.testGenericRouterSSH(cfg)
-	}
-	// 2. If port is 80 or 443, or platform is explicitly routeros: this is an HTTP / REST API port!
-	if cfg.Port == 80 || cfg.Port == 443 || cfg.PlatformType == "routeros" {
-		// Priority 1: RouterOS REST API
-		restRes, restErr := m.testRouterOSRest(cfg)
-		if restErr == nil && restRes != nil {
-			_ = m.syncToROSConfig(cfg)
-			return restRes, nil
-		}
-		if cfg.PlatformType == "routeros" {
-			return nil, fmt.Errorf("RouterOS REST API 连接失败 (端口 %d): %w", cfg.Port, restErr)
-		}
-		// Priority 2: iKuai Web-RPC (on port 80/443, supporting 3.x and 4.0+)
-		ikRes, ikErr := m.testIKuaiRPC(cfg)
-		if ikErr == nil && ikRes != nil {
-			return ikRes, nil
-		}
-		// Priority 3: OpenWrt (UBUS / HTTP on port 80/443)
-		owRes, owErr := m.testOpenWrt(cfg)
-		if owErr == nil && owRes != nil {
-			return owRes, nil
-		}
-		// Fallback: Check if SSH port 22 is open on that host
-		sshCfg := cfg
-		sshCfg.Port = 22
-		if client, err := m.getSSHClient(sshCfg); err == nil {
-			defer client.Close()
-			return m.testSSHClientSession(client, sshCfg)
-		}
-		// Comprehensive auto-detection error message
-		return nil, fmt.Errorf("无法连接至主路由 %s:%d (已自动探测 RouterOS / 爱快 / OpenWrt 均未通过认证)。请检查主路由 IP 是否正确、管理密码是否输入准确，以及主路由是否开放了 Web/API 端口 (爱快排查:%v)", cfg.Host, cfg.Port, ikErr)
-	}
-	// 3. Port 22 or standard SSH
-	client, err := m.getSSHClient(cfg)
-	if err != nil {
-		// Fallback 1: RouterOS REST API check (port 80 / 443)
-		if restRes, restErr := m.testRouterOSRest(cfg); restErr == nil && restRes != nil {
-			_ = m.syncToROSConfig(cfg)
-			return restRes, nil
-		} else if restErr != nil && strings.Contains(restErr.Error(), "鉴权失败") {
-			return nil, restErr
-		}
-		// Fallback 2: iKuai Web-RPC check (port 80 / 443)
-		if ikRes, ikErr := m.testIKuaiRPC(cfg); ikErr == nil && ikRes != nil {
-			return ikRes, nil
-		}
-		return nil, fmt.Errorf("宿主 SSH 连接失败 (端口 %d): %w", cfg.Port, err)
-	}
-	defer client.Close()
-	return m.testSSHClientSession(client, cfg)
+	return m.ensureHostLink().Test(context.Background(), cfg)
 }
 
 func (m *Manager) syncToROSConfig(cfg HostConfig) error {
@@ -1006,260 +612,40 @@ func runSSHSessionWithTimeout(session interface {
 
 // ProbeHost telemetry inspects the host OS, kernel, network, and firewall status.
 func (m *Manager) ProbeHost() (*HostInfo, error) {
-	m.mu.RLock()
-	cfg := m.config
-	m.mu.RUnlock()
+	cfg := m.GetConfig()
+	metrics := m.localMetricsSnapshot()
 	info := &HostInfo{
-		PlatformID: "linux",
-		OSName:     "Linux Host",
+		PlatformID:      "linux",
+		OSName:          "Linux Host",
+		IsContainer:     metrics.IsContainer,
+		ContainerType:   metrics.ContainerType,
+		LocalOSName:     metrics.OSName,
+		CPUCores:        metrics.CPUCores,
+		CPULoad:         metrics.CPULoad,
+		MemoryUsed:      metrics.MemoryUsed,
+		MemoryTotal:     metrics.MemoryTotal,
+		KernelVersion:   metrics.KernelVersion,
+		Arch:            runtime.GOARCH,
+		LocalPlatformID: "",
+		LocalArch:       "",
 	}
-	targetHost := cfg.Host
-	targetPort := cfg.Port
-	targetUser := cfg.User
-	targetPass := cfg.Password
-	if targetHost == "" {
-		rosFile := filepath.Join(filepath.Dir(m.configFile), "ros-config.json")
-		if data, err := os.ReadFile(rosFile); err == nil {
-			var rosCfg map[string]string
-			if json.Unmarshal(data, &rosCfg) == nil && rosCfg["host"] != "" && rosCfg["user"] != "" && rosCfg["user"] != "admin" {
-				targetHost = rosCfg["host"]
-				targetUser = rosCfg["user"]
-				targetPass = rosCfg["password"]
-				if p, err := strconv.Atoi(rosCfg["port"]); err == nil && p > 0 {
-					targetPort = p
-				}
-			}
-		}
-	}
-	// Probe local machine/container hardware metrics first
-	isCt, ctType, locOS, locCores, locLoad, locMemUsed, locMemTotal, locKernel := probeLocalMetrics()
-	info.IsContainer = isCt
-	info.ContainerType = ctType
-	info.LocalOSName = locOS
-	info.CPUCores = locCores
-	info.CPULoad = locLoad
-	info.MemoryUsed = locMemUsed
-	info.MemoryTotal = locMemTotal
-	info.Arch = runtime.GOARCH
 	if info.Arch == "amd64" {
 		info.Arch = "x86_64"
 	}
-	if locKernel != "" {
-		info.KernelVersion = locKernel
+	remote, err := m.ensureHostLink().ProbeRemote(context.Background(), cfg, info)
+	if err != nil {
+		if remote == nil {
+			return info, err
+		}
+		return remote, err
 	}
-	if cfg.Enabled && targetHost != "" && targetUser != "" {
-		hostCfg := HostConfig{Host: targetHost, Port: targetPort, User: targetUser, Password: targetPass, PlatformType: cfg.PlatformType}
-		// If explicitly set to ikuai, probe iKuai Web-RPC
-		if cfg.PlatformType == "ikuai" {
-			if ikRes, err := m.testIKuaiRPC(hostCfg); err == nil && ikRes != nil {
-				m.mu.RLock()
-				defer m.mu.RUnlock()
-				return m.cachedInfo, nil
-			}
-		}
-		// If explicitly set to openwrt, probe OpenWrt
-		if cfg.PlatformType == "openwrt" {
-			if owRes, err := m.testOpenWrt(hostCfg); err == nil && owRes != nil {
-				m.mu.RLock()
-				defer m.mu.RUnlock()
-				return m.cachedInfo, nil
-			}
-		}
-		// If explicitly set to generic_router, probe via SSH
-		if IsGenericRouterPlatform(cfg.PlatformType) {
-			if _, err := m.testGenericRouterSSH(hostCfg); err == nil {
-				m.mu.RLock()
-				defer m.mu.RUnlock()
-				return m.cachedInfo, nil
-			}
-		}
-		// Priority 1: RouterOS REST API
-		if restRes, err := m.testRouterOSRest(hostCfg); err == nil && restRes != nil {
-			osPretty, _ := restRes["os_pretty"].(string)
-			kernelVer, _ := restRes["kernel"].(string)
-			info.Connected = true
-			info.PlatformID = "routeros"
-			info.OSName = osPretty
-			if !isCt || locKernel == "" {
-				info.KernelVersion = fmt.Sprintf("RouterOS v%s", kernelVer)
-			} else {
-				info.KernelVersion = locKernel
-			}
-			if a, ok := restRes["arch"].(string); ok && a != "" {
-				info.Arch = a
-			}
-			info.IPForward = true
-			info.FirewallConfigured = true
-			info.LinkedGateway = osPretty
-			if u, ok := restRes["memory_used"].(string); ok {
-				info.GatewayMemoryUsed = u
-			}
-			if t, ok := restRes["memory_total"].(string); ok {
-				info.GatewayMemoryTotal = t
-			}
-			// Always propagate linked host CPU load & cores so UI reflects real host telemetry
-			if c, ok := restRes["cpu_cores"].(int); ok && c > 0 {
-				info.CPUCores = c
-			}
-			if l, ok := restRes["cpu_load"].(string); ok && l != "" {
-				info.CPULoad = l
-			}
-			// Always propagate real physical host gateway memory
-			if u, ok := restRes["memory_used"].(string); ok && u != "" {
-				info.MemoryUsed = u
-			}
-			if t, ok := restRes["memory_total"].(string); ok && t != "" {
-				info.MemoryTotal = t
-			}
-			m.mu.Lock()
-			m.cachedInfo = info
-			m.mu.Unlock()
-			return info, nil
-		}
-		// Priority 2: iKuai Web-RPC (on port 80/443)
-		if ikRes, err := m.testIKuaiRPC(hostCfg); err == nil && ikRes != nil {
-			m.mu.RLock()
-			defer m.mu.RUnlock()
-			return m.cachedInfo, nil
-		}
-		// Priority 3: OpenWrt (on port 80/443, guard against explicit Linux/fnOS/PVE)
-		if hostCfg.PlatformType != "fnos" && hostCfg.PlatformType != "linux" && hostCfg.PlatformType != "pve" {
-			if owRes, err := m.testOpenWrt(hostCfg); err == nil && owRes != nil {
-				m.mu.RLock()
-				defer m.mu.RUnlock()
-				return m.cachedInfo, nil
-			}
-		}
-	}
-	if !cfg.Enabled || cfg.Host == "" {
-		// Attempt local container detection
+	if remote == nil {
+		// No linked remote gateway is configured/configured host is empty: local container fallback.
 		info.OSName = m.detectLocalHost()
 		info.PlatformID = m.detectLocalPlatformID(info.OSName)
 		return info, nil
 	}
-	client, err := m.getSSHClient(cfg)
-	if err != nil {
-		info.RawError = err.Error()
-		return info, err
-	}
-	defer client.Close()
-	info.Connected = true
-	// 0. RouterOS Probing & Telemetry
-	if session, err := client.NewSession(); err == nil {
-		var out bytes.Buffer
-		session.Stdout = &out
-		session.Stderr = &out
-		_ = session.Run("/system/resource/print")
-		session.Close()
-		outStr := out.String()
-		if strings.Contains(outStr, "platform: MikroTik") || strings.Contains(outStr, "architecture-name:") || strings.Contains(outStr, "version:") {
-			info.OSName = "MikroTik RouterOS"
-			info.PlatformID = "routeros"
-			info.IPForward = true
-			info.FirewallConfigured = true
-			var totalMemNum, freeMemNum float64
-			for _, line := range strings.Split(outStr, "\n") {
-				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, "version:") {
-					ver := strings.TrimSpace(strings.TrimPrefix(line, "version:"))
-					info.KernelVersion = ver
-					info.OSName = fmt.Sprintf("MikroTik RouterOS %s", ver)
-				}
-				if strings.HasPrefix(line, "architecture-name:") {
-					info.Arch = strings.TrimSpace(strings.TrimPrefix(line, "architecture-name:"))
-				}
-				if strings.HasPrefix(line, "board-name:") {
-					info.HostName = strings.TrimSpace(strings.TrimPrefix(line, "board-name:"))
-				}
-				if strings.HasPrefix(line, "cpu-count:") {
-					cStr := strings.TrimSpace(strings.TrimPrefix(line, "cpu-count:"))
-					info.CPUCores, _ = strconv.Atoi(cStr)
-				}
-				if strings.HasPrefix(line, "cpu-load:") {
-					info.CPULoad = strings.TrimSpace(strings.TrimPrefix(line, "cpu-load:"))
-				}
-				if strings.HasPrefix(line, "total-memory:") {
-					info.MemoryTotal = strings.TrimSpace(strings.TrimPrefix(line, "total-memory:"))
-					if strings.HasSuffix(info.MemoryTotal, "MiB") {
-						totalMemNum, _ = strconv.ParseFloat(strings.TrimSuffix(info.MemoryTotal, "MiB"), 64)
-					}
-				}
-				if strings.HasPrefix(line, "free-memory:") {
-					freeStr := strings.TrimSpace(strings.TrimPrefix(line, "free-memory:"))
-					if strings.HasSuffix(freeStr, "MiB") {
-						freeMemNum, _ = strconv.ParseFloat(strings.TrimSuffix(freeStr, "MiB"), 64)
-					}
-				}
-				if strings.HasPrefix(line, "uptime:") {
-					info.Uptime = strings.TrimSpace(strings.TrimPrefix(line, "uptime:"))
-				}
-			}
-			if totalMemNum > 0 && freeMemNum > 0 {
-				used := totalMemNum - freeMemNum
-				info.MemoryUsed = fmt.Sprintf("%.0fMiB", used)
-			}
-			if info.CPUCores == 0 {
-				info.CPUCores = 1
-			}
-			m.mu.Lock()
-			m.cachedInfo = info
-			m.mu.Unlock()
-			return info, nil
-		}
-	}
-	// 1. Check OS release
-	if session, err := client.NewSession(); err == nil {
-		var out bytes.Buffer
-		session.Stdout = &out
-		_ = session.Run("cat /etc/issue 2>/dev/null; cat /etc/os-release 2>/dev/null; uname -r")
-		session.Close()
-		info.OSName, info.PlatformID = parseOSRelease(out.String())
-	}
-	// 2. Check Kernel & Arch & Hostname
-	if session, err := client.NewSession(); err == nil {
-		var out bytes.Buffer
-		session.Stdout = &out
-		_ = session.Run("uname -r; uname -m; hostname")
-		session.Close()
-		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-		if len(lines) >= 1 {
-			info.KernelVersion = strings.TrimSpace(lines[0])
-		}
-		if len(lines) >= 2 {
-			info.Arch = strings.TrimSpace(lines[1])
-		}
-		if len(lines) >= 3 {
-			info.HostName = strings.TrimSpace(lines[2])
-		}
-	}
-	// 3. Check uptime
-	if session, err := client.NewSession(); err == nil {
-		var out bytes.Buffer
-		session.Stdout = &out
-		_ = session.Run("uptime -p 2>/dev/null || cat /proc/uptime")
-		session.Close()
-		info.Uptime = strings.TrimSpace(out.String())
-	}
-	// 4. Check IP Forward
-	if session, err := client.NewSession(); err == nil {
-		var out bytes.Buffer
-		session.Stdout = &out
-		_ = session.Run("cat /proc/sys/net/ipv4/ip_forward")
-		session.Close()
-		info.IPForward = strings.TrimSpace(out.String()) == "1"
-	}
-	// 6. Check Firewall iptables rule for 2026 TCP
-	if session, err := client.NewSession(); err == nil {
-		var out bytes.Buffer
-		session.Stdout = &out
-		_ = session.Run(wrapSudo("iptables -L INPUT -n 2>/dev/null | grep 2026", cfg.User, cfg.Password))
-		session.Close()
-		info.FirewallConfigured = strings.Contains(out.String(), "2026")
-	}
-	m.mu.Lock()
-	m.cachedInfo = info
-	m.mu.Unlock()
-	return info, nil
+	return remote, nil
 }
 
 // GetOutboundIP attempts to discover the local IP of the container/host used to reach target host.
@@ -1280,304 +666,80 @@ func (m *Manager) GetOutboundIP(targetHost string) string {
 // Supported modes: "permissive" (default, recommended for novices) and "strict" (least privilege).
 // If enablePenetration is false, pure LAN bypass is preserved with zero open external ports.
 func (m *Manager) ApplyFirewall(mode string, enablePenetration bool) (*FirewallResult, error) {
-	m.mu.RLock()
-	cfg := m.config
-	cached := m.cachedInfo
-	m.mu.RUnlock()
-	if cached == nil && cfg.Enabled && cfg.Host != "" {
-		cached, _ = m.ProbeHost()
-	}
-	// 1. If currently connected host is RouterOS, guide user to ROS configuration
-	if cached != nil && cached.PlatformID == "routeros" && cfg.Host != "" {
-		return nil, fmt.Errorf("当前连接的宿主为 MikroTik RouterOS（无需 iptables）。请直接使用【一键巡检 ROS 配置及全量重新配置】。若宿主机为独立 Linux / 飞牛 NAS，请在【宿主共生凭据】中填入其 SSH 凭据")
-	}
-	// 1.1 If currently connected host is iKuai, execute iKuai bypass orchestration
-	if ((cached != nil && cached.PlatformID == "ikuai") || cfg.PlatformType == "ikuai") && cfg.Host != "" {
-		client := ikuai.NewClient(ikuai.Config{
-			Host:     cfg.Host,
-			Port:     cfg.Port,
-			User:     cfg.User,
-			Password: cfg.Password,
-		})
-		cubexIP := m.GetOutboundIP(cfg.Host)
-		logs, err := client.ApplyBypass(cubexIP)
-		if err != nil {
-			return nil, fmt.Errorf("爱快一键自愈与加固失败: %w", err)
-		}
-		return &FirewallResult{
-			Success: true,
-			Logs:    append([]string{"[IKUAI] 成功连接爱快主路由 Web-RPC", fmt.Sprintf("[IKUAI] 探测到 CubeX 宿主直连 IP 为: %s", cubexIP), "[IKUAI] 下发 Fake-IP 回指与 DHCP DNS 联动配置"}, logs...),
-		}, nil
-	}
-	// 1.2 If currently connected host is OpenWrt, execute OpenWrt bypass orchestration
-	if ((cached != nil && cached.PlatformID == "openwrt") || cfg.PlatformType == "openwrt") && cfg.Host != "" {
-		client := openwrt.NewClient(openwrt.Config{
-			Host:     cfg.Host,
-			Port:     cfg.Port,
-			User:     cfg.User,
-			Password: cfg.Password,
-		})
-		cubexIP := m.GetOutboundIP(cfg.Host)
-		logs, err := client.ApplyBypass(cubexIP)
-		if err != nil {
-			return nil, fmt.Errorf("OpenWrt 一键自愈与加固失败: %w", err)
-		}
-		fwLogs, fwErr := client.ApplyFirewall()
-		if fwErr == nil {
-			logs = append(logs, fwLogs...)
-		} else {
-			logs = append(logs, fmt.Sprintf("[OPENWRT] ⚠️ 防火墙规则附加警告: %v", fwErr))
-		}
-		return &FirewallResult{
-			Success: true,
-			Logs:    append([]string{"[OPENWRT] 成功连接 OpenWrt 主路由", fmt.Sprintf("[OPENWRT] 探测到 CubeX 宿主直连 IP 为: %s", cubexIP), "[OPENWRT] 下发 Fake-IP 回指、DHCP Option 6 引导与毫秒逃生看门狗配置"}, logs...),
-		}, nil
-	}
-	// 1.3 Generic / Xiaomi Linux router via SSH: ONLY manage 198.18.0.0/15 static route & UCI cubex_fakeip (never touch dnsmasq/firewall/network reload)
-	if ((cached != nil && IsGenericRouterPlatform(cached.PlatformID)) || IsGenericRouterPlatform(cfg.PlatformType)) && cfg.Host != "" {
-		logs, err := m.applyGenericRouterStaticRouteSSH(cfg)
-		if err != nil {
-			return nil, fmt.Errorf("普通硬路由 SSH 静态回指下发失败: %w", err)
-		}
-		return &FirewallResult{
-			Success: true,
-			Logs:    logs,
-		}, nil
-	}
-	mode = strings.ToLower(strings.TrimSpace(mode))
-	if mode != "strict" {
-		mode = "permissive"
-	}
-	res := &FirewallResult{Success: false, Logs: []string{}}
-	var commands []struct {
-		desc string
-		cmd  string
-	}
-	if mode == "permissive" {
-		commands = append(commands,
-			struct {
-				desc string
-				cmd  string
-			}{"开启并持久化 Linux 内核 IPv4 转发与反非对称参数 (兼容 Debian 13 sysctl.d)", "sysctl -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2 net.ipv4.conf.all.send_redirects=0 net.ipv4.conf.default.send_redirects=0 2>/dev/null || sysctl -w net.ipv4.ip_forward=1; mkdir -p /etc/sysctl.d && printf 'net.ipv4.ip_forward=1\\nnet.ipv4.conf.all.rp_filter=2\\nnet.ipv4.conf.default.rp_filter=2\\nnet.ipv4.conf.all.send_redirects=0\\nnet.ipv4.conf.default.send_redirects=0\\n' > /etc/sysctl.d/99-cubex.conf && ([ ! -f /etc/sysctl.conf ] || grep -q '^net.ipv4.ip_forward=1' /etc/sysctl.conf || echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf)"},
-			struct {
-				desc string
-				cmd  string
-			}{"开启全网卡转发 (conf.all.forwarding)", "sysctl -w net.ipv4.conf.all.forwarding=1 2>/dev/null || true"},
-			struct {
-				desc string
-				cmd  string
-			}{"放行 FORWARD 转发链默认策略 (ACCEPT)", "iptables -P FORWARD ACCEPT"},
-			struct {
-				desc string
-				cmd  string
-			}{"置顶放行 FORWARD 数据链", "iptables -C FORWARD -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -j ACCEPT"},
-			struct {
-				desc string
-				cmd  string
-			}{"前置 PREROUTING 内网直连白名单 (降低 Linux/飞牛单臂 CPU 消耗)", "iptables -t mangle -C PREROUTING -d 10.0.0.0/8 -j RETURN 2>/dev/null || iptables -t mangle -I PREROUTING 1 -d 10.0.0.0/8 -j RETURN 2>/dev/null || true; iptables -t mangle -C PREROUTING -d 172.16.0.0/12 -j RETURN 2>/dev/null || iptables -t mangle -I PREROUTING 2 -d 172.16.0.0/12 -j RETURN 2>/dev/null || true; iptables -t mangle -C PREROUTING -d 192.168.0.0/16 -j RETURN 2>/dev/null || iptables -t mangle -I PREROUTING 3 -d 192.168.0.0/16 -j RETURN 2>/dev/null || true; iptables -t mangle -C PREROUTING -d 127.0.0.0/8 -j RETURN 2>/dev/null || iptables -t mangle -I PREROUTING 4 -d 127.0.0.0/8 -j RETURN 2>/dev/null || true; iptables -t mangle -C PREROUTING -d 224.0.0.0/4 -j RETURN 2>/dev/null || iptables -t mangle -I PREROUTING 5 -d 224.0.0.0/4 -j RETURN 2>/dev/null || true"},
-			struct {
-				desc string
-				cmd  string
-			}{"放行 CubeX Web 面板 TCP 2026 端口", "iptables -C INPUT -p tcp --dport 2026 -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport 2026 -j ACCEPT"},
-			struct {
-				desc string
-				cmd  string
-			}{"注入 TCP MSS Clamping (消除 IP 分片黑洞与丢包，降低首包延迟)", "iptables -t mangle -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu"},
-			struct {
-				desc string
-				cmd  string
-			}{"开启 Linux 内核 TCP Fast Open (0 RTT 握手加速)", "sysctl -w net.ipv4.tcp_fastopen=3 2>/dev/null || true"},
-			struct {
-				desc string
-				cmd  string
-			}{"启用 FQ 队列调度 (防抖动与排队延迟优化)", "sysctl -w net.core.default_qdisc=fq 2>/dev/null || true"},
-			struct {
-				desc string
-				cmd  string
-			}{"千兆/2.5G 内核 Socket 缓冲区与并发连接队列调优", "sysctl -w net.core.rmem_max=67108864 2>/dev/null || true; sysctl -w net.core.wmem_max=67108864 2>/dev/null || true; sysctl -w net.core.rmem_default=262144 2>/dev/null || true; sysctl -w net.core.wmem_default=262144 2>/dev/null || true; sysctl -w net.core.netdev_max_backlog=100000 2>/dev/null || true; sysctl -w net.core.somaxconn=65535 2>/dev/null || true; sysctl -w net.ipv4.tcp_rmem=\"4096 87380 67108864\" 2>/dev/null || true; sysctl -w net.ipv4.tcp_wmem=\"4096 65536 67108864\" 2>/dev/null || true; sysctl -w net.ipv4.tcp_tw_reuse=1 2>/dev/null || true; sysctl -w net.ipv4.tcp_fin_timeout=15 2>/dev/null || true; sysctl -w net.ipv4.ip_local_port_range=\"1024 65535\" 2>/dev/null || true"},
-			struct {
-				desc string
-				cmd  string
-			}{"动态激活网卡硬件分段卸载与接收合并 (GRO/GSO/TSO)", "IFACE=$(ip route show default 2>/dev/null | awk '{print $5}' | head -n1); [ -n \"$IFACE\" ] && ethtool -K \"$IFACE\" gro on gso on tso on rx on tx on 2>/dev/null || true"},
-			struct {
-				desc string
-				cmd  string
-			}{"IPv6 DNS 泄露与硬编码防逃逸 (仅拦截外发 53/853 端口，放行公网合法 IPv6 流量)", "ip6tables -D FORWARD -d 2000::/3 -j REJECT 2>/dev/null || true; ip6tables -C FORWARD -p udp --dport 53 -j REJECT 2>/dev/null || ip6tables -A FORWARD -p udp --dport 53 -j REJECT 2>/dev/null || true; ip6tables -C FORWARD -p tcp --dport 53 -j REJECT 2>/dev/null || ip6tables -A FORWARD -p tcp --dport 53 -j REJECT 2>/dev/null || true; ip6tables -C FORWARD -p tcp --dport 853 -j REJECT 2>/dev/null || ip6tables -A FORWARD -p tcp --dport 853 -j REJECT 2>/dev/null || true; ip6tables -C FORWARD -p udp --dport 853 -j REJECT 2>/dev/null || ip6tables -A FORWARD -p udp --dport 853 -j REJECT 2>/dev/null || true;"},
-		)
-		// Clean up any legacy rules from iptables
-		commands = append(commands,
-			struct {
-				desc string
-				cmd  string
-			}{"清理历史遗留冗余端口与伪装规则", "iptables -D INPUT -p udp --dport 13231 -j ACCEPT 2>/dev/null || true; iptables -D INPUT -p udp --dport 51820 -j ACCEPT 2>/dev/null || true; iptables -t nat -D POSTROUTING -s 10.88.0.0/24 ! -o wg+ -j MASQUERADE 2>/dev/null || true; iptables -D FORWARD -s 10.88.0.0/24 -j ACCEPT 2>/dev/null || true; iptables -D FORWARD -d 10.88.0.0/24 -j ACCEPT 2>/dev/null || true; ip link delete wg0 2>/dev/null || true; ip link delete cubex-wg 2>/dev/null || true"},
-		)
-	} else {
-		// Strict mode
-		commands = append(commands,
-			struct {
-				desc string
-				cmd  string
-			}{"开启并持久化 Linux 内核 IPv4 转发与反非对称参数 (兼容 Debian 13 sysctl.d)", "sysctl -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2 net.ipv4.conf.all.send_redirects=0 net.ipv4.conf.default.send_redirects=0 2>/dev/null || sysctl -w net.ipv4.ip_forward=1; mkdir -p /etc/sysctl.d && printf 'net.ipv4.ip_forward=1\\nnet.ipv4.conf.all.rp_filter=2\\nnet.ipv4.conf.default.rp_filter=2\\nnet.ipv4.conf.all.send_redirects=0\\nnet.ipv4.conf.default.send_redirects=0\\n' > /etc/sysctl.d/99-cubex.conf && ([ ! -f /etc/sysctl.conf ] || grep -q '^net.ipv4.ip_forward=1' /etc/sysctl.conf || echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf)"},
-			struct {
-				desc string
-				cmd  string
-			}{"设置 FORWARD 链默认策略为 DROP (最小特权)", "iptables -P FORWARD DROP"},
-			struct {
-				desc string
-				cmd  string
-			}{"放行 ESTABLISHED,RELATED 状态跟踪连接", "iptables -C FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -C FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -m state --state RELATED,ESTABLISHED -j ACCEPT"},
-			struct {
-				desc string
-				cmd  string
-			}{"放行 RFC1918 私网与 Fake-IP (198.18.0.0/15) 转发", "iptables -C FORWARD -s 192.168.0.0/16 -d 192.168.0.0/16 -j ACCEPT 2>/dev/null || iptables -I FORWARD 2 -s 192.168.0.0/16 -d 192.168.0.0/16 -j ACCEPT; iptables -C FORWARD -s 10.0.0.0/8 -d 10.0.0.0/8 -j ACCEPT 2>/dev/null || iptables -I FORWARD 3 -s 10.0.0.0/8 -d 10.0.0.0/8 -j ACCEPT; iptables -C FORWARD -s 172.16.0.0/12 -d 172.16.0.0/12 -j ACCEPT 2>/dev/null || iptables -I FORWARD 4 -s 172.16.0.0/12 -d 172.16.0.0/12 -j ACCEPT; iptables -C FORWARD -d 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -I FORWARD 5 -d 198.18.0.0/15 -j ACCEPT; iptables -C FORWARD -s 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -I FORWARD 6 -s 198.18.0.0/15 -j ACCEPT"},
-			struct {
-				desc string
-				cmd  string
-			}{"放行 CubeX Web 面板 TCP 2026 端口", "iptables -C INPUT -p tcp --dport 2026 -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport 2026 -j ACCEPT"},
-			struct {
-				desc string
-				cmd  string
-			}{"注入 TCP MSS Clamping (消除 IP 分片黑洞与丢包，降低首包延迟)", "iptables -t mangle -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu"},
-			struct {
-				desc string
-				cmd  string
-			}{"开启 Linux 内核 TCP Fast Open (0 RTT 握手加速)", "sysctl -w net.ipv4.tcp_fastopen=3 2>/dev/null || true"},
-			struct {
-				desc string
-				cmd  string
-			}{"启用 FQ 队列调度 (防抖动与排队延迟优化)", "sysctl -w net.core.default_qdisc=fq 2>/dev/null || true"},
-			struct {
-				desc string
-				cmd  string
-			}{"千兆/2.5G 内核 Socket 缓冲区与并发连接队列调优", "sysctl -w net.core.rmem_max=67108864 2>/dev/null || true; sysctl -w net.core.wmem_max=67108864 2>/dev/null || true; sysctl -w net.core.rmem_default=262144 2>/dev/null || true; sysctl -w net.core.wmem_default=262144 2>/dev/null || true; sysctl -w net.core.netdev_max_backlog=100000 2>/dev/null || true; sysctl -w net.core.somaxconn=65535 2>/dev/null || true; sysctl -w net.ipv4.tcp_rmem=\"4096 87380 67108864\" 2>/dev/null || true; sysctl -w net.ipv4.tcp_wmem=\"4096 65536 67108864\" 2>/dev/null || true; sysctl -w net.ipv4.tcp_tw_reuse=1 2>/dev/null || true; sysctl -w net.ipv4.tcp_fin_timeout=15 2>/dev/null || true; sysctl -w net.ipv4.ip_local_port_range=\"1024 65535\" 2>/dev/null || true"},
-			struct {
-				desc string
-				cmd  string
-			}{"动态激活网卡硬件分段卸载与接收合并 (GRO/GSO/TSO)", "IFACE=$(ip route show default 2>/dev/null | awk '{print $5}' | head -n1); [ -n \"$IFACE\" ] && ethtool -K \"$IFACE\" gro on gso on tso on rx on tx on 2>/dev/null || true"},
-			struct {
-				desc string
-				cmd  string
-			}{"IPv6 DNS 泄露与硬编码防逃逸 (仅拦截外发 53/853 端口，放行公网合法 IPv6 流量)", "ip6tables -D FORWARD -d 2000::/3 -j REJECT 2>/dev/null || true; ip6tables -C FORWARD -p udp --dport 53 -j REJECT 2>/dev/null || ip6tables -A FORWARD -p udp --dport 53 -j REJECT 2>/dev/null || true; ip6tables -C FORWARD -p tcp --dport 53 -j REJECT 2>/dev/null || ip6tables -A FORWARD -p tcp --dport 53 -j REJECT 2>/dev/null || true; ip6tables -C FORWARD -p tcp --dport 853 -j REJECT 2>/dev/null || ip6tables -A FORWARD -p tcp --dport 853 -j REJECT 2>/dev/null || true; ip6tables -C FORWARD -p udp --dport 853 -j REJECT 2>/dev/null || ip6tables -A FORWARD -p udp --dport 853 -j REJECT 2>/dev/null || true;"},
-		)
-		// Clean up any legacy rules from iptables
-		commands = append(commands,
-			struct {
-				desc string
-				cmd  string
-			}{"清理历史遗留冗余端口与伪装规则", "iptables -D INPUT -p udp --dport 13231 -j ACCEPT 2>/dev/null || true; iptables -D INPUT -p udp --dport 51820 -j ACCEPT 2>/dev/null || true; iptables -t nat -D POSTROUTING -s 10.88.0.0/24 ! -o wg+ -j MASQUERADE 2>/dev/null || true; iptables -D FORWARD -s 10.88.0.0/24 -j ACCEPT 2>/dev/null || true; iptables -D FORWARD -d 10.88.0.0/24 -j ACCEPT 2>/dev/null || true; ip link delete wg0 2>/dev/null || true; ip link delete cubex-wg 2>/dev/null || true"},
-		)
-	}
-	var client *ssh.Client
-	var err error
-	if cfg.Host != "" {
-		client, err = m.getSSHClient(cfg)
-	}
-	if err != nil || cfg.Host == "" {
-		if runtime.GOOS == "linux" {
-			// Fallback: apply directly on the local Linux host/container network namespace
-			for _, item := range commands {
-				out, runErr := exec.Command("sh", "-c", item.cmd).CombinedOutput()
-				if runErr != nil {
-					res.Logs = append(res.Logs, fmt.Sprintf("⚠️ %s: %s (%v)", item.desc, strings.TrimSpace(string(out)), runErr))
-				} else {
-					res.Logs = append(res.Logs, fmt.Sprintf("✅ (本地网络环境) %s 已生效", item.desc))
-				}
-			}
-			res.Success = true
-			res.Logs = append(res.Logs, "Linux / 飞牛宿主防火墙转发与放行规则已校准生效。")
-			return res, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("无法连接 Linux / 飞牛宿主机 SSH (%s): %w", cfg.Host, err)
-		}
-		return nil, fmt.Errorf("请先在【宿主共生凭据】中填入 Linux / 飞牛宿主的 SSH 地址与凭据")
-	}
-	defer client.Close()
-	for _, item := range commands {
-		session, err := client.NewSession()
-		if err != nil {
-			res.Logs = append(res.Logs, fmt.Sprintf("❌ %s 失败: %v", item.desc, err))
-			continue
-		}
-		var out bytes.Buffer
-		session.Stdout = &out
-		session.Stderr = &out
-		cmdToRun := wrapSudo(item.cmd, cfg.User, cfg.Password)
-		runErr := runSSHSessionWithTimeout(session, cmdToRun, 25*time.Second)
-		session.Close()
-		if runErr != nil {
-			if strings.Contains(out.String(), "syntax error") {
-				return nil, fmt.Errorf("检测到目标设备为 RouterOS CLI 环境，不支持 Linux iptables 指令。请直接使用【一键巡检 ROS 配置及全量重新配置】！")
-			}
-			res.Logs = append(res.Logs, fmt.Sprintf("⚠️ %s: %s (%v)", item.desc, strings.TrimSpace(out.String()), runErr))
-		} else {
-			res.Logs = append(res.Logs, fmt.Sprintf("✅ %s 已就绪", item.desc))
-		}
-	}
-	// Try persisting rules
-	if session, err := client.NewSession(); err == nil {
-		persistCmd := "which netfilter-persistent && netfilter-persistent save || which iptables-save && iptables-save > /etc/iptables.rules 2>/dev/null"
-		_ = session.Run(wrapSudo(persistCmd, cfg.User, cfg.Password))
-		session.Close()
-	}
-	res.Success = true
-	res.Logs = append(res.Logs, "Linux / 飞牛宿主防火墙转发与放行规则已校准生效。")
-	return res, nil
+	return m.ensureHostLink().ApplyFirewall(context.Background(), HostLinkRequest{
+		Config:            m.GetConfig(),
+		Cached:            m.GetCachedHostInfo(),
+		Mode:              mode,
+		EnablePenetration: enablePenetration,
+	})
 }
 
 // SetIKuaiDataplaneEscape toggles iKuai Fail-Open bypass (disable/re-enable 198.18.0.0/15 + DHCP dns1)
 // with a 60s anti-flap cooldown. Strictly honors the zero-disk-password redline: only performs active RPC
 // when live in-memory credentials exist; otherwise degrades gracefully to DHCP dns2 fallback with a notice.
 func (m *Manager) SetIKuaiDataplaneEscape(escape bool) (acted bool, notice string, logs []string, err error) {
-	m.mu.RLock()
-	cfg := m.config
-	cached := m.cachedInfo
-	m.mu.RUnlock()
-	isIKuai := (cached != nil && cached.PlatformID == "ikuai") || strings.EqualFold(cfg.PlatformType, "ikuai")
-	if !cfg.Enabled || cfg.Host == "" || !isIKuai {
-		return false, "", nil, nil
-	}
-	m.ikuaiEscapeMu.Lock()
-	defer m.ikuaiEscapeMu.Unlock()
-	if escape && m.ikuaiEscaped {
-		return false, "", nil, nil
-	}
-	if !escape && !m.ikuaiEscaped {
-		return false, "", nil, nil
-	}
-	if !m.ikuaiLastEscapeAt.IsZero() && time.Since(m.ikuaiLastEscapeAt) < 60*time.Second {
-		return false, "爱快主路由联动处于 60 秒防抖冷却期，跳过重复切换", nil, nil
-	}
-	// Zero-disk-password redline: never fabricate or persist passwords; degrade gracefully when memory lacks credentials.
-	if strings.TrimSpace(cfg.Password) == "" {
-		if escape {
-			return false, "数据面异常，但进程重启后内存未缓存爱快凭据，已优雅降级由爱快 DHCP 备用 DNS 自动兜底直连", nil, nil
-		}
-		return false, "", nil, nil
-	}
-	cubexIP := m.GetOutboundIP(cfg.Host)
-	if cubexIP == "" {
-		return false, "无法探测本机局域网 IP，爱快假活逃生交由 DHCP 备用 DNS 兜底", nil, nil
-	}
-	client := ikuai.NewClient(ikuai.Config{
-		Host:     cfg.Host,
-		Port:     cfg.Port,
-		User:     cfg.User,
-		Password: cfg.Password,
+	return m.ensureHostLink().SetDataplaneEscape(context.Background(), HostLinkRequest{
+		Config: m.GetConfig(),
+		Cached: m.GetCachedHostInfo(),
+	}, escape)
+}
+func (m *Manager) SyncHostBypass() ([]string, error) {
+	return m.ensureHostLink().SyncHostBypass(context.Background(), HostLinkRequest{
+		Config: m.GetConfig(),
+		Cached: m.GetCachedHostInfo(),
 	})
-	opLogs, opErr := client.SetBypassEscape(cubexIP, "223.5.5.5", escape)
-	if opErr != nil {
-		return false, fmt.Sprintf("爱快主路由自动%s未完成，已由 DHCP 备用 DNS 兜底", map[bool]string{true: "逃生", false: "恢复"}[escape]), opLogs, opErr
-	}
-	m.ikuaiEscaped = escape
-	m.ikuaiLastEscapeAt = time.Now()
-	if escape {
-		return true, "检测到数据面假活，已自动通知爱快临时停用回指路由并切换备用 DNS（规则完好保留）", opLogs, nil
-	}
-	return true, "数据面已连续恢复稳定，已自动通知爱快重新启用回指路由与 CubeX DNS", opLogs, nil
 }
 
-// IsIKuaiOrOpenWrtConfigured checks if host integration is enabled and configured as iKuai or OpenWrt.
+// RemoveHostBypass withdraws CubeX bypass routes, DHCP overrides, and watchdogs from iKuai or OpenWrt.
+func (m *Manager) RemoveHostBypass(backupDNS string) ([]string, error) {
+	return m.ensureHostLink().RemoveHostBypass(context.Background(), HostLinkRequest{
+		Config:    m.GetConfig(),
+		Cached:    m.GetCachedHostInfo(),
+		BackupDNS: backupDNS,
+	})
+}
+
+// ProbeIKuaiMatrix probes the iKuai router and inspects 198.18.0.0/15 route.
+func (m *Manager) ProbeIKuaiMatrix(targetIP string, port int, user, pass, cubexIP string) (*TriadNodeResult, error) {
+	return m.ensureHostLink().ProbeMatrix(context.Background(), "ikuai", HostLinkRequest{
+		Config: m.GetConfig(), Cached: m.GetCachedHostInfo(),
+		TargetIP: targetIP, Port: port, User: user, Password: pass, CubexIP: cubexIP,
+	})
+}
+
+// ProbeOpenWrtMatrix probes the OpenWrt / iStoreOS router and inspects 198.18.0.0/15 route.
+func (m *Manager) ProbeOpenWrtMatrix(targetIP string, port int, user, pass, cubexIP string) (*TriadNodeResult, error) {
+	return m.ensureHostLink().ProbeMatrix(context.Background(), "openwrt", HostLinkRequest{
+		Config: m.GetConfig(), Cached: m.GetCachedHostInfo(),
+		TargetIP: targetIP, Port: port, User: user, Password: pass, CubexIP: cubexIP,
+	})
+}
+
+// CheckHostUpgrade queries upgradable packages on the host.
+func (m *Manager) CheckHostUpgrade() (string, error) {
+	cfg := m.GetConfig()
+	cached := m.GetCachedHostInfo()
+	if !cfg.Enabled || cfg.Host == "" {
+		return "", fmt.Errorf("宿主连接未配置")
+	}
+	if cached != nil {
+		if cached.PlatformID == "ikuai" {
+			return fmt.Sprintf("爱快 iKuai 固件运行状态正常 (当前版本: %s, 平台: 官方商用云端镜像通道, 状态: 就绪)", cached.KernelVersion), nil
+		}
+		if cached.PlatformID == "openwrt" {
+			return fmt.Sprintf("OpenWrt 固件与系统包运行正常 (当前版本: %s, 状态: 就绪)", cached.OSName), nil
+		}
+	}
+	if cfg.Port == 80 || cfg.Port == 443 {
+		if stat, _, err := m.ensureHostLink().probeNamed(context.Background(), "ikuai", cfg); err == nil && stat != nil {
+			return fmt.Sprintf("爱快 iKuai 固件运行状态正常 (当前版本: %v, 平台: 官方商用云端镜像通道, 状态: 就绪)", stat["kernel"]), nil
+		}
+		if owStat, _, err := m.ensureHostLink().probeNamed(context.Background(), "openwrt", cfg); err == nil && owStat != nil {
+			return fmt.Sprintf("OpenWrt 固件与系统包运行正常 (当前版本: %v, 状态: 就绪)", owStat["os_name"]), nil
+		}
+	}
+	return m.RunCommand(cfg, "apt-get update >/dev/null 2>&1 && apt list --upgradable 2>/dev/null")
+}
 func (m *Manager) IsIKuaiOrOpenWrtConfigured() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -1597,599 +759,16 @@ func (m *Manager) IsIKuaiOrOpenWrtConfigured() bool {
 	return false
 }
 
-// SyncHostBypass checks and self-heals bypass routes and DHCP on the connected host.
-func (m *Manager) SyncHostBypass() ([]string, error) {
-	m.bypassMu.Lock()
-	defer m.bypassMu.Unlock()
-	m.mu.RLock()
-	cfg := m.config
-	cached := m.cachedInfo
-	m.mu.RUnlock()
-	if !cfg.Enabled || cfg.Host == "" {
-		return nil, nil
-	}
-	cubexIP := m.GetOutboundIP(cfg.Host)
-	// 1. iKuai Host
-	if (cached != nil && cached.PlatformID == "ikuai") || cfg.PlatformType == "ikuai" {
-		client := ikuai.NewClient(ikuai.Config{
-			Host:     cfg.Host,
-			Port:     cfg.Port,
-			User:     cfg.User,
-			Password: cfg.Password,
-		})
-		return client.SyncSelfHealing(cubexIP)
-	}
-	// 2. OpenWrt Host
-	if (cached != nil && cached.PlatformID == "openwrt") || cfg.PlatformType == "openwrt" {
-		client := openwrt.NewClient(openwrt.Config{
-			Host:     cfg.Host,
-			Port:     cfg.Port,
-			User:     cfg.User,
-			Password: cfg.Password,
-		})
-		hasRoute, hasDNS, details, err := client.InspectRouting(cubexIP)
-		if err == nil && hasRoute && hasDNS && !strings.Contains(details, "待自愈") {
-			return []string{"✓ OpenWrt 静态回指路由、DHCP Option 6 及 Flow Offloading 豁免状态健康"}, nil
-		}
-		logs, err := client.ApplyBypass(cubexIP)
-		if err == nil {
-			fwLogs, _ := client.ApplyFirewall()
-			logs = append(logs, fwLogs...)
-		}
-		return logs, err
-	}
-	// 3. Linux / fnOS / PVE Host
-	if (cached != nil && (cached.PlatformID == "linux" || cached.PlatformID == "fnos" || cached.PlatformID == "pve")) || cfg.PlatformType == "linux" {
-		res, err := m.ApplyFirewall("permissive", true)
-		if err != nil {
-			return nil, err
-		}
-		return res.Logs, nil
-	}
-	return nil, nil
-}
-
-// RemoveHostBypass withdraws CubeX bypass routes, DHCP overrides, and watchdogs from iKuai or OpenWrt.
-func (m *Manager) RemoveHostBypass(backupDNS string) ([]string, error) {
-	m.bypassMu.Lock()
-	defer m.bypassMu.Unlock()
-	m.mu.RLock()
-	cfg := m.config
-	cached := m.cachedInfo
-	m.mu.RUnlock()
-	if !cfg.Enabled || cfg.Host == "" {
-		return nil, fmt.Errorf("宿主机或主路由连接未配置")
-	}
-	plat := strings.ToLower(strings.TrimSpace(cfg.PlatformType))
-	if plat == "" && cached != nil {
-		plat = strings.ToLower(strings.TrimSpace(cached.PlatformID))
-	}
-	cubexIP := m.GetOutboundIP(cfg.Host)
-	switch plat {
-	case "ikuai":
-		client := ikuai.NewClient(ikuai.Config{
-			Host:     cfg.Host,
-			Port:     cfg.Port,
-			User:     cfg.User,
-			Password: cfg.Password,
-		})
-		return client.RemoveBypass(cubexIP, backupDNS)
-	case "openwrt":
-		client := openwrt.NewClient(openwrt.Config{
-			Host:     cfg.Host,
-			Port:     cfg.Port,
-			User:     cfg.User,
-			Password: cfg.Password,
-		})
-		return client.RemoveBypass(backupDNS)
-	case "generic_router", "generic":
-		return m.removeGenericRouterStaticRouteSSH(cfg)
-	default:
-		return []string{"当前宿主类型无待撤回的 iKuai/OpenWrt 旁路注入项"}, nil
-	}
-}
-
-// BuildGenericRouterStaticRouteScript builds an atomic SSH shell script that ONLY installs
-// the 198.18.0.0/15 kernel route and persistent UCI network.cubex_fakeip section (splitting target/netmask),
-// without touching dnsmasq, firewall, or calling /etc/init.d/network reload.
-func BuildGenericRouterStaticRouteScript(cubexIP string) (string, error) {
-	ip := net.ParseIP(strings.TrimSpace(cubexIP))
-	if ip == nil || ip.To4() == nil {
-		return "", fmt.Errorf("无效的 CubeX 旁路由 IPv4 地址: %q", cubexIP)
-	}
-	targetIP := ip.To4().String()
-	lines := []string{
-		fmt.Sprintf("ip route replace 198.18.0.0/15 via %s", targetIP),
-		"if command -v uci >/dev/null 2>&1; then",
-		"  uci set network.cubex_fakeip=route",
-		"  uci set network.cubex_fakeip.interface='lan'",
-		"  uci set network.cubex_fakeip.target='198.18.0.0'",
-		"  uci set network.cubex_fakeip.netmask='255.254.0.0'",
-		fmt.Sprintf("  uci set network.cubex_fakeip.gateway='%s'", targetIP),
-		"  uci commit network",
-		"  echo 'UCI_PERSISTED=1'",
-		"else",
-		"  echo 'UCI_PERSISTED=0'",
-		"fi",
-		"ip route show 198.18.0.0/15 || true",
-	}
-	return strings.Join(lines, "\n"), nil
-}
-
-// BuildGenericRouterWithdrawScript builds the symmetric SSH withdrawal script that ONLY removes
-// the 198.18.0.0/15 kernel route and UCI network.cubex_fakeip section.
-func BuildGenericRouterWithdrawScript() string {
-	lines := []string{
-		"ip route del 198.18.0.0/15 2>/dev/null || true",
-		"if command -v uci >/dev/null 2>&1; then",
-		"  uci -q delete network.cubex_fakeip && uci commit network || true",
-		"  echo 'UCI_REMOVED=1'",
-		"fi",
-		"echo 'ROUTE_WITHDRAWN=1'",
-	}
-	return strings.Join(lines, "\n")
-}
-
-func (m *Manager) testGenericRouterSSH(cfg HostConfig) (map[string]any, error) {
-	out, err := m.RunCommand(cfg, "uname -m; if command -v uci >/dev/null 2>&1; then echo HAS_UCI=1; else echo HAS_UCI=0; fi; ip route show 198.18.0.0/15 2>/dev/null || true")
-	if err != nil {
-		return nil, fmt.Errorf("普通硬路由 SSH 连接失败 (端口 %d): %w", cfg.Port, err)
-	}
-	arch := "unknown"
-	hasUCI := strings.Contains(out, "HAS_UCI=1")
-	hasRoute := strings.Contains(out, "198.18.0.0/15")
-	for _, line := range strings.Split(out, "\n") {
-		trim := strings.TrimSpace(line)
-		if trim == "x86_64" || trim == "aarch64" || trim == "arm64" || strings.HasPrefix(trim, "armv7") || trim == "mips" || trim == "mipsel" {
-			arch = trim
-			break
-		}
-	}
-	osName := "普通硬路由 / 小米 (SSH 静态回指)"
-	if hasUCI {
-		osName = "普通硬路由 / 小米 UCI (SSH 静态回指)"
-	}
-	m.mu.Lock()
-	m.cachedInfo = &HostInfo{
-		Connected:          true,
-		OSName:             osName,
-		PlatformID:         "generic_router",
-		Arch:               arch,
-		IPForward:          true,
-		FirewallConfigured: hasRoute,
-		LinkedGateway:      osName,
-	}
-	m.mu.Unlock()
-	return map[string]any{
-		"ok":                  true,
-		"connected":           true,
-		"os_pretty":           osName,
-		"os_name":             osName,
-		"platform_id":         "generic_router",
-		"arch":                arch,
-		"ip_forward":          true,
-		"firewall_configured": hasRoute,
-		"has_uci":             hasUCI,
-		"has_route":           hasRoute,
-	}, nil
-}
-
-func (m *Manager) applyGenericRouterStaticRouteSSH(cfg HostConfig) ([]string, error) {
-	cubexIP := m.GetOutboundIP(cfg.Host)
-	script, err := BuildGenericRouterStaticRouteScript(cubexIP)
-	if err != nil {
-		return nil, err
-	}
-	out, err := m.RunCommand(cfg, script)
-	if err != nil {
-		return []string{out}, err
-	}
-	logs := []string{
-		fmt.Sprintf("[GENERIC_ROUTER] 成功连接主路由 SSH (%s:%d)", cfg.Host, cfg.Port),
-		fmt.Sprintf("[GENERIC_ROUTER] 已写入 198.18.0.0/15 -> %s 内核静态回指路由（未触动 dnsmasq 与防火墙，不中断 WiFi）", cubexIP),
-	}
-	if strings.Contains(out, "UCI_PERSISTED=1") {
-		logs = append(logs, "[GENERIC_ROUTER] 已持久化 UCI network.cubex_fakeip (target='198.18.0.0', netmask='255.254.0.0')")
-	} else {
-		logs = append(logs, "[GENERIC_ROUTER] 当前固件未检测到 UCI，已写入运行时内核静态回指路由")
-	}
-	m.mu.Lock()
-	if m.cachedInfo != nil {
-		m.cachedInfo.FirewallConfigured = true
-	}
-	m.mu.Unlock()
-	return logs, nil
-}
-
-func (m *Manager) removeGenericRouterStaticRouteSSH(cfg HostConfig) ([]string, error) {
-	script := BuildGenericRouterWithdrawScript()
-	out, err := m.RunCommand(cfg, script)
-	if err != nil {
-		return []string{out}, err
-	}
-	logs := []string{
-		fmt.Sprintf("[GENERIC_ROUTER] 已从主路由 %s 撤回 198.18.0.0/15 内核静态回指路由", cfg.Host),
-	}
-	if strings.Contains(out, "UCI_REMOVED=1") {
-		logs = append(logs, "[GENERIC_ROUTER] 已清理 UCI network.cubex_fakeip 并提交配置")
-	}
-	m.mu.Lock()
-	if m.cachedInfo != nil {
-		m.cachedInfo.FirewallConfigured = false
-	}
-	m.mu.Unlock()
-	return logs, nil
-}
-
-// TriadNodeResult represents status for one of the three soft routers.
-type TriadNodeResult struct {
-	Name      string `json:"name"`
-	Platform  string `json:"platform"`
-	IP        string `json:"ip"`
-	Online    bool   `json:"online"`
-	HasRoute  bool   `json:"has_route"`
-	HasDNS    bool   `json:"has_dns"`
-	Version   string `json:"version,omitempty"`
-	Details   string `json:"details,omitempty"`
-	LatencyMs int    `json:"latency_ms"`
-}
-
-// ProbeIKuaiMatrix probes the iKuai router and inspects 198.18.0.0/15 route.
-func (m *Manager) ProbeIKuaiMatrix(targetIP string, port int, user, pass, cubexIP string) (*TriadNodeResult, error) {
-	if targetIP == "" {
-		targetIP = strings.TrimSpace(os.Getenv("IKUAI_HOST"))
-	}
-	if targetIP == "" {
-		topo := netenv.DetectHostTopology("", "")
-		targetIP = topo.GatewayIP
-	}
-	if targetIP == "" {
-		return &TriadNodeResult{
-			Name:     "爱快 iKuai 4.0/3.x",
-			Platform: "ikuai",
-			Online:   false,
-			Details:  "未指定或未探测到爱快主机 IP",
-		}, fmt.Errorf("未指定或未探测到爱快主机 IP")
-	}
-	if port <= 0 {
-		port = 443
-	}
-	if user == "" {
-		user = "admin"
-	}
-	if pass == "" {
-		m.mu.RLock()
-		if m.config.Host == targetIP && m.config.Password != "" {
-			pass = m.config.Password
-		}
-		m.mu.RUnlock()
-	}
-	if pass == "" {
-		pass = strings.TrimSpace(os.Getenv("IKUAI_PASS"))
-	}
-	if pass == "" {
-		return &TriadNodeResult{
-			Name:     "爱快 iKuai 4.0/3.x",
-			Platform: "ikuai",
-			IP:       targetIP,
-			Online:   false,
-			Details:  "未配置爱快管理密码",
-		}, fmt.Errorf("未配置爱快管理密码")
-	}
-	if cubexIP == "" {
-		cubexIP = m.GetOutboundIP(targetIP)
-	}
-	start := time.Now()
-	client := ikuai.NewClient(ikuai.Config{
-		Host:     targetIP,
-		Port:     port,
-		User:     user,
-		Password: pass,
-	})
-	stat, err := client.GetSysStat()
-	latency := int(time.Since(start).Milliseconds())
-	if err != nil {
-		if port == 443 {
-			client80 := ikuai.NewClient(ikuai.Config{
-				Host:     targetIP,
-				Port:     80,
-				User:     user,
-				Password: pass,
-			})
-			if stat80, err80 := client80.GetSysStat(); err80 == nil {
-				client = client80
-				stat = stat80
-				err = nil
-			}
-		}
-	}
-	if err != nil || stat == nil {
-		return &TriadNodeResult{
-			Name:      "爱快 iKuai 4.0/3.x",
-			Platform:  "ikuai",
-			IP:        targetIP,
-			Online:    false,
-			LatencyMs: latency,
-			Details:   "未探查到 iKuai 活跃实例",
-		}, err
-	}
-	hasRoute, hasDNS, details, inspErr := client.InspectRouting(cubexIP)
-	if inspErr != nil && details == "" {
-		details = "路由巡检异常: " + inspErr.Error()
-	}
-	return &TriadNodeResult{
-		Name:      "爱快 iKuai " + stat.Version,
-		Platform:  "ikuai",
-		IP:        targetIP,
-		Online:    true,
-		HasRoute:  hasRoute,
-		HasDNS:    hasDNS,
-		Version:   stat.Version,
-		Details:   details,
-		LatencyMs: latency,
-	}, nil
-}
-
-// ProbeOpenWrtMatrix probes the OpenWrt / iStoreOS router and inspects 198.18.0.0/15 route.
-func (m *Manager) ProbeOpenWrtMatrix(targetIP string, port int, user, pass, cubexIP string) (*TriadNodeResult, error) {
-	if targetIP == "" {
-		targetIP = strings.TrimSpace(os.Getenv("OPENWRT_HOST"))
-	}
-	if targetIP == "" {
-		topo := netenv.DetectHostTopology("", "")
-		targetIP = topo.GatewayIP
-	}
-	if targetIP == "" {
-		return &TriadNodeResult{
-			Name:     "iStoreOS / OpenWrt",
-			Platform: "openwrt",
-			Online:   false,
-			Details:  "未指定或未探测到 OpenWrt 主机 IP",
-		}, fmt.Errorf("未指定或未探测到 OpenWrt 主机 IP")
-	}
-	if port <= 0 {
-		port = 22
-	}
-	if user == "" {
-		user = "root"
-	}
-	if pass == "" {
-		m.mu.RLock()
-		if m.config.Host == targetIP && m.config.Password != "" {
-			pass = m.config.Password
-		}
-		m.mu.RUnlock()
-	}
-	if pass == "" {
-		pass = strings.TrimSpace(os.Getenv("OPENWRT_PASS"))
-	}
-	if pass == "" {
-		return &TriadNodeResult{
-			Name:     "iStoreOS / OpenWrt",
-			Platform: "openwrt",
-			IP:       targetIP,
-			Online:   false,
-			Details:  "未配置 OpenWrt 管理密码",
-		}, fmt.Errorf("未配置 OpenWrt 管理密码")
-	}
-	if cubexIP == "" {
-		cubexIP = m.GetOutboundIP(targetIP)
-	}
-	start := time.Now()
-	client := openwrt.NewClient(openwrt.Config{
-		Host:     targetIP,
-		Port:     port,
-		User:     user,
-		Password: pass,
-	})
-	sysInfo, err := client.Probe()
-	latency := int(time.Since(start).Milliseconds())
-	if err != nil || sysInfo == nil {
-		return &TriadNodeResult{
-			Name:      "iStoreOS / OpenWrt",
-			Platform:  "openwrt",
-			IP:        targetIP,
-			Online:    false,
-			LatencyMs: latency,
-			Details:   "未探查到 OpenWrt 活跃实例",
-		}, err
-	}
-	hasRoute, hasDNS, details, inspErr := client.InspectRouting(cubexIP)
-	if inspErr != nil && details == "" {
-		details = "路由巡检异常: " + inspErr.Error()
-	}
-	ver := sysInfo.Release
-	if ver == "" {
-		ver = sysInfo.Model
-	}
-	return &TriadNodeResult{
-		Name:      "iStoreOS / OpenWrt",
-		Platform:  "openwrt",
-		IP:        targetIP,
-		Online:    true,
-		HasRoute:  hasRoute,
-		HasDNS:    hasDNS,
-		Version:   ver,
-		Details:   details,
-		LatencyMs: latency,
-	}, nil
-}
-
-// CheckHostUpgrade queries upgradable packages on the host.
-func (m *Manager) CheckHostUpgrade() (string, error) {
-	m.mu.RLock()
-	cfg := m.config
-	cached := m.cachedInfo
-	m.mu.RUnlock()
-	if !cfg.Enabled || cfg.Host == "" {
-		return "", fmt.Errorf("宿主连接未配置")
-	}
-	if cached != nil {
-		if cached.PlatformID == "ikuai" {
-			return fmt.Sprintf("爱快 iKuai 固件运行状态正常 (当前版本: %s, 平台: 官方商用云端镜像通道, 状态: 就绪)", cached.KernelVersion), nil
-		}
-		if cached.PlatformID == "openwrt" {
-			return fmt.Sprintf("OpenWrt 固件与系统包运行正常 (当前版本: %s, 状态: 就绪)", cached.OSName), nil
-		}
-	}
-	if cfg.Port == 80 || cfg.Port == 443 {
-		if stat, err := m.testIKuaiRPC(cfg); err == nil && stat != nil {
-			return fmt.Sprintf("爱快 iKuai 固件运行状态正常 (当前版本: %v, 平台: 官方商用云端镜像通道, 状态: 就绪)", stat["kernel"]), nil
-		}
-		if owStat, err := m.testOpenWrt(cfg); err == nil && owStat != nil {
-			return fmt.Sprintf("OpenWrt 固件与系统包运行正常 (当前版本: %v, 状态: 就绪)", owStat["os_name"]), nil
-		}
-	}
-	return m.RunCommand(cfg, "apt-get update >/dev/null 2>&1 && apt list --upgradable 2>/dev/null")
-}
-
-// ExecuteHostUpgrade triggers system packages upgrade on the host.
 func (m *Manager) ExecuteHostUpgrade() (string, error) {
-	m.mu.RLock()
-	cfg := m.config
-	m.mu.RUnlock()
+	cfg := m.GetConfig()
 	if !cfg.Enabled || cfg.Host == "" {
 		return "", fmt.Errorf("宿主机 SSH 连接未配置")
 	}
 	return m.RunCommand(cfg, "DEBIAN_FRONTEND=noninteractive apt-get upgrade -y")
 }
 
-// GenerateFirewallScript creates a zero-SSH 1-click firewall script for either permissive or strict mode.
-// SetupOpenWrtIPv6 locks odhcpd to prevent operator IPv6 DNS leakage on OpenWrt.
 func (m *Manager) SetupOpenWrtIPv6() ([]string, error) {
-	m.mu.RLock()
-	cfg := m.config
-	m.mu.RUnlock()
-	client := openwrt.NewClient(openwrt.Config{
-		Host:     cfg.Host,
-		Port:     cfg.Port,
-		User:     cfg.User,
-		Password: cfg.Password,
-	})
-	return client.ApplyIPv6Hardening()
-}
-
-func (m *Manager) GenerateFirewallScript(mode string, enablePenetration bool) string {
-	mode = strings.ToLower(strings.TrimSpace(mode))
-	if mode == "strict" {
-		return `#!/usr/bin/env bash
-# ==============================================================================
-#  CubeX · 宿主机原生联动与防火墙极速一键通关 (🛡️ 严格模式)
-#  适用平台: 飞牛 fnOS / PVE / Debian / Ubuntu (最小特权白名单防御 · 零公网端口暴露)
-# ==============================================================================
-set -e
-
-echo "🧊 [CubeX] 正在为宿主机配置原生联动与防火墙 (🛡️ 严格模式)..."
-
-# 1. 开启并持久化 Linux 内核 IPv4 转发与反非对称参数 (兼容 Debian 13+ /etc/sysctl.d/)
-echo "  -> 开启 IPv4 数据包转发与宽松反向路径校验 (sysctl.d/99-cubex.conf)..."
-sysctl -w net.ipv4.ip_forward=1
-sysctl -w net.ipv4.conf.all.rp_filter=2 2>/dev/null || true
-sysctl -w net.ipv4.conf.default.rp_filter=2 2>/dev/null || true
-sysctl -w net.ipv4.conf.all.send_redirects=0 2>/dev/null || true
-sysctl -w net.ipv4.conf.default.send_redirects=0 2>/dev/null || true
-mkdir -p /etc/sysctl.d
-cat <<'SYSCTL_EOF' > /etc/sysctl.d/99-cubex.conf
-net.ipv4.ip_forward=1
-net.ipv4.conf.all.rp_filter=2
-net.ipv4.conf.default.rp_filter=2
-net.ipv4.conf.all.send_redirects=0
-net.ipv4.conf.default.send_redirects=0
-SYSCTL_EOF
-[ ! -f /etc/sysctl.conf ] || grep -q '^net.ipv4.ip_forward=1' /etc/sysctl.conf || echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf
-
-# 2. 保持 FORWARD 链默认 DROP 策略 (最小权限原则)
-echo "  -> 保持 FORWARD 链默认 DROP (最小特权防御)..."
-iptables -P FORWARD DROP
-
-# 3. 放行状态跟踪连接 (ESTABLISHED, RELATED)
-echo "  -> 放行已建立连接状态跟踪..."
-iptables -C FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -C FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -m state --state RELATED,ESTABLISHED -j ACCEPT
-
-# 4. 定向放行 RFC1918 局域网私网互访与 Fake-IP (198.18.0.0/15) 转发
-echo "  -> 定向放行局域网私网与 Fake-IP (198.18.0.0/15) 转发..."
-iptables -C FORWARD -s 192.168.0.0/16 -d 192.168.0.0/16 -j ACCEPT 2>/dev/null || iptables -I FORWARD 2 -s 192.168.0.0/16 -d 192.168.0.0/16 -j ACCEPT
-iptables -C FORWARD -s 10.0.0.0/8 -d 10.0.0.0/8 -j ACCEPT 2>/dev/null || iptables -I FORWARD 3 -s 10.0.0.0/8 -d 10.0.0.0/8 -j ACCEPT
-iptables -C FORWARD -s 172.16.0.0/12 -d 172.16.0.0/12 -j ACCEPT 2>/dev/null || iptables -I FORWARD 4 -s 172.16.0.0/12 -d 172.16.0.0/12 -j ACCEPT
-iptables -C FORWARD -d 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -I FORWARD 5 -d 198.18.0.0/15 -j ACCEPT
-iptables -C FORWARD -s 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -I FORWARD 6 -s 198.18.0.0/15 -j ACCEPT
-
-# 5. 放行核心 Web 面板 TCP 2026 端口
-echo "  -> 放行 CubeX Web 面板端口 (TCP 2026)..."
-iptables -C INPUT -p tcp --dport 2026 -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport 2026 -j ACCEPT
-
-# 6. 彻底清理遗留的冗余防火墙规则与接口
-echo "  -> 清理废弃规则与接口..."
-iptables -D INPUT -p udp --dport 13231 -j ACCEPT 2>/dev/null || true
-iptables -D INPUT -p udp --dport 51820 -j ACCEPT 2>/dev/null || true
-iptables -t nat -D POSTROUTING -s 10.88.0.0/24 ! -o wg+ -j MASQUERADE 2>/dev/null || true
-iptables -D FORWARD -s 10.88.0.0/24 -j ACCEPT 2>/dev/null || true
-iptables -D FORWARD -d 10.88.0.0/24 -j ACCEPT 2>/dev/null || true
-ip link delete wg0 2>/dev/null || true
-ip link delete micube-wg 2>/dev/null || true
-ip link delete cubex-wg 2>/dev/null || true
-
-# 7. 持久化保存
-echo "  -> 持久化防火墙规则..."
-which netfilter-persistent &>/dev/null && netfilter-persistent save || (which iptables-save &>/dev/null && iptables-save > /etc/iptables.rules 2>/dev/null || true)
-
-echo "✅ [CubeX] 宿主机网络与防火墙已以【🛡️ 严格模式】成功原生联动！零公网端口暴露，固若金汤！"
-`
-	}
-	// Permissive mode
-	return `#!/usr/bin/env bash
-# ==============================================================================
-#  CubeX · 宿主机原生联动与防火墙极速一键通关 (🟢 宽松模式 · 🌐 纯局域网旁路由)
-#  适用平台: 飞牛 fnOS / PVE / 群晖 DSM / Ubuntu / Debian / CentOS Linux
-# ==============================================================================
-set -e
-
-echo "🧊 [CubeX] 正在为宿主机配置原生联动与防火墙 (🟢 宽松模式)..."
-
-# 1. 永久开启 Linux 内核 IPv4 转发与反非对称参数 (兼容 Debian 13+ /etc/sysctl.d/)
-echo "  -> 开启 IPv4 数据包转发与宽松反向路径校验 (sysctl.d/99-cubex.conf)..."
-sysctl -w net.ipv4.ip_forward=1
-sysctl -w net.ipv4.conf.all.forwarding=1 2>/dev/null || true
-sysctl -w net.ipv4.conf.all.rp_filter=2 2>/dev/null || true
-sysctl -w net.ipv4.conf.default.rp_filter=2 2>/dev/null || true
-sysctl -w net.ipv4.conf.all.send_redirects=0 2>/dev/null || true
-sysctl -w net.ipv4.conf.default.send_redirects=0 2>/dev/null || true
-mkdir -p /etc/sysctl.d
-cat <<'SYSCTL_EOF' > /etc/sysctl.d/99-cubex.conf
-net.ipv4.ip_forward=1
-net.ipv4.conf.all.rp_filter=2
-net.ipv4.conf.default.rp_filter=2
-net.ipv4.conf.all.send_redirects=0
-net.ipv4.conf.default.send_redirects=0
-SYSCTL_EOF
-[ ! -f /etc/sysctl.conf ] || grep -q '^net.ipv4.ip_forward=1' /etc/sysctl.conf || echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf
-
-# 2. 设置 FORWARD 链默认策略为 ACCEPT 并置顶放行 (100% 避免断网)
-echo "  -> 放行 FORWARD 链策略 (宽松放行，防止断网)..."
-iptables -P FORWARD ACCEPT
-iptables -C FORWARD -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -j ACCEPT
-
-# 3. 放行核心 Web 面板 TCP 2026 端口
-echo "  -> 放行 CubeX Web 面板端口 (TCP 2026)..."
-iptables -C INPUT -p tcp --dport 2026 -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport 2026 -j ACCEPT
-
-# 4. 彻底清理遗留的冗余防火墙规则与接口
-echo "  -> 清理废弃规则与接口..."
-iptables -D INPUT -p udp --dport 13231 -j ACCEPT 2>/dev/null || true
-iptables -D INPUT -p udp --dport 51820 -j ACCEPT 2>/dev/null || true
-iptables -t nat -D POSTROUTING -s 10.88.0.0/24 ! -o wg+ -j MASQUERADE 2>/dev/null || true
-iptables -D FORWARD -s 10.88.0.0/24 -j ACCEPT 2>/dev/null || true
-iptables -D FORWARD -d 10.88.0.0/24 -j ACCEPT 2>/dev/null || true
-ip link delete wg0 2>/dev/null || true
-ip link delete micube-wg 2>/dev/null || true
-ip link delete cubex-wg 2>/dev/null || true
-
-# 5. 持久化保存防火墙规则
-echo "  -> 持久化防火墙规则..."
-which netfilter-persistent &>/dev/null && netfilter-persistent save || (which iptables-save &>/dev/null && iptables-save > /etc/iptables.rules 2>/dev/null || true)
-
-echo "✅ [CubeX] 宿主机网络与防火墙已以【🟢 宽松模式】成功原生联动！开箱即通，绝不断网！"
-`
+	return m.ensureHostLink().SetupOpenWrtIPv6(context.Background(), m.GetConfig())
 }
 
 func probeLocalMetrics() (isContainer bool, containerType string, osName string, cores int, loadStr string, memUsed string, memTotal string, kernelVer string) {
@@ -2814,4 +1393,261 @@ func probeRouterOSWANList(client *http.Client, baseURL, user, password string) [
 		}
 	}
 	return wanList
+}
+
+// PreviewHostLink returns the host-link change preview without mutating anything.
+func (m *Manager) PreviewHostLink() HostLinkPreview {
+	return m.ensureHostLink().Preview(HostLinkRequest{
+		Config: m.GetConfig(),
+		Cached: m.GetCachedHostInfo(),
+	})
+}
+
+// InspectHostLinkage inspects the linked gateway route/DHCP health via its platform adapter.
+func (m *Manager) InspectHostLinkage() (platform string, hasRoute, hasDNS bool, details string, err error) {
+	return m.ensureHostLink().InspectLinkage(context.Background(), HostLinkRequest{
+		Config: m.GetConfig(),
+		Cached: m.GetCachedHostInfo(),
+	})
+}
+
+// PreviewHostLinkWithLocalIP returns the host-link preview using an explicit local IP.
+func (m *Manager) PreviewHostLinkWithLocalIP(localIP string) HostLinkPreview {
+	return m.ensureHostLink().Preview(HostLinkRequest{
+		Config:  m.GetConfig(),
+		Cached:  m.GetCachedHostInfo(),
+		CubexIP: localIP,
+	})
+}
+
+// InspectOpenWrtHost probes the OpenWrt / iStoreOS router and inspects Fake-IP linkage.
+func (m *Manager) InspectOpenWrtHost(ctx context.Context, cfg HostConfig, cubexIP string) (map[string]any, error) {
+	return m.ensureHostLink().OpenWrtInspect(ctx, HostLinkRequest{
+		Config:  cfg,
+		Cached:  m.GetCachedHostInfo(),
+		CubexIP: cubexIP,
+	})
+}
+
+// ApplyOpenWrtHost applies OpenWrt bypass, firewall, and IPv6 hardening configuration.
+func (m *Manager) ApplyOpenWrtHost(ctx context.Context, cfg HostConfig, cubexIP string) (*OpenWrtApplyResult, error) {
+	return m.ensureHostLink().OpenWrtApply(ctx, HostLinkRequest{
+		Config:  cfg,
+		Cached:  m.GetCachedHostInfo(),
+		CubexIP: cubexIP,
+	})
+}
+
+// AutoSetupHostLink auto-detects the linked gateway/host and applies the matching configuration.
+func (m *Manager) AutoSetupHostLink(ctx context.Context) (*HostSetupResult, error) {
+	return m.ensureHostLink().AutoSetup(ctx, HostLinkRequest{
+		Config: m.GetConfig(),
+		Cached: m.GetCachedHostInfo(),
+	})
+}
+
+// RollbackHostLink withdraws CubeX host-link configuration through the selected platform adapter.
+func (m *Manager) RollbackHostLink(backupDNS string) (*FirewallResult, error) {
+	return m.ensureHostLink().Rollback(context.Background(), HostLinkRequest{
+		Config:    m.GetConfig(),
+		Cached:    m.GetCachedHostInfo(),
+		BackupDNS: backupDNS,
+	}, "")
+}
+
+// SetRouterOSLinkHooks wires RouterOS routing actions into the host-link auto-setup flow.
+func (m *Manager) SetRouterOSLinkHooks(configured func() bool, connected func() bool, apply func() (any, error)) {
+	m.ensureHostLink().SetRouterOSHooks(configured, connected, apply)
+}
+
+func isSelfLANIP(host string) bool {
+	trimmed := strings.TrimSpace(host)
+	ip := net.ParseIP(trimmed)
+	if ip == nil || ip.IsLoopback() {
+		return false
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err == nil {
+		for _, addr := range addrs {
+			if ipNet, ok := addr.(*net.IPNet); ok {
+				if !ipNet.IP.IsLoopback() && ipNet.IP.Equal(ip) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func BuildGenericRouterStaticRouteScript(cubexIP string) (string, error) {
+	ip := net.ParseIP(strings.TrimSpace(cubexIP))
+	if ip == nil || ip.To4() == nil {
+		return "", fmt.Errorf("无效的 CubeX 旁路由 IPv4 地址: %q", cubexIP)
+	}
+	targetIP := ip.To4().String()
+	lines := []string{
+		fmt.Sprintf("ip route replace 198.18.0.0/15 via %s", targetIP),
+		"if command -v uci >/dev/null 2>&1; then",
+		"  uci set network.cubex_fakeip=route",
+		"  uci set network.cubex_fakeip.interface='lan'",
+		"  uci set network.cubex_fakeip.target='198.18.0.0'",
+		"  uci set network.cubex_fakeip.netmask='255.254.0.0'",
+		fmt.Sprintf("  uci set network.cubex_fakeip.gateway='%s'", targetIP),
+		"  uci commit network",
+		"  echo 'UCI_PERSISTED=1'",
+		"else",
+		"  echo 'UCI_PERSISTED=0'",
+		"fi",
+		"ip route show 198.18.0.0/15 || true",
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// BuildGenericRouterWithdrawScript builds the symmetric SSH withdrawal script that ONLY removes
+// the 198.18.0.0/15 kernel route and UCI network.cubex_fakeip section.
+func BuildGenericRouterWithdrawScript() string {
+	lines := []string{
+		"ip route del 198.18.0.0/15 2>/dev/null || true",
+		"if command -v uci >/dev/null 2>&1; then",
+		"  uci -q delete network.cubex_fakeip && uci commit network || true",
+		"  echo 'UCI_REMOVED=1'",
+		"fi",
+		"echo 'ROUTE_WITHDRAWN=1'",
+	}
+	return strings.Join(lines, "\n")
+}
+
+type TriadNodeResult struct {
+	Name      string `json:"name"`
+	Platform  string `json:"platform"`
+	IP        string `json:"ip"`
+	Online    bool   `json:"online"`
+	HasRoute  bool   `json:"has_route"`
+	HasDNS    bool   `json:"has_dns"`
+	Version   string `json:"version,omitempty"`
+	Details   string `json:"details,omitempty"`
+	LatencyMs int    `json:"latency_ms"`
+}
+
+func (m *Manager) GenerateFirewallScript(mode string, enablePenetration bool) string {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "strict" {
+		return `#!/usr/bin/env bash
+# ==============================================================================
+#  CubeX · 宿主机原生联动与防火墙极速一键通关 (🛡️ 严格模式)
+#  适用平台: 飞牛 fnOS / PVE / Debian / Ubuntu (最小特权白名单防御 · 零公网端口暴露)
+# ==============================================================================
+set -e
+
+echo "🧊 [CubeX] 正在为宿主机配置原生联动与防火墙 (🛡️ 严格模式)..."
+
+# 1. 开启并持久化 Linux 内核 IPv4 转发与反非对称参数 (兼容 Debian 13+ /etc/sysctl.d/)
+echo "  -> 开启 IPv4 数据包转发与宽松反向路径校验 (sysctl.d/99-cubex.conf)..."
+sysctl -w net.ipv4.ip_forward=1
+sysctl -w net.ipv4.conf.all.rp_filter=2 2>/dev/null || true
+sysctl -w net.ipv4.conf.default.rp_filter=2 2>/dev/null || true
+sysctl -w net.ipv4.conf.all.send_redirects=0 2>/dev/null || true
+sysctl -w net.ipv4.conf.default.send_redirects=0 2>/dev/null || true
+mkdir -p /etc/sysctl.d
+cat <<'SYSCTL_EOF' > /etc/sysctl.d/99-cubex.conf
+net.ipv4.ip_forward=1
+net.ipv4.conf.all.rp_filter=2
+net.ipv4.conf.default.rp_filter=2
+net.ipv4.conf.all.send_redirects=0
+net.ipv4.conf.default.send_redirects=0
+SYSCTL_EOF
+[ ! -f /etc/sysctl.conf ] || grep -q '^net.ipv4.ip_forward=1' /etc/sysctl.conf || echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf
+
+# 2. 保持 FORWARD 链默认 DROP 策略 (最小权限原则)
+echo "  -> 保持 FORWARD 链默认 DROP (最小特权防御)..."
+iptables -P FORWARD DROP
+
+# 3. 放行状态跟踪连接 (ESTABLISHED, RELATED)
+echo "  -> 放行已建立连接状态跟踪..."
+iptables -C FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -C FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -m state --state RELATED,ESTABLISHED -j ACCEPT
+
+# 4. 定向放行 RFC1918 局域网私网互访与 Fake-IP (198.18.0.0/15) 转发
+echo "  -> 定向放行局域网私网与 Fake-IP (198.18.0.0/15) 转发..."
+iptables -C FORWARD -s 192.168.0.0/16 -d 192.168.0.0/16 -j ACCEPT 2>/dev/null || iptables -I FORWARD 2 -s 192.168.0.0/16 -d 192.168.0.0/16 -j ACCEPT
+iptables -C FORWARD -s 10.0.0.0/8 -d 10.0.0.0/8 -j ACCEPT 2>/dev/null || iptables -I FORWARD 3 -s 10.0.0.0/8 -d 10.0.0.0/8 -j ACCEPT
+iptables -C FORWARD -s 172.16.0.0/12 -d 172.16.0.0/12 -j ACCEPT 2>/dev/null || iptables -I FORWARD 4 -s 172.16.0.0/12 -d 172.16.0.0/12 -j ACCEPT
+iptables -C FORWARD -d 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -I FORWARD 5 -d 198.18.0.0/15 -j ACCEPT
+iptables -C FORWARD -s 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -I FORWARD 6 -s 198.18.0.0/15 -j ACCEPT
+
+# 5. 放行核心 Web 面板 TCP 2026 端口
+echo "  -> 放行 CubeX Web 面板端口 (TCP 2026)..."
+iptables -C INPUT -p tcp --dport 2026 -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport 2026 -j ACCEPT
+
+# 6. 彻底清理遗留的冗余防火墙规则与接口
+echo "  -> 清理废弃规则与接口..."
+iptables -D INPUT -p udp --dport 13231 -j ACCEPT 2>/dev/null || true
+iptables -D INPUT -p udp --dport 51820 -j ACCEPT 2>/dev/null || true
+iptables -t nat -D POSTROUTING -s 10.88.0.0/24 ! -o wg+ -j MASQUERADE 2>/dev/null || true
+iptables -D FORWARD -s 10.88.0.0/24 -j ACCEPT 2>/dev/null || true
+iptables -D FORWARD -d 10.88.0.0/24 -j ACCEPT 2>/dev/null || true
+ip link delete wg0 2>/dev/null || true
+ip link delete micube-wg 2>/dev/null || true
+ip link delete cubex-wg 2>/dev/null || true
+
+# 7. 持久化保存
+echo "  -> 持久化防火墙规则..."
+which netfilter-persistent &>/dev/null && netfilter-persistent save || (which iptables-save &>/dev/null && iptables-save > /etc/iptables.rules 2>/dev/null || true)
+
+echo "✅ [CubeX] 宿主机网络与防火墙已以【🛡️ 严格模式】成功原生联动！零公网端口暴露，固若金汤！"
+`
+	}
+	// Permissive mode
+	return `#!/usr/bin/env bash
+# ==============================================================================
+#  CubeX · 宿主机原生联动与防火墙极速一键通关 (🟢 宽松模式 · 🌐 纯局域网旁路由)
+#  适用平台: 飞牛 fnOS / PVE / 群晖 DSM / Ubuntu / Debian / CentOS Linux
+# ==============================================================================
+set -e
+
+echo "🧊 [CubeX] 正在为宿主机配置原生联动与防火墙 (🟢 宽松模式)..."
+
+# 1. 永久开启 Linux 内核 IPv4 转发与反非对称参数 (兼容 Debian 13+ /etc/sysctl.d/)
+echo "  -> 开启 IPv4 数据包转发与宽松反向路径校验 (sysctl.d/99-cubex.conf)..."
+sysctl -w net.ipv4.ip_forward=1
+sysctl -w net.ipv4.conf.all.forwarding=1 2>/dev/null || true
+sysctl -w net.ipv4.conf.all.rp_filter=2 2>/dev/null || true
+sysctl -w net.ipv4.conf.default.rp_filter=2 2>/dev/null || true
+sysctl -w net.ipv4.conf.all.send_redirects=0 2>/dev/null || true
+sysctl -w net.ipv4.conf.default.send_redirects=0 2>/dev/null || true
+mkdir -p /etc/sysctl.d
+cat <<'SYSCTL_EOF' > /etc/sysctl.d/99-cubex.conf
+net.ipv4.ip_forward=1
+net.ipv4.conf.all.rp_filter=2
+net.ipv4.conf.default.rp_filter=2
+net.ipv4.conf.all.send_redirects=0
+net.ipv4.conf.default.send_redirects=0
+SYSCTL_EOF
+[ ! -f /etc/sysctl.conf ] || grep -q '^net.ipv4.ip_forward=1' /etc/sysctl.conf || echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf
+
+# 2. 设置 FORWARD 链默认策略为 ACCEPT 并置顶放行 (100% 避免断网)
+echo "  -> 放行 FORWARD 链策略 (宽松放行，防止断网)..."
+iptables -P FORWARD ACCEPT
+iptables -C FORWARD -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -j ACCEPT
+
+# 3. 放行核心 Web 面板 TCP 2026 端口
+echo "  -> 放行 CubeX Web 面板端口 (TCP 2026)..."
+iptables -C INPUT -p tcp --dport 2026 -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport 2026 -j ACCEPT
+
+# 4. 彻底清理遗留的冗余防火墙规则与接口
+echo "  -> 清理废弃规则与接口..."
+iptables -D INPUT -p udp --dport 13231 -j ACCEPT 2>/dev/null || true
+iptables -D INPUT -p udp --dport 51820 -j ACCEPT 2>/dev/null || true
+iptables -t nat -D POSTROUTING -s 10.88.0.0/24 ! -o wg+ -j MASQUERADE 2>/dev/null || true
+iptables -D FORWARD -s 10.88.0.0/24 -j ACCEPT 2>/dev/null || true
+iptables -D FORWARD -d 10.88.0.0/24 -j ACCEPT 2>/dev/null || true
+ip link delete wg0 2>/dev/null || true
+ip link delete micube-wg 2>/dev/null || true
+ip link delete cubex-wg 2>/dev/null || true
+
+# 5. 持久化保存防火墙规则
+echo "  -> 持久化防火墙规则..."
+which netfilter-persistent &>/dev/null && netfilter-persistent save || (which iptables-save &>/dev/null && iptables-save > /etc/iptables.rules 2>/dev/null || true)
+
+echo "✅ [CubeX] 宿主机网络与防火墙已以【🟢 宽松模式】成功原生联动！开箱即通，绝不断网！"
+`
 }
