@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,92 +13,66 @@ import (
 )
 
 type fakeSubFetcher struct {
+	calls   []string
 	results map[string]*sub.FetchResult
 	errs    map[string]error
-	calls   []string
 }
 
-func newFakeSubFetcher() *fakeSubFetcher {
-	return &fakeSubFetcher{results: map[string]*sub.FetchResult{}, errs: map[string]error{}}
-}
-
-func (f *fakeSubFetcher) FetchWithContext(ctx context.Context, url string) (*sub.FetchResult, error) {
+func (f *fakeSubFetcher) FetchWithContext(_ context.Context, url string) (*sub.FetchResult, error) {
 	f.calls = append(f.calls, url)
-	if err, ok := f.errs[url]; ok {
+	if err := f.errs[url]; err != nil {
 		return nil, err
 	}
 	if res, ok := f.results[url]; ok {
 		return res, nil
 	}
-	return nil, fmt.Errorf("unexpected fetch %s", url)
-}
-
-type fakeSnapshotCall struct {
-	SubID     string
-	NodeCount int
-	Reason    string
-	OldNames  []string
+	return &sub.FetchResult{}, nil
 }
 
 type fakeSnapshotWriter struct {
-	calls  []fakeSnapshotCall
-	err    error
-	onSave func()
+	calls []snapshotSaveCall
+}
+
+type snapshotSaveCall struct {
+	subMeta  schema.Subscription
+	oldNodes []schema.ProxyNode
+	reason   string
 }
 
 func (f *fakeSnapshotWriter) SaveIfChanged(subMeta schema.Subscription, oldNodes []schema.ProxyNode, reason string) (bool, error) {
-	names := make([]string, len(oldNodes))
-	for i := range oldNodes {
-		names[i] = oldNodes[i].Name
-	}
-	f.calls = append(f.calls, fakeSnapshotCall{SubID: subMeta.ID, NodeCount: len(oldNodes), Reason: reason, OldNames: names})
-	if f.onSave != nil {
-		f.onSave()
-	}
-	if f.err != nil {
-		return false, f.err
-	}
-	return len(oldNodes) > 0, nil
+	f.calls = append(f.calls, snapshotSaveCall{subMeta: subMeta, oldNodes: append([]schema.ProxyNode(nil), oldNodes...), reason: reason})
+	return true, nil
 }
 
-type fakeRefreshLogEntry struct {
+type fakeRefreshLogger struct {
+	entries []refreshLogEntry
+}
+
+type refreshLogEntry struct {
 	level  string
 	module string
 	msg    string
 }
 
-type fakeRefreshLogger struct {
-	entries []fakeRefreshLogEntry
-}
-
-func (l *fakeRefreshLogger) Add(level, module, msg string) {
-	l.entries = append(l.entries, fakeRefreshLogEntry{level: level, module: module, msg: msg})
-}
-
-func (l *fakeRefreshLogger) has(level, module, substr string) bool {
-	for _, entry := range l.entries {
-		if entry.level == level && entry.module == module && strings.Contains(entry.msg, substr) {
-			return true
-		}
-	}
-	return false
+func (f *fakeRefreshLogger) Add(level, module, msg string) {
+	f.entries = append(f.entries, refreshLogEntry{level: level, module: module, msg: msg})
 }
 
 type fakeRefreshGuard struct {
+	calls   int
+	nodes   []schema.ProxyNode
+	quota   sub.QuotaTelemetry
+	force   bool
 	outcome sub.SyncOutcome
 	message string
 	err     error
-	calls   int
-	forces  []bool
-	nodes   []schema.ProxyNode
-	quotas  []sub.QuotaTelemetry
 }
 
 func (g *fakeRefreshGuard) EvaluateAndSync(ctx context.Context, validNodes []schema.ProxyNode, quota sub.QuotaTelemetry, forceReload bool, reloadEngineFn func(context.Context, []schema.ProxyNode) error) (*sub.SyncExecutionReport, error) {
 	g.calls++
-	g.forces = append(g.forces, forceReload)
 	g.nodes = append([]schema.ProxyNode(nil), validNodes...)
-	g.quotas = append(g.quotas, quota)
+	g.quota = quota
+	g.force = forceReload
 	if g.err != nil {
 		return nil, g.err
 	}
@@ -107,16 +80,12 @@ func (g *fakeRefreshGuard) EvaluateAndSync(ctx context.Context, validNodes []sch
 	if outcome == "" {
 		outcome = sub.OutcomeAppliedAndReload
 	}
-	if outcome == sub.OutcomeAppliedAndReload && reloadEngineFn != nil {
+	if outcome == sub.OutcomeAppliedAndReload {
 		if err := reloadEngineFn(ctx, validNodes); err != nil {
 			return nil, err
 		}
 	}
-	msg := g.message
-	if msg == "" {
-		msg = "guard:" + string(outcome)
-	}
-	return &sub.SyncExecutionReport{Outcome: outcome, PrevNodeCount: len(g.nodes), NewNodeCount: len(validNodes), Message: msg}, nil
+	return &sub.SyncExecutionReport{Outcome: outcome, Message: g.message}, nil
 }
 
 type refreshHarness struct {
@@ -127,30 +96,29 @@ type refreshHarness struct {
 	logger            *fakeRefreshLogger
 	ir                *schema.ConfigIR
 	applied           []*schema.ConfigIR
-	applyErr          error
 	reloadCalls       int
-	reloadErr         error
 	reloadNoticeCalls int
-	probes            []string
 	gcCalls           int
 	locks             int
 	unlocks           int
-	logs              []string
+	probes            [][]string
+	reloadErr         error
+	applyErr          error
 	events            []string
+	logs              []string
 	now               time.Time
 }
 
 func newRefreshHarness(ir *schema.ConfigIR) *refreshHarness {
 	h := &refreshHarness{
-		fetcher:   newFakeSubFetcher(),
-		guard:     &fakeRefreshGuard{outcome: sub.OutcomeAppliedAndReload},
+		fetcher:   &fakeSubFetcher{results: map[string]*sub.FetchResult{}, errs: map[string]error{}},
+		guard:     &fakeRefreshGuard{},
 		snapshots: &fakeSnapshotWriter{},
 		logger:    &fakeRefreshLogger{},
 		ir:        ir,
 		now:       time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC),
 	}
-	h.snapshots.onSave = func() { h.events = append(h.events, "snapshot") }
-	h.refresher = &subscriptionRefresher{
+	r := &subscriptionRefresher{
 		fetcher:   h.fetcher,
 		guard:     h.guard,
 		snapshots: h.snapshots,
@@ -164,675 +132,563 @@ func newRefreshHarness(ir *schema.ConfigIR) *refreshHarness {
 			h.events = append(h.events, "unlock")
 		},
 		getIR: func() *schema.ConfigIR { return h.ir },
-		apply: func(v *schema.ConfigIR) error {
-			h.applied = append(h.applied, v.Clone())
+		apply: func(ir *schema.ConfigIR) error {
 			h.events = append(h.events, "apply")
-			return h.applyErr
+			if h.applyErr != nil {
+				return h.applyErr
+			}
+			h.applied = append(h.applied, ir.Clone())
+			return nil
 		},
 		reload: func() error {
-			h.reloadCalls++
 			h.events = append(h.events, "reload")
+			h.reloadCalls++
 			return h.reloadErr
 		},
 		reloadWithNotice: func(resp map[string]any) error {
+			h.events = append(h.events, "reload_with_notice")
 			h.reloadNoticeCalls++
-			h.events = append(h.events, "reload_notice")
 			if h.reloadErr != nil {
-				resp["warning"] = "reload warning"
-				resp["reload_error"] = "reload error"
-				return h.reloadErr
+				resp["reload_error"] = h.reloadErr.Error()
+				resp["warning"] = "订阅更新已保存，但代理内核重载异常: " + h.reloadErr.Error()
 			}
-			return nil
+			return h.reloadErr
 		},
 		scheduleProbe: func(ids []string) {
-			h.probes = append(h.probes, ids...)
 			h.events = append(h.events, "probe")
+			h.probes = append(h.probes, append([]string(nil), ids...))
 		},
 		gc: func() {
-			h.gcCalls++
 			h.events = append(h.events, "gc")
+			h.gcCalls++
 		},
 		logf: func(format string, args ...any) {
 			h.logs = append(h.logs, fmt.Sprintf(format, args...))
 		},
 		now: func() time.Time { return h.now },
 	}
+	h.refresher = r
 	return h
 }
 
-func refreshTestNode(name, subID string, idx int) schema.ProxyNode {
-	return schema.ProxyNode{Name: name, Type: "ss", Server: fmt.Sprintf("node%d.example.com", idx), Port: 10000 + idx, Password: "secret", SubID: subID}
-}
-
-func refreshTestBuiltin() schema.ProxyNode {
-	return schema.ProxyNode{Name: "DIRECT", Type: "direct"}
-}
-
-func refreshTestIR(subs []schema.Subscription, proxies []schema.ProxyNode) *schema.ConfigIR {
-	return &schema.ConfigIR{Subscriptions: subs, Proxies: proxies}
-}
-
-func refreshBoolPtr(v bool) *bool { return &v }
-
-func refreshNodeNames(nodes []schema.ProxyNode) []string {
-	out := make([]string, len(nodes))
-	for i := range nodes {
-		out[i] = nodes[i].Name
+func (h *refreshHarness) eventIndex(name string) int {
+	for i, e := range h.events {
+		if e == name {
+			return i
+		}
 	}
-	return out
+	return -1
 }
 
-func refreshHasNode(nodes []schema.ProxyNode, name string) bool {
-	for _, n := range nodes {
-		if n.Name == name {
+func (h *refreshHarness) hasLog(level, module, substr string) bool {
+	for _, e := range h.logger.entries {
+		if e.level == level && e.module == module && strings.Contains(e.msg, substr) {
 			return true
 		}
 	}
 	return false
 }
 
-func refreshRequireEvents(t *testing.T, got []string, want ...string) {
-	t.Helper()
-	if !slices.Equal(got, want) {
-		t.Fatalf("events = %v, want %v", got, want)
+func refreshBaseIR() *schema.ConfigIR {
+	ir := schema.NewDefaultIR()
+	manual := false
+	ir.Subscriptions = []schema.Subscription{
+		{ID: "auto-on", Name: "Auto Sub", URL: "https://sub.example.com/auto", Enabled: true, NodeCount: 2},
+		{ID: "auto-off", Name: "Manual Sub", URL: "https://sub.example.com/manual", Enabled: true, AutoUpdate: &manual, NodeCount: 1},
+		{ID: "disabled", Name: "Disabled Sub", URL: "https://sub.example.com/disabled", Enabled: false, NodeCount: 1},
+		{ID: "empty-url", Name: "Empty URL", URL: "", Enabled: true, NodeCount: 0},
 	}
+	ir.Proxies = []schema.ProxyNode{
+		{Name: "DIRECT", Type: "direct"},
+		{Name: "REJECT", Type: "reject"},
+		{Name: "[Auto Sub] A", Type: "ss", SubID: "auto-on", Server: "a.example.com", Port: 443},
+		{Name: "[Auto Sub] B", Type: "ss", SubID: "auto-on", Server: "b.example.com", Port: 443},
+		{Name: "[Manual Sub] M", Type: "ss", SubID: "auto-off", Server: "m.example.com", Port: 443},
+		{Name: "[Disabled Sub] D", Type: "ss", SubID: "disabled", Server: "d.example.com", Port: 443},
+	}
+	return ir
 }
 
-func refreshRequireBody(t *testing.T, body map[string]any, key string, want any) {
-	t.Helper()
-	got, ok := body[key]
-	if !ok {
-		t.Fatalf("body missing key %q: %#v", key, body)
-	}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Fatalf("body[%q] = %#v, want %#v", key, got, want)
-	}
-}
-
-func TestSubscriptionRefresherSingleFailureAndEmptyPreserveCache(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		fetchErr error
-		emptyRes bool
-		wantErr  string
-		wantCat  string
-	}{
-		{name: "fetch_error", fetchErr: errors.New("upstream timeout"), wantErr: "upstream timeout"},
-		{name: "empty_body", emptyRes: true, wantErr: "far-end returned 0 valid nodes", wantCat: "empty_body"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			subRec := schema.Subscription{ID: "sub1", Name: "Air", URL: "https://air.example/sub", Enabled: true, NodeCount: 2}
-			old1 := refreshTestNode("Old-1", "sub1", 1)
-			old2 := refreshTestNode("Old-2", "sub1", 2)
-			other := refreshTestNode("Other-1", "sub2", 3)
-			ir := refreshTestIR([]schema.Subscription{subRec}, []schema.ProxyNode{refreshTestBuiltin(), old1, old2, other})
-			h := newRefreshHarness(ir)
-			if tc.emptyRes {
-				h.fetcher.results[subRec.URL] = &sub.FetchResult{Nodes: nil, NodeCount: 0}
-			} else {
-				h.fetcher.errs[subRec.URL] = tc.fetchErr
-			}
-			res := h.refresher.UpdateOne(context.Background(), "sub1", false)
-			if res.NotFound || res.Err != nil {
-				t.Fatalf("UpdateOne() = %+v", res)
-			}
-			body := res.Body
-			refreshRequireBody(t, body, "ok", false)
-			refreshRequireBody(t, body, "status", "fetch_failed")
-			refreshRequireBody(t, body, "error", tc.wantErr)
-			refreshRequireBody(t, body, "total_nodes", 2)
-			bodyCategory, _ := body["error_category"].(string)
-			if bodyCategory == "" {
-				t.Fatalf("body missing error_category: %#v", body)
-			}
-			if tc.wantCat != "" && bodyCategory != tc.wantCat {
-				t.Fatalf("error_category = %q, want %q", bodyCategory, tc.wantCat)
-			}
-			if len(h.applied) != 1 {
-				t.Fatalf("applied = %d, want 1", len(h.applied))
-			}
-			applied := h.applied[0]
-			if got := refreshNodeNames(applied.Proxies); !slices.Equal(got, refreshNodeNames(ir.Proxies)) {
-				t.Fatalf("cached proxies changed: %v", got)
-			}
-			if applied.Subscriptions[0].LastStatus != "error" || applied.Subscriptions[0].LastErrorCategory != bodyCategory || applied.Subscriptions[0].LastErrorMessage != tc.wantErr {
-				t.Fatalf("subscription error record = %+v", applied.Subscriptions[0])
-			}
-			if h.guard.calls != 0 || h.reloadCalls != 0 || h.reloadNoticeCalls != 0 || len(h.probes) != 0 || h.gcCalls != 0 || len(h.snapshots.calls) != 0 {
-				t.Fatalf("unexpected side effects: guard=%d reload=%d notice=%d probes=%v gc=%d snaps=%d", h.guard.calls, h.reloadCalls, h.reloadNoticeCalls, h.probes, h.gcCalls, len(h.snapshots.calls))
-			}
-			if h.locks != 1 || h.unlocks != 1 {
-				t.Fatalf("locks=%d unlocks=%d, want 1/1", h.locks, h.unlocks)
-			}
-			if !h.logger.has("WARN", "SUB", "已保留现有节点") {
-				t.Fatalf("missing preserve-cache log: %#v", h.logger.entries)
-			}
-		})
-	}
-}
-
-func TestSubscriptionRefresherSingleCollapseAndForce(t *testing.T) {
-	newSub := func() schema.Subscription {
-		return schema.Subscription{ID: "sub1", Name: "Air", URL: "https://air.example/sub", Enabled: true, NodeCount: 12}
-	}
-	newIR := func() *schema.ConfigIR {
-		proxies := []schema.ProxyNode{refreshTestBuiltin()}
-		for i := 1; i <= 12; i++ {
-			proxies = append(proxies, refreshTestNode(fmt.Sprintf("Old-%d", i), "sub1", i))
-		}
-		return refreshTestIR([]schema.Subscription{newSub()}, proxies)
-	}
-	fetchResult := &sub.FetchResult{
-		Nodes:     []schema.ProxyNode{refreshTestNode("New-1", "", 101), refreshTestNode("New-2", "", 102)},
-		NodeCount: 2,
-		Upload:    100,
-		Download:  200,
-		Total:     1000,
-		Expire:    12345,
-	}
-	t.Run("collapse_blocks_without_force", func(t *testing.T) {
-		ir := newIR()
-		h := newRefreshHarness(ir)
-		h.fetcher.results["https://air.example/sub"] = fetchResult
-		res := h.refresher.UpdateOne(context.Background(), "sub1", false)
-		if res.NotFound || res.Err != nil {
-			t.Fatalf("UpdateOne() = %+v", res)
-		}
-		refreshRequireBody(t, res.Body, "ok", true)
-		refreshRequireBody(t, res.Body, "status", "circuit_broken")
-		refreshRequireBody(t, res.Body, "total_nodes", 12)
-		msg, _ := res.Body["message"].(string)
-		if !strings.Contains(msg, "节点异常暴跌") {
-			t.Fatalf("message = %q, want collapse notice", msg)
-		}
-		if len(h.applied) != 1 {
-			t.Fatalf("applied = %d, want 1", len(h.applied))
-		}
-		applied := h.applied[0]
-		if applied.Subscriptions[0].LastStatus != "circuit_broken" || applied.Subscriptions[0].LastErrorCategory != "circuit_broken" {
-			t.Fatalf("subscription collapse record = %+v", applied.Subscriptions[0])
-		}
-		if !slices.Equal(refreshNodeNames(applied.Proxies), refreshNodeNames(ir.Proxies)) {
-			t.Fatalf("collapse changed cached proxies: %v", refreshNodeNames(applied.Proxies))
-		}
-		if h.guard.calls != 0 || h.reloadCalls != 0 || len(h.probes) != 0 || h.gcCalls != 0 || len(h.snapshots.calls) != 0 {
-			t.Fatalf("unexpected side effects on collapse: guard=%d reload=%d probes=%v gc=%d snaps=%d", h.guard.calls, h.reloadCalls, h.probes, h.gcCalls, len(h.snapshots.calls))
-		}
-		if !h.logger.has("WARN", "SUB_GUARD", "单订阅熔断") {
-			t.Fatalf("missing collapse log: %#v", h.logger.entries)
-		}
-	})
-	t.Run("force_bypasses_collapse_and_saves_snapshot", func(t *testing.T) {
-		ir := newIR()
-		wantOldNames := refreshNodeNames(ir.Proxies)[1:]
-		h := newRefreshHarness(ir)
-		h.fetcher.results["https://air.example/sub"] = fetchResult
-		res := h.refresher.UpdateOne(context.Background(), "sub1", true)
-		if res.NotFound || res.Err != nil {
-			t.Fatalf("UpdateOne() = %+v", res)
-		}
-		refreshRequireBody(t, res.Body, "ok", true)
-		refreshRequireBody(t, res.Body, "status", "updated")
-		refreshRequireBody(t, res.Body, "total_nodes", 2)
-		if h.guard.calls != 1 || len(h.guard.forces) != 1 || !h.guard.forces[0] {
-			t.Fatalf("guard calls=%d forces=%v, want one forced call", h.guard.calls, h.guard.forces)
-		}
-		wantQuota := sub.QuotaTelemetry{Upload: 100, Download: 200, Total: 1000, Expire: 12345}
-		if len(h.guard.quotas) != 1 || h.guard.quotas[0] != wantQuota {
-			t.Fatalf("guard quota = %+v, want %+v", h.guard.quotas, wantQuota)
-		}
-		if len(h.snapshots.calls) != 1 {
-			t.Fatalf("snapshot calls = %d, want 1", len(h.snapshots.calls))
-		}
-		call := h.snapshots.calls[0]
-		if call.SubID != "sub1" || call.NodeCount != 12 || call.Reason != "订阅更新前自动备份" || !slices.Equal(call.OldNames, wantOldNames) {
-			t.Fatalf("snapshot call = %+v", call)
-		}
-		if len(h.applied) != 1 {
-			t.Fatalf("applied = %d, want 1", len(h.applied))
-		}
-		applied := h.applied[0]
-		subAfter := applied.Subscriptions[0]
-		if subAfter.NodeCount != 2 || subAfter.UsedBytes != 300 || subAfter.TotalBytes != 1000 || subAfter.ExpireAt != 12345 || !subAfter.UpdatedAt.Equal(h.now) || subAfter.LastStatus != "ok" {
-			t.Fatalf("updated subscription = %+v", subAfter)
-		}
-		if !refreshHasNode(applied.Proxies, "[Air] New-1") || !refreshHasNode(applied.Proxies, "[Air] New-2") {
-			t.Fatalf("new proxies = %v", refreshNodeNames(applied.Proxies))
-		}
-		if h.reloadCalls != 1 || !slices.Equal(h.probes, []string{"sub1"}) || h.gcCalls != 1 || h.locks != 1 || h.unlocks != 1 {
-			t.Fatalf("reload=%d probes=%v gc=%d locks=%d unlocks=%d", h.reloadCalls, h.probes, h.gcCalls, h.locks, h.unlocks)
-		}
-		refreshRequireEvents(t, h.events, "lock", "snapshot", "apply", "reload", "probe", "gc", "unlock")
-		if !h.logger.has("INFO", "SUB_GUARD", "单订阅更新已平滑生效") {
-			t.Fatalf("missing applied log: %#v", h.logger.entries)
-		}
-	})
-}
-
-func TestSubscriptionRefresherSingleGuardOutcomes(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		outcome   sub.SyncOutcome
-		msg       string
-		status    string
-		applied   int
-		reloads   int
-		probes    int
-		gcCalls   int
-		snapshots int
-		logLevel  string
-		logText   string
-	}{
-		{name: "applied", outcome: sub.OutcomeAppliedAndReload, msg: "reloaded", status: "updated", applied: 1, reloads: 1, probes: 1, gcCalls: 1, snapshots: 1, logLevel: "INFO", logText: "单订阅更新已平滑生效"},
-		{name: "skipped", outcome: sub.OutcomeSkippedUnchanged, msg: "unchanged", status: "skipped_unchanged", applied: 1, reloads: 0, probes: 0, gcCalls: 1, snapshots: 0, logLevel: "INFO", logText: "单订阅防抖静默跳过"},
-		{name: "circuit", outcome: sub.OutcomeCircuitBroken, msg: "collapsed", status: "circuit_broken", applied: 0, reloads: 0, probes: 0, gcCalls: 1, snapshots: 0, logLevel: "WARN", logText: "单订阅熔断保护"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			subRec := schema.Subscription{ID: "sub1", Name: "Air", URL: "https://air.example/sub", Enabled: true, NodeCount: 1}
-			old := refreshTestNode("Old-1", "sub1", 1)
-			ir := refreshTestIR([]schema.Subscription{subRec}, []schema.ProxyNode{refreshTestBuiltin(), old})
-			h := newRefreshHarness(ir)
-			h.guard.outcome = tc.outcome
-			h.guard.message = tc.msg
-			h.fetcher.results[subRec.URL] = &sub.FetchResult{Nodes: []schema.ProxyNode{refreshTestNode("New-1", "", 2)}, NodeCount: 1}
-			res := h.refresher.UpdateOne(context.Background(), "sub1", false)
-			if res.NotFound || res.Err != nil {
-				t.Fatalf("UpdateOne() = %+v", res)
-			}
-			refreshRequireBody(t, res.Body, "ok", true)
-			refreshRequireBody(t, res.Body, "status", tc.status)
-			refreshRequireBody(t, res.Body, "message", tc.msg)
-			if len(h.applied) != tc.applied || h.reloadCalls != tc.reloads || len(h.probes) != tc.probes || h.gcCalls != tc.gcCalls || len(h.snapshots.calls) != tc.snapshots {
-				t.Fatalf("side effects: applied=%d reload=%d probes=%v gc=%d snaps=%d", len(h.applied), h.reloadCalls, h.probes, h.gcCalls, len(h.snapshots.calls))
-			}
-			if h.guard.calls != 1 {
-				t.Fatalf("guard calls = %d, want 1", h.guard.calls)
-			}
-			if !h.logger.has(tc.logLevel, "SUB_GUARD", tc.logText) {
-				t.Fatalf("missing %s log %q: %#v", tc.logLevel, tc.logText, h.logger.entries)
-			}
-		})
-	}
-	t.Run("guard_error_propagates", func(t *testing.T) {
-		subRec := schema.Subscription{ID: "sub1", Name: "Air", URL: "https://air.example/sub", Enabled: true, NodeCount: 1}
-		ir := refreshTestIR([]schema.Subscription{subRec}, []schema.ProxyNode{refreshTestBuiltin(), refreshTestNode("Old-1", "sub1", 1)})
-		h := newRefreshHarness(ir)
-		h.guard.err = errors.New("guard failure")
-		h.fetcher.results[subRec.URL] = &sub.FetchResult{Nodes: []schema.ProxyNode{refreshTestNode("New-1", "", 2)}, NodeCount: 1}
-		res := h.refresher.UpdateOne(context.Background(), "sub1", false)
-		if res.Err == nil || res.Err.Error() != "guard failure" {
-			t.Fatalf("UpdateOne() err = %v, want guard failure", res.Err)
-		}
-		if len(h.applied) != 0 || h.reloadCalls != 0 || len(h.probes) != 0 || h.gcCalls != 0 || len(h.snapshots.calls) != 0 {
-			t.Fatalf("unexpected side effects: applied=%d reload=%d probes=%v gc=%d snaps=%d", len(h.applied), h.reloadCalls, h.probes, h.gcCalls, len(h.snapshots.calls))
-		}
-		if h.locks != 1 || h.unlocks != 1 {
-			t.Fatalf("locks=%d unlocks=%d, want 1/1", h.locks, h.unlocks)
-		}
-	})
-}
-
-func TestSubscriptionRefresherSingleNoGuardUsesNoticeAndProbe(t *testing.T) {
-	newIR := func() *schema.ConfigIR {
-		subRec := schema.Subscription{ID: "sub1", Name: "Air", URL: "https://air.example/sub", Enabled: true, NodeCount: 1}
-		ir := refreshTestIR([]schema.Subscription{subRec}, []schema.ProxyNode{refreshTestBuiltin(), refreshTestNode("Old-1", "sub1", 1)})
-		return ir
-	}
-	t.Run("success", func(t *testing.T) {
-		ir := newIR()
-		h := newRefreshHarness(ir)
-		h.refresher.guard = nil
-		h.fetcher.results[ir.Subscriptions[0].URL] = &sub.FetchResult{Nodes: []schema.ProxyNode{refreshTestNode("New-1", "", 2)}, NodeCount: 1}
-		res := h.refresher.UpdateOne(context.Background(), "sub1", false)
-		if res.NotFound || res.Err != nil {
-			t.Fatalf("UpdateOne() = %+v", res)
-		}
-		refreshRequireBody(t, res.Body, "status", "updated")
-		if len(h.applied) != 1 || h.reloadNoticeCalls != 1 || h.reloadCalls != 0 || !slices.Equal(h.probes, []string{"sub1"}) || h.gcCalls != 1 || len(h.snapshots.calls) != 1 {
-			t.Fatalf("side effects: applied=%d notice=%d reload=%d probes=%v gc=%d snaps=%d", len(h.applied), h.reloadNoticeCalls, h.reloadCalls, h.probes, h.gcCalls, len(h.snapshots.calls))
-		}
-		refreshRequireEvents(t, h.events, "lock", "snapshot", "apply", "reload_notice", "probe", "gc", "unlock")
-	})
-	t.Run("reload_notice_surfaces_warning", func(t *testing.T) {
-		ir := newIR()
-		h := newRefreshHarness(ir)
-		h.refresher.guard = nil
-		h.reloadErr = errors.New("reload boom")
-		h.fetcher.results[ir.Subscriptions[0].URL] = &sub.FetchResult{Nodes: []schema.ProxyNode{refreshTestNode("New-1", "", 2)}, NodeCount: 1}
-		res := h.refresher.UpdateOne(context.Background(), "sub1", false)
-		if res.NotFound || res.Err != nil {
-			t.Fatalf("UpdateOne() = %+v", res)
-		}
-		refreshRequireBody(t, res.Body, "status", "updated")
-		refreshRequireBody(t, res.Body, "warning", "reload warning")
-		refreshRequireBody(t, res.Body, "reload_error", "reload error")
-		if h.reloadNoticeCalls != 1 || h.reloadCalls != 0 {
-			t.Fatalf("notice=%d reload=%d", h.reloadNoticeCalls, h.reloadCalls)
-		}
-	})
-}
-
-func TestSubscriptionRefresherSingleEntityMismatchForcesGuard(t *testing.T) {
-	subRec := schema.Subscription{ID: "sub1", Name: "Air", URL: "https://air.example/sub", Enabled: true, NodeCount: 2}
-	ir := refreshTestIR([]schema.Subscription{subRec}, []schema.ProxyNode{refreshTestBuiltin()})
-	h := newRefreshHarness(ir)
-	h.fetcher.results[subRec.URL] = &sub.FetchResult{
-		Nodes:     []schema.ProxyNode{refreshTestNode("New-1", "", 1), refreshTestNode("New-2", "", 2)},
-		NodeCount: 2,
-	}
-	res := h.refresher.UpdateOne(context.Background(), "sub1", false)
-	if res.NotFound || res.Err != nil {
-		t.Fatalf("UpdateOne() = %+v", res)
-	}
-	refreshRequireBody(t, res.Body, "status", "updated")
-	if h.guard.calls != 1 || len(h.guard.forces) != 1 || !h.guard.forces[0] {
-		t.Fatalf("entity mismatch guard calls=%d forces=%v, want forced", h.guard.calls, h.guard.forces)
-	}
-	if !h.logger.has("INFO", "SUB_GUARD", "绕过防抖强制自愈补拉") {
-		t.Fatalf("missing entity mismatch log: %#v", h.logger.entries)
-	}
-}
-
-func TestSubscriptionRefresherBatchSelectionForAutoAndManual(t *testing.T) {
-	build := func() (*schema.ConfigIR, map[string]string) {
-		subs := []schema.Subscription{
-			{ID: "auto-on", Name: "On", URL: "https://auto-on.example/sub", Enabled: true, NodeCount: 1},
-			{ID: "auto-off", Name: "Off", URL: "https://auto-off.example/sub", Enabled: true, NodeCount: 1, AutoUpdate: refreshBoolPtr(false)},
-			{ID: "disabled", Name: "Disabled", URL: "https://disabled.example/sub", Enabled: false, NodeCount: 1},
-			{ID: "empty-url", Name: "Empty", URL: "", Enabled: true, NodeCount: 1},
-		}
-		proxies := []schema.ProxyNode{
-			refreshTestBuiltin(),
-			refreshTestNode("Old-On", "auto-on", 1),
-			refreshTestNode("Old-Off", "auto-off", 2),
-			refreshTestNode("Old-Disabled", "disabled", 3),
-			refreshTestNode("Old-Empty", "empty-url", 4),
-		}
-		return refreshTestIR(subs, proxies), map[string]string{
-			"auto-on":  "https://auto-on.example/sub",
-			"auto-off": "https://auto-off.example/sub",
-		}
-	}
-	t.Run("auto_only_fetches_enabled_auto_update", func(t *testing.T) {
-		ir, urls := build()
-		h := newRefreshHarness(ir)
-		h.fetcher.results[urls["auto-on"]] = &sub.FetchResult{
-			Nodes: []schema.ProxyNode{refreshTestNode("New-On", "", 10)}, NodeCount: 1,
-			Upload: 10, Download: 20, Total: 1000, Expire: 777,
-		}
-		h.fetcher.results[urls["auto-off"]] = &sub.FetchResult{Nodes: []schema.ProxyNode{refreshTestNode("New-Off", "", 11)}, NodeCount: 1}
-		subsUpdated, totalNodes, failures, err := h.refresher.UpdateAll(context.Background(), true)
-		if err != nil || subsUpdated != 1 || totalNodes != 4 || len(failures) != 0 {
-			t.Fatalf("UpdateAll(auto) = updated=%d nodes=%d failures=%v err=%v", subsUpdated, totalNodes, failures, err)
-		}
-		if !slices.Equal(h.fetcher.calls, []string{urls["auto-on"]}) {
-			t.Fatalf("fetched URLs = %v, want only auto-on", h.fetcher.calls)
-		}
-		if len(h.snapshots.calls) != 1 {
-			t.Fatalf("snapshot calls = %d, want 1", len(h.snapshots.calls))
-		}
-		snapCall := h.snapshots.calls[0]
-		if snapCall.SubID != "auto-on" || snapCall.NodeCount != 1 || snapCall.Reason != "订阅更新前自动备份" || !slices.Equal(snapCall.OldNames, []string{"Old-On"}) {
-			t.Fatalf("snapshot call = %+v", snapCall)
-		}
-		if h.guard.calls != 1 || len(h.guard.forces) != 1 || h.guard.forces[0] {
-			t.Fatalf("guard calls=%d forces=%v, want unforced", h.guard.calls, h.guard.forces)
-		}
-		wantQuota := sub.QuotaTelemetry{Upload: 10, Download: 20, Total: 1000, Expire: 777}
-		if h.guard.quotas[0] != wantQuota {
-			t.Fatalf("guard quota = %+v, want %+v", h.guard.quotas[0], wantQuota)
-		}
-		if len(h.applied) != 1 {
-			t.Fatalf("applied = %d, want 1", len(h.applied))
-		}
-		applied := h.applied[0]
-		autoOn := applied.Subscriptions[0]
-		if autoOn.NodeCount != 1 || autoOn.UsedBytes != 30 || autoOn.TotalBytes != 1000 || autoOn.ExpireAt != 777 || !autoOn.UpdatedAt.Equal(h.now) || autoOn.LastStatus != "ok" {
-			t.Fatalf("auto-on metadata = %+v", autoOn)
-		}
-		if !applied.Subscriptions[1].UpdatedAt.IsZero() || !applied.Subscriptions[2].UpdatedAt.IsZero() || !applied.Subscriptions[3].UpdatedAt.IsZero() {
-			t.Fatalf("non-selected subscription metadata changed: %+v", applied.Subscriptions[1:])
-		}
-		if !refreshHasNode(applied.Proxies, "[On] New-On") || !refreshHasNode(applied.Proxies, "Old-Off") || !refreshHasNode(applied.Proxies, "Old-Disabled") || !refreshHasNode(applied.Proxies, "Old-Empty") || refreshHasNode(applied.Proxies, "Old-On") {
-			t.Fatalf("proxies = %v", refreshNodeNames(applied.Proxies))
-		}
-		if h.reloadCalls != 1 || !slices.Equal(h.probes, []string{"auto-on"}) || h.gcCalls != 1 || h.locks != 1 || h.unlocks != 1 {
-			t.Fatalf("reload=%d probes=%v gc=%d locks=%d unlocks=%d", h.reloadCalls, h.probes, h.gcCalls, h.locks, h.unlocks)
-		}
-		refreshRequireEvents(t, h.events, "lock", "snapshot", "apply", "reload", "probe", "gc", "unlock")
-		if !h.logger.has("INFO", "SUB_GUARD", "批量订阅已加载") {
-			t.Fatalf("missing batch applied log: %#v", h.logger.entries)
-		}
-	})
-	t.Run("manual_fetches_enabled_regardless_of_auto_update", func(t *testing.T) {
-		ir, urls := build()
-		h := newRefreshHarness(ir)
-		h.fetcher.results[urls["auto-on"]] = &sub.FetchResult{Nodes: []schema.ProxyNode{refreshTestNode("New-On", "", 10)}, NodeCount: 1}
-		h.fetcher.results[urls["auto-off"]] = &sub.FetchResult{Nodes: []schema.ProxyNode{refreshTestNode("New-Off", "", 11)}, NodeCount: 1, Upload: 5, Download: 7, Total: 2000, Expire: 888}
-		subsUpdated, totalNodes, failures, err := h.refresher.UpdateAll(context.Background(), false)
-		if err != nil || subsUpdated != 2 || totalNodes != 4 || len(failures) != 0 {
-			t.Fatalf("UpdateAll(manual) = updated=%d nodes=%d failures=%v err=%v", subsUpdated, totalNodes, failures, err)
-		}
-		if !slices.Equal(h.fetcher.calls, []string{urls["auto-on"], urls["auto-off"]}) {
-			t.Fatalf("fetched URLs = %v", h.fetcher.calls)
-		}
-		if len(h.snapshots.calls) != 2 || h.snapshots.calls[0].SubID != "auto-on" || h.snapshots.calls[1].SubID != "auto-off" {
-			t.Fatalf("snapshot calls = %+v", h.snapshots.calls)
-		}
-		applied := h.applied[0]
-		autoOff := applied.Subscriptions[1]
-		if autoOff.NodeCount != 1 || autoOff.UsedBytes != 12 || autoOff.TotalBytes != 2000 || autoOff.ExpireAt != 888 || !autoOff.UpdatedAt.Equal(h.now) {
-			t.Fatalf("auto-off metadata = %+v", autoOff)
-		}
-		if !refreshHasNode(applied.Proxies, "[On] New-On") || !refreshHasNode(applied.Proxies, "[Off] New-Off") || !refreshHasNode(applied.Proxies, "Old-Disabled") || !refreshHasNode(applied.Proxies, "Old-Empty") {
-			t.Fatalf("proxies = %v", refreshNodeNames(applied.Proxies))
-		}
-		if h.reloadCalls != 1 || !slices.Equal(h.probes, []string{"auto-on", "auto-off"}) || h.gcCalls != 1 {
-			t.Fatalf("reload=%d probes=%v gc=%d", h.reloadCalls, h.probes, h.gcCalls)
-		}
-	})
-}
-
-func TestSubscriptionRefresherStartupOnlyRefreshesAutoUpdate(t *testing.T) {
-	t.Run("startup_with_only_auto_update_disabled_makes_no_upstream_request", func(t *testing.T) {
-		subs := []schema.Subscription{{ID: "auto-off", Name: "Off", URL: "https://auto-off.example/sub", Enabled: true, NodeCount: 1, AutoUpdate: refreshBoolPtr(false)}}
-		ir := refreshTestIR(subs, []schema.ProxyNode{refreshTestBuiltin(), refreshTestNode("Old-Off", "auto-off", 1)})
-		h := newRefreshHarness(ir)
-		h.refresher.RefreshAutomatic("开机首轮订阅自动更新")
-		if len(h.fetcher.calls) != 0 {
-			t.Fatalf("fetched URLs = %v, want none", h.fetcher.calls)
-		}
-		if len(h.applied) != 0 || h.reloadCalls != 0 || h.reloadNoticeCalls != 0 || len(h.probes) != 0 || h.gcCalls != 0 || h.guard.calls != 0 {
-			t.Fatalf("unexpected side effects: applied=%d reload=%d notice=%d probes=%v gc=%d guard=%d", len(h.applied), h.reloadCalls, h.reloadNoticeCalls, h.probes, h.gcCalls, h.guard.calls)
-		}
-		if got := refreshNodeNames(ir.Proxies); !slices.Equal(got, []string{"DIRECT", "Old-Off"}) {
-			t.Fatalf("cached proxies changed: %v", got)
-		}
-		if !h.logger.has("INFO", "SUB", "开机首轮订阅自动更新跳过，没有符合自动更新条件的订阅") {
-			t.Fatalf("missing skip log: %#v", h.logger.entries)
-		}
-	})
-	t.Run("startup_without_enabled_subscription_skips_entirely", func(t *testing.T) {
-		subs := []schema.Subscription{{ID: "disabled", Name: "Disabled", URL: "https://disabled.example/sub", Enabled: false, NodeCount: 1}}
-		ir := refreshTestIR(subs, []schema.ProxyNode{refreshTestBuiltin(), refreshTestNode("Old-Disabled", "disabled", 1)})
-		h := newRefreshHarness(ir)
-		h.refresher.RefreshStartup()
-		if len(h.fetcher.calls) != 0 || h.locks != 0 || len(h.applied) != 0 || h.reloadCalls != 0 || len(h.probes) != 0 || h.gcCalls != 0 {
-			t.Fatalf("unexpected side effects: fetches=%v locks=%d applied=%d reload=%d probes=%v gc=%d", h.fetcher.calls, h.locks, len(h.applied), h.reloadCalls, h.probes, h.gcCalls)
-		}
-		if !h.logger.has("INFO", "SUB", "开机首轮订阅更新跳过，无已启用订阅") {
-			t.Fatalf("missing no-enabled log: %#v", h.logger.entries)
-		}
-	})
-	t.Run("startup_refreshes_only_auto_update_subscription", func(t *testing.T) {
-		subs := []schema.Subscription{
-			{ID: "auto-on", Name: "On", URL: "https://auto-on.example/sub", Enabled: true, NodeCount: 1},
-			{ID: "auto-off", Name: "Off", URL: "https://auto-off.example/sub", Enabled: true, NodeCount: 1, AutoUpdate: refreshBoolPtr(false)},
-		}
-		ir := refreshTestIR(subs, []schema.ProxyNode{refreshTestBuiltin(), refreshTestNode("Old-On", "auto-on", 1), refreshTestNode("Old-Off", "auto-off", 2)})
-		h := newRefreshHarness(ir)
-		h.fetcher.results["https://auto-on.example/sub"] = &sub.FetchResult{Nodes: []schema.ProxyNode{refreshTestNode("New-On", "", 3)}, NodeCount: 1}
-		h.refresher.RefreshStartup()
-		if !slices.Equal(h.fetcher.calls, []string{"https://auto-on.example/sub"}) {
-			t.Fatalf("fetched URLs = %v", h.fetcher.calls)
-		}
-		if len(h.applied) != 1 || h.reloadCalls != 1 || !slices.Equal(h.probes, []string{"auto-on"}) || h.gcCalls != 1 {
-			t.Fatalf("side effects: applied=%d reload=%d probes=%v gc=%d", len(h.applied), h.reloadCalls, h.probes, h.gcCalls)
-		}
-		if !refreshHasNode(h.applied[0].Proxies, "[On] New-On") || !refreshHasNode(h.applied[0].Proxies, "Old-Off") {
-			t.Fatalf("proxies = %v", refreshNodeNames(h.applied[0].Proxies))
-		}
-	})
-}
-
-func TestSubscriptionRefresherBatchFailureAndCollapsePreserveCache(t *testing.T) {
-	subs := []schema.Subscription{
-		{ID: "bad-fail", Name: "BadFail", URL: "https://bad-fail.example/sub", Enabled: true, NodeCount: 2},
-		{ID: "bad-collapse", Name: "BadCollapse", URL: "https://bad-collapse.example/sub", Enabled: true, NodeCount: 12},
-	}
-	proxies := []schema.ProxyNode{refreshTestBuiltin()}
-	for i := 1; i <= 2; i++ {
-		proxies = append(proxies, refreshTestNode(fmt.Sprintf("OldFail-%d", i), "bad-fail", i))
-	}
+func refreshCollapseIR() *schema.ConfigIR {
+	ir := schema.NewDefaultIR()
+	ir.Subscriptions = []schema.Subscription{{ID: "auto-on", Name: "Auto Sub", URL: "https://sub.example.com/auto", Enabled: true, NodeCount: 12}}
+	ir.Proxies = []schema.ProxyNode{{Name: "DIRECT", Type: "direct"}}
 	for i := 1; i <= 12; i++ {
-		proxies = append(proxies, refreshTestNode(fmt.Sprintf("OldCollapse-%d", i), "bad-collapse", i))
+		ir.Proxies = append(ir.Proxies, schema.ProxyNode{
+			Name: fmt.Sprintf("[Auto Sub] Old-%02d", i), Type: "ss", SubID: "auto-on",
+			Server: fmt.Sprintf("old%d.example.com", i), Port: 443,
+		})
 	}
-	ir := refreshTestIR(subs, proxies)
+	return ir
+}
+
+func newAutoSubResult(names ...string) *sub.FetchResult {
+	nodes := make([]schema.ProxyNode, 0, len(names))
+	for _, n := range names {
+		nodes = append(nodes, schema.ProxyNode{Name: n, Type: "ss", Server: strings.ToLower(strings.ReplaceAll(n, " ", "-")) + ".example.com", Port: 443})
+	}
+	return &sub.FetchResult{Nodes: nodes, NodeCount: len(nodes), Upload: 100, Download: 200, Total: 1000, Expire: 5000}
+}
+
+func TestSubscriptionRefresherSingleFetchFailurePreservesCache(t *testing.T) {
+	ir := refreshBaseIR()
 	h := newRefreshHarness(ir)
-	h.fetcher.errs["https://bad-fail.example/sub"] = errors.New("upstream down")
-	h.fetcher.results["https://bad-collapse.example/sub"] = &sub.FetchResult{Nodes: []schema.ProxyNode{refreshTestNode("Only-One", "", 200)}, NodeCount: 1}
-	subsUpdated, totalNodes, failures, err := h.refresher.UpdateAll(context.Background(), false)
-	if err != nil || subsUpdated != 0 || totalNodes != len(proxies) || len(failures) != 2 {
-		t.Fatalf("UpdateAll() = updated=%d nodes=%d failures=%d err=%v", subsUpdated, totalNodes, len(failures), err)
+	h.fetcher.errs["https://sub.example.com/auto"] = &sub.FetchError{Category: "http_status", Domain: "sub.example.com", HTTPStatus: 503, Message: "upstream 503"}
+	res := h.refresher.UpdateOne(context.Background(), "auto-on", false)
+	if res.Err != nil || res.NotFound {
+		t.Fatalf("expected fetch_failed body, got err=%v notFound=%v", res.Err, res.NotFound)
 	}
-	if failures[0].ID != "bad-fail" || failures[0].Category == "" || failures[0].Category == "circuit_broken" || failures[0].Error != "upstream down" {
-		t.Fatalf("fetch failure item = %+v", failures[0])
+	if res.Body["ok"] != false || res.Body["status"] != "fetch_failed" || res.Body["error_category"] != "http_status" {
+		t.Fatalf("unexpected failure body: %v", res.Body)
 	}
-	if failures[1].ID != "bad-collapse" || failures[1].Category != "circuit_broken" || !strings.Contains(failures[1].Error, "节点数异常暴跌") || failures[1].Hint == "" {
-		t.Fatalf("collapse failure item = %+v", failures[1])
+	if fmt.Sprintf("%v", res.Body["total_nodes"]) != "2" || fmt.Sprintf("%v", res.Body["http_status"]) != "503" {
+		t.Fatalf("expected preserved node count and http status in body: %v", res.Body)
 	}
 	if len(h.applied) != 1 {
-		t.Fatalf("applied = %d, want 1", len(h.applied))
+		t.Fatalf("expected one apply preserving subscription record, got %d", len(h.applied))
 	}
 	applied := h.applied[0]
-	if applied.Subscriptions[0].LastStatus != "error" {
-		t.Fatalf("bad-fail record = %+v", applied.Subscriptions[0])
+	if len(collectSubProxies(applied.Proxies, "auto-on")) != 2 {
+		t.Fatalf("expected old cached nodes preserved, got %v", applied.Proxies)
 	}
-	if applied.Subscriptions[1].LastStatus != "circuit_broken" || applied.Subscriptions[1].LastErrorCategory != "circuit_broken" || applied.Subscriptions[1].NodeCount != 12 {
-		t.Fatalf("bad-collapse record = %+v", applied.Subscriptions[1])
-	}
-	if !slices.Equal(refreshNodeNames(applied.Proxies), refreshNodeNames(proxies)) {
-		t.Fatalf("cached proxies changed: %v", refreshNodeNames(applied.Proxies))
+	if applied.Subscriptions[0].LastStatus != "error" || applied.Subscriptions[0].LastErrorCategory != "http_status" || applied.Subscriptions[0].LastErrorHTTP != 503 {
+		t.Fatalf("expected fetch error record, got %+v", applied.Subscriptions[0])
 	}
 	if h.guard.calls != 0 || h.reloadCalls != 0 || h.reloadNoticeCalls != 0 || len(h.probes) != 0 || h.gcCalls != 0 || len(h.snapshots.calls) != 0 {
-		t.Fatalf("unexpected side effects: guard=%d reload=%d notice=%d probes=%v gc=%d snaps=%d", h.guard.calls, h.reloadCalls, h.reloadNoticeCalls, h.probes, h.gcCalls, len(h.snapshots.calls))
+		t.Fatalf("expected no guard/reload/probe/gc/snapshot on fetch failure, guard=%d reload=%d notice=%d probes=%v gc=%d snaps=%d", h.guard.calls, h.reloadCalls, h.reloadNoticeCalls, h.probes, h.gcCalls, len(h.snapshots.calls))
 	}
 	if h.locks != 1 || h.unlocks != 1 {
-		t.Fatalf("locks=%d unlocks=%d, want 1/1", h.locks, h.unlocks)
+		t.Fatalf("expected lock pair around update, locks=%d unlocks=%d", h.locks, h.unlocks)
 	}
-	if !h.logger.has("WARN", "SUB_GUARD", "节点数异常暴跌") {
-		t.Fatalf("missing guard collapse log: %#v", h.logger.entries)
+	if !h.hasLog("WARN", "SUB", "已保留现有节点") {
+		t.Fatalf("expected fetch failure log, entries=%v", h.logger.entries)
 	}
-	joinedLogs := strings.Join(h.logs, "\n")
-	if !strings.Contains(joinedLogs, "Failed to fetch sub 'BadFail'") || !strings.Contains(joinedLogs, "Preserving existing nodes.") {
-		t.Fatalf("missing batch failure log: %v", h.logs)
+}
+
+func TestSubscriptionRefresherSingleCollapseCircuitAndForceOverride(t *testing.T) {
+	// Default update: 12 -> 1 collapses and keeps cached nodes.
+	h := newRefreshHarness(refreshCollapseIR())
+	h.fetcher.results["https://sub.example.com/auto"] = newAutoSubResult("New-1")
+	res := h.refresher.UpdateOne(context.Background(), "auto-on", false)
+	if res.Err != nil || res.Body["status"] != "circuit_broken" || fmt.Sprintf("%v", res.Body["total_nodes"]) != "12" {
+		t.Fatalf("expected collapse circuit break body, got err=%v body=%v", res.Err, res.Body)
+	}
+	if !strings.Contains(fmt.Sprintf("%v", res.Body["message"]), "节点异常暴跌") {
+		t.Fatalf("expected collapse message, got %v", res.Body["message"])
+	}
+	if len(h.applied) != 1 || len(collectSubProxies(h.applied[0].Proxies, "auto-on")) != 12 {
+		t.Fatalf("expected old 12 nodes preserved on collapse")
+	}
+	if h.applied[0].Subscriptions[0].LastStatus != "circuit_broken" || h.applied[0].Subscriptions[0].LastErrorCategory != "circuit_broken" {
+		t.Fatalf("expected circuit broken record, got %+v", h.applied[0].Subscriptions[0])
+	}
+	if h.guard.calls != 0 || h.reloadCalls != 0 || len(h.probes) != 0 || h.gcCalls != 0 || len(h.snapshots.calls) != 0 {
+		t.Fatalf("expected collapse path to stop before guard/reload/snapshot, guard=%d reload=%d probes=%v gc=%d snaps=%d", h.guard.calls, h.reloadCalls, h.probes, h.gcCalls, len(h.snapshots.calls))
+	}
+	if !h.hasLog("WARN", "SUB_GUARD", "节点异常暴跌") {
+		t.Fatalf("expected circuit break log, entries=%v", h.logger.entries)
+	}
+
+	// Force update bypasses collapse protection, writes snapshot, applies/reloads/probes/gc in order.
+	ir := refreshCollapseIR()
+	h = newRefreshHarness(ir)
+	h.fetcher.results["https://sub.example.com/auto"] = newAutoSubResult("New-1")
+	res = h.refresher.UpdateOne(context.Background(), "auto-on", true)
+	if res.Err != nil || res.Body["status"] != "updated" || fmt.Sprintf("%v", res.Body["total_nodes"]) != "1" {
+		t.Fatalf("expected forced update success, got err=%v body=%v", res.Err, res.Body)
+	}
+	if h.guard.calls != 1 || !h.guard.force {
+		t.Fatalf("expected guard called with force=true, calls=%d force=%v", h.guard.calls, h.guard.force)
+	}
+	if h.guard.quota.Upload != 100 || h.guard.quota.Download != 200 || h.guard.quota.Total != 1000 || h.guard.quota.Expire != 5000 {
+		t.Fatalf("expected quota passed to guard, got %+v", h.guard.quota)
+	}
+	if len(h.snapshots.calls) != 1 || h.snapshots.calls[0].subMeta.ID != "auto-on" || len(h.snapshots.calls[0].oldNodes) != 12 || h.snapshots.calls[0].reason != "订阅更新前自动备份" {
+		t.Fatalf("expected pre-update snapshot of old nodes, got %+v", h.snapshots.calls)
+	}
+	if len(h.applied) != 1 {
+		t.Fatalf("expected one apply, got %d", len(h.applied))
+	}
+	newNodes := collectSubProxies(h.applied[0].Proxies, "auto-on")
+	if len(newNodes) != 1 || newNodes[0].Name != "[Auto Sub] New-1" {
+		t.Fatalf("expected prefixed new node, got %+v", newNodes)
+	}
+	if h.applied[0].Subscriptions[0].UpdatedAt != h.now || h.applied[0].Subscriptions[0].LastStatus != "ok" {
+		t.Fatalf("expected updated metadata at fixed now, got %+v", h.applied[0].Subscriptions[0])
+	}
+	if h.reloadCalls != 1 || h.reloadNoticeCalls != 0 || len(h.probes) != 1 || len(h.probes[0]) != 1 || h.probes[0][0] != "auto-on" || h.gcCalls != 1 {
+		t.Fatalf("expected reload/probe/gc once, reload=%d notice=%d probes=%v gc=%d", h.reloadCalls, h.reloadNoticeCalls, h.probes, h.gcCalls)
+	}
+	if h.eventIndex("lock") > h.eventIndex("apply") || h.eventIndex("apply") > h.eventIndex("reload") || h.eventIndex("reload") > h.eventIndex("probe") || h.eventIndex("probe") > h.eventIndex("gc") || h.eventIndex("gc") > h.eventIndex("unlock") {
+		t.Fatalf("unexpected event order: %v", h.events)
+	}
+}
+
+func TestSubscriptionRefresherGuardOutcomesAndErrors(t *testing.T) {
+	cases := []struct {
+		name         string
+		outcome      sub.SyncOutcome
+		status       string
+		appliedCount int
+		reloadCount  int
+		probeCount   int
+		gcCount      int
+		logLevel     string
+		logSubstr    string
+	}{
+		{"applied", sub.OutcomeAppliedAndReload, "updated", 1, 1, 1, 1, "INFO", "单订阅更新已平滑生效"},
+		{"skipped_unchanged", sub.OutcomeSkippedUnchanged, "skipped_unchanged", 1, 0, 0, 1, "INFO", "单订阅防抖静默跳过"},
+		{"circuit_broken", sub.OutcomeCircuitBroken, "circuit_broken", 0, 0, 0, 1, "WARN", "单订阅熔断保护"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRefreshHarness(refreshBaseIR())
+			h.fetcher.results["https://sub.example.com/auto"] = newAutoSubResult("New-1", "New-2")
+			h.guard.outcome = tc.outcome
+			h.guard.message = "guard decided"
+			res := h.refresher.UpdateOne(context.Background(), "auto-on", false)
+			if res.Err != nil || res.Body["status"] != tc.status || res.Body["message"] != "guard decided" {
+				t.Fatalf("unexpected result err=%v body=%v", res.Err, res.Body)
+			}
+			if len(h.applied) != tc.appliedCount || h.reloadCalls != tc.reloadCount || len(h.probes) != tc.probeCount || h.gcCalls != tc.gcCount {
+				t.Fatalf("unexpected side effects applied=%d reload=%d probes=%v gc=%d", len(h.applied), h.reloadCalls, h.probes, h.gcCalls)
+			}
+			if h.guard.calls != 1 {
+				t.Fatalf("expected guard call, got %d", h.guard.calls)
+			}
+			if !h.hasLog(tc.logLevel, "SUB_GUARD", tc.logSubstr) {
+				t.Fatalf("expected guard log %s/%s, entries=%v", tc.logLevel, tc.logSubstr, h.logger.entries)
+			}
+			if len(h.snapshots.calls) != 0 && tc.outcome != sub.OutcomeAppliedAndReload {
+				t.Fatalf("expected no snapshot for non-applied guard outcome, got %d", len(h.snapshots.calls))
+			}
+		})
+	}
+
+	t.Run("guard_error", func(t *testing.T) {
+		h := newRefreshHarness(refreshBaseIR())
+		h.fetcher.results["https://sub.example.com/auto"] = newAutoSubResult("New-1", "New-2")
+		h.guard.err = errors.New("guard failed")
+		res := h.refresher.UpdateOne(context.Background(), "auto-on", false)
+		if res.Err == nil || res.Err.Error() != "guard failed" {
+			t.Fatalf("expected guard error, got %v", res.Err)
+		}
+		if len(h.applied) != 0 || h.reloadCalls != 0 || len(h.probes) != 0 || h.gcCalls != 0 {
+			t.Fatalf("expected no apply/reload/probe/gc after guard error, applied=%d reload=%d probes=%v gc=%d", len(h.applied), h.reloadCalls, h.probes, h.gcCalls)
+		}
+	})
+
+	t.Run("apply_failure_stops_guard_callback", func(t *testing.T) {
+		h := newRefreshHarness(refreshBaseIR())
+		h.fetcher.results["https://sub.example.com/auto"] = newAutoSubResult("New-1", "New-2")
+		h.applyErr = errors.New("persist failed")
+		res := h.refresher.UpdateOne(context.Background(), "auto-on", false)
+		if res.Err == nil || res.Err.Error() != "persist failed" {
+			t.Fatalf("expected apply error propagation, got %v", res.Err)
+		}
+		if h.reloadCalls != 0 || len(h.probes) != 0 || h.gcCalls != 0 {
+			t.Fatalf("expected callback to stop before reload/probe/gc, reload=%d probes=%v gc=%d", h.reloadCalls, h.probes, h.gcCalls)
+		}
+	})
+}
+
+func TestSubscriptionRefresherEntityMismatchForcesGuardAndSkips(t *testing.T) {
+	// Enabled subscription declares nodes but has zero local entities -> force guard self-heal.
+	ir := refreshBaseIR()
+	filtered := make([]schema.ProxyNode, 0, len(ir.Proxies))
+	for _, p := range ir.Proxies {
+		if p.SubID != "auto-on" {
+			filtered = append(filtered, p)
+		}
+	}
+	ir.Proxies = filtered
+	h := newRefreshHarness(ir)
+	h.fetcher.results["https://sub.example.com/auto"] = newAutoSubResult("New-1", "New-2")
+	res := h.refresher.UpdateOne(context.Background(), "auto-on", false)
+	if res.Err != nil || res.Body["status"] != "updated" {
+		t.Fatalf("expected self-heal update, got err=%v body=%v", res.Err, res.Body)
+	}
+	if h.guard.calls != 1 || !h.guard.force {
+		t.Fatalf("expected guard force=true on entity mismatch, calls=%d force=%v", h.guard.calls, h.guard.force)
+	}
+	if !h.hasLog("INFO", "SUB_GUARD", "已绕过防抖强制自愈补拉") {
+		t.Fatalf("expected entity mismatch log, entries=%v", h.logger.entries)
+	}
+
+	// Normal subscription with force=false keeps guard force false.
+	h = newRefreshHarness(refreshBaseIR())
+	h.fetcher.results["https://sub.example.com/auto"] = newAutoSubResult("New-1", "New-2")
+	if res := h.refresher.UpdateOne(context.Background(), "auto-on", false); res.Err != nil {
+		t.Fatalf("normal update failed: %v", res.Err)
+	}
+	if h.guard.calls != 1 || h.guard.force {
+		t.Fatalf("expected guard force=false without mismatch, calls=%d force=%v", h.guard.calls, h.guard.force)
+	}
+
+	// Disabled, empty URL and missing subscriptions are skipped without upstream fetch.
+	h = newRefreshHarness(refreshBaseIR())
+	for _, id := range []string{"disabled", "empty-url"} {
+		res := h.refresher.UpdateOne(context.Background(), id, false)
+		if res.Err != nil || res.Body["status"] != "skipped" || fmt.Sprintf("%v", res.Body["total_nodes"]) != "6" {
+			t.Fatalf("expected skipped result for %s, got err=%v body=%v", id, res.Err, res.Body)
+		}
+	}
+	if res := h.refresher.UpdateOne(context.Background(), "missing", false); !res.NotFound || res.Err != nil {
+		t.Fatalf("expected not found result for missing subscription, got %+v", res)
+	}
+	if len(h.fetcher.calls) != 0 {
+		t.Fatalf("expected zero upstream requests for skipped/missing subscriptions, got %v", h.fetcher.calls)
+	}
+	if len(h.applied) != 0 || h.reloadCalls != 0 || h.guard.calls != 0 {
+		t.Fatalf("expected no apply/reload/guard for skipped subscriptions")
+	}
+}
+
+func TestSubscriptionRefresherNoGuardUsesReloadNotice(t *testing.T) {
+	h := newRefreshHarness(refreshBaseIR())
+	h.guard = nil
+	h.refresher.guard = nil
+	h.reloadErr = errors.New("reload boom")
+	h.fetcher.results["https://sub.example.com/auto"] = newAutoSubResult("New-1", "New-2")
+	res := h.refresher.UpdateOne(context.Background(), "auto-on", false)
+	if res.Err != nil || res.Body["ok"] != true || res.Body["status"] != "updated" {
+		t.Fatalf("expected updated body despite notice error, got err=%v body=%v", res.Err, res.Body)
+	}
+	if !strings.Contains(fmt.Sprintf("%v", res.Body["warning"]), "reload boom") || !strings.Contains(fmt.Sprintf("%v", res.Body["reload_error"]), "reload boom") {
+		t.Fatalf("expected reload notice fields in response, body=%v", res.Body)
+	}
+	if h.reloadNoticeCalls != 1 || h.reloadCalls != 0 || len(h.applied) != 1 || len(h.snapshots.calls) != 1 || len(h.probes) != 1 || h.gcCalls != 1 {
+		t.Fatalf("unexpected no-guard side effects notice=%d reload=%d applied=%d snapshots=%d probes=%v gc=%d", h.reloadNoticeCalls, h.reloadCalls, len(h.applied), len(h.snapshots.calls), h.probes, h.gcCalls)
+	}
+	if got := strings.Join(h.events, ","); got != "lock,apply,reload_with_notice,probe,gc,unlock" {
+		t.Fatalf("unexpected event order: %s", got)
+	}
+}
+
+func TestSubscriptionRefresherBatchSelectionAndProbe(t *testing.T) {
+	h := newRefreshHarness(refreshBaseIR())
+	h.guard = nil
+	h.refresher.guard = nil
+	h.fetcher.results["https://sub.example.com/auto"] = newAutoSubResult("Auto New")
+	h.fetcher.results["https://sub.example.com/manual"] = newAutoSubResult("Manual New")
+	updated, total, failures, err := h.refresher.UpdateAll(context.Background(), true)
+	if err != nil || len(failures) != 0 || updated != 1 || total != 3 {
+		t.Fatalf("unexpected auto-only batch result updated=%d total=%d failures=%v err=%v", updated, total, failures, err)
+	}
+	if len(h.fetcher.calls) != 1 || h.fetcher.calls[0] != "https://sub.example.com/auto" {
+		t.Fatalf("expected only auto-on fetch in cron/startup mode, calls=%v", h.fetcher.calls)
+	}
+	if len(h.applied) != 1 || h.reloadCalls != 1 || len(h.snapshots.calls) != 1 || len(h.probes) != 1 || len(h.probes[0]) != 1 || h.probes[0][0] != "auto-on" || h.gcCalls != 1 {
+		t.Fatalf("unexpected auto-only batch side effects applied=%d reload=%d snaps=%d probes=%v gc=%d", len(h.applied), h.reloadCalls, len(h.snapshots.calls), h.probes, h.gcCalls)
+	}
+	if len(collectSubProxies(h.applied[0].Proxies, "auto-off")) != 1 || len(collectSubProxies(h.applied[0].Proxies, "disabled")) != 1 {
+		t.Fatalf("expected cached manual/disabled nodes preserved, proxies=%v", h.applied[0].Proxies)
+	}
+	if h.applied[0].Subscriptions[0].UpdatedAt != h.now || h.applied[0].Subscriptions[0].UsedBytes != 300 {
+		t.Fatalf("unexpected updated metadata for auto-on: %+v", h.applied[0].Subscriptions[0])
+	}
+
+	// Full batch (manual API) includes manual auto_update=false subscription but still skips disabled/empty-url.
+	h = newRefreshHarness(refreshBaseIR())
+	h.guard = nil
+	h.refresher.guard = nil
+	h.fetcher.results["https://sub.example.com/auto"] = newAutoSubResult("Auto New")
+	h.fetcher.results["https://sub.example.com/manual"] = newAutoSubResult("Manual New")
+	updated, total, failures, err = h.refresher.UpdateAll(context.Background(), false)
+	if err != nil || len(failures) != 0 || updated != 2 || total != 3 {
+		t.Fatalf("unexpected full batch result updated=%d total=%d failures=%v err=%v", updated, total, failures, err)
+	}
+	if strings.Join(h.fetcher.calls, ",") != "https://sub.example.com/auto,https://sub.example.com/manual" {
+		t.Fatalf("expected auto-on and auto-off fetches only, calls=%v", h.fetcher.calls)
+	}
+	if len(h.snapshots.calls) != 2 || len(h.probes) != 1 || strings.Join(h.probes[0], ",") != "auto-on,auto-off" {
+		t.Fatalf("expected snapshots and probe ids for both updated subs, snaps=%d probes=%v", len(h.snapshots.calls), h.probes)
 	}
 }
 
 func TestSubscriptionRefresherBatchGuardOutcomes(t *testing.T) {
-	newIR := func() *schema.ConfigIR {
-		subRec := schema.Subscription{ID: "auto-on", Name: "On", URL: "https://auto-on.example/sub", Enabled: true, NodeCount: 1}
-		return refreshTestIR([]schema.Subscription{subRec}, []schema.ProxyNode{refreshTestBuiltin(), refreshTestNode("Old-On", "auto-on", 1)})
-	}
-	for _, tc := range []struct {
-		name      string
-		outcome   sub.SyncOutcome
-		msg       string
-		wantTotal int
-		applied   int
-		reloads   int
-		probes    int
-		gcCalls   int
-		snapshots int
-		logLevel  string
-		logText   string
+	cases := []struct {
+		name         string
+		outcome      sub.SyncOutcome
+		appliedCount int
+		reloadCount  int
+		probeCount   int
+		gcCount      int
+		returnNodes  int
+		logLevel     string
+		logSubstr    string
 	}{
-		{name: "applied", outcome: sub.OutcomeAppliedAndReload, msg: "batch reloaded", wantTotal: 1, applied: 1, reloads: 1, probes: 1, gcCalls: 1, snapshots: 1, logLevel: "INFO", logText: "批量订阅已加载"},
-		{name: "skipped", outcome: sub.OutcomeSkippedUnchanged, msg: "batch unchanged", wantTotal: 2, applied: 1, reloads: 0, probes: 0, gcCalls: 0, snapshots: 0, logLevel: "INFO", logText: "批量订阅无变更"},
-		{name: "circuit", outcome: sub.OutcomeCircuitBroken, msg: "batch collapsed", wantTotal: 2, applied: 1, reloads: 0, probes: 0, gcCalls: 0, snapshots: 0, logLevel: "WARN", logText: "批量订阅触发熔断拦截"},
-	} {
+		{"applied", sub.OutcomeAppliedAndReload, 1, 1, 1, 1, 3, "INFO", "批量订阅已加载"},
+		{"skipped_unchanged", sub.OutcomeSkippedUnchanged, 1, 0, 0, 0, 6, "INFO", "批量订阅无变更"},
+		{"circuit_broken", sub.OutcomeCircuitBroken, 1, 0, 0, 0, 6, "WARN", "批量订阅触发熔断拦截"},
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ir := newIR()
-			h := newRefreshHarness(ir)
+			h := newRefreshHarness(refreshBaseIR())
+			h.fetcher.results["https://sub.example.com/auto"] = newAutoSubResult("Auto New")
+			h.fetcher.results["https://sub.example.com/manual"] = newAutoSubResult("Manual New")
 			h.guard.outcome = tc.outcome
-			h.guard.message = tc.msg
-			h.fetcher.results["https://auto-on.example/sub"] = &sub.FetchResult{Nodes: []schema.ProxyNode{refreshTestNode("New-On", "", 2)}, NodeCount: 1}
-			subsUpdated, totalNodes, failures, err := h.refresher.UpdateAll(context.Background(), false)
-			if err != nil || subsUpdated != 1 || len(failures) != 0 || totalNodes != tc.wantTotal {
-				t.Fatalf("UpdateAll() = updated=%d nodes=%d failures=%v err=%v, want nodes=%d", subsUpdated, totalNodes, failures, err, tc.wantTotal)
+			h.guard.message = "batch guard"
+			updated, total, failures, err := h.refresher.UpdateAll(context.Background(), false)
+			if err != nil || len(failures) != 0 || updated != 2 || total != tc.returnNodes {
+				t.Fatalf("unexpected batch guard result updated=%d total=%d failures=%v err=%v", updated, total, failures, err)
 			}
-			if len(h.applied) != tc.applied || h.reloadCalls != tc.reloads || len(h.probes) != tc.probes || h.gcCalls != tc.gcCalls || len(h.snapshots.calls) != tc.snapshots {
-				t.Fatalf("side effects: applied=%d reload=%d probes=%v gc=%d snaps=%d", len(h.applied), h.reloadCalls, h.probes, h.gcCalls, len(h.snapshots.calls))
+			if h.guard.calls != 1 || h.guard.force {
+				t.Fatalf("expected guard call force=false, calls=%d force=%v", h.guard.calls, h.guard.force)
 			}
-			if h.guard.calls != 1 {
-				t.Fatalf("guard calls = %d, want 1", h.guard.calls)
+			if h.guard.quota.Upload != 200 || h.guard.quota.Download != 400 || h.guard.quota.Total != 2000 || h.guard.quota.Expire != 5000 {
+				t.Fatalf("unexpected aggregated quota passed to guard: %+v", h.guard.quota)
 			}
-			if !h.logger.has(tc.logLevel, "SUB_GUARD", tc.logText) {
-				t.Fatalf("missing %s log %q: %#v", tc.logLevel, tc.logText, h.logger.entries)
+			if len(h.applied) != tc.appliedCount || h.reloadCalls != tc.reloadCount || len(h.probes) != tc.probeCount || h.gcCalls != tc.gcCount {
+				t.Fatalf("unexpected side effects applied=%d reload=%d probes=%v gc=%d", len(h.applied), h.reloadCalls, h.probes, h.gcCalls)
+			}
+			if tc.probeCount > 0 && strings.Join(h.probes[0], ",") != "auto-on,auto-off" {
+				t.Fatalf("expected probe ids for updated subscriptions, probes=%v", h.probes)
+			}
+			if !h.hasLog(tc.logLevel, "SUB_GUARD", tc.logSubstr) {
+				t.Fatalf("expected batch guard log %s/%s, entries=%v", tc.logLevel, tc.logSubstr, h.logger.entries)
 			}
 		})
 	}
-	t.Run("guard_error_propagates", func(t *testing.T) {
-		ir := newIR()
-		h := newRefreshHarness(ir)
+
+	t.Run("guard_error", func(t *testing.T) {
+		h := newRefreshHarness(refreshBaseIR())
+		h.fetcher.results["https://sub.example.com/auto"] = newAutoSubResult("Auto New")
+		h.fetcher.results["https://sub.example.com/manual"] = newAutoSubResult("Manual New")
 		h.guard.err = errors.New("batch guard failed")
-		h.fetcher.results["https://auto-on.example/sub"] = &sub.FetchResult{Nodes: []schema.ProxyNode{refreshTestNode("New-On", "", 2)}, NodeCount: 1}
-		subsUpdated, totalNodes, failures, err := h.refresher.UpdateAll(context.Background(), false)
-		if err == nil || err.Error() != "batch guard failed" || subsUpdated != 1 || totalNodes != 1 || len(failures) != 0 {
-			t.Fatalf("UpdateAll() = updated=%d nodes=%d failures=%v err=%v", subsUpdated, totalNodes, failures, err)
+		updated, total, failures, err := h.refresher.UpdateAll(context.Background(), false)
+		if err == nil || err.Error() != "batch guard failed" || updated != 2 || total != 3 || len(failures) != 0 {
+			t.Fatalf("unexpected guard error result updated=%d total=%d failures=%v err=%v", updated, total, failures, err)
 		}
-		if len(h.applied) != 0 || h.reloadCalls != 0 || len(h.probes) != 0 || h.gcCalls != 0 || len(h.snapshots.calls) != 0 {
-			t.Fatalf("unexpected side effects: applied=%d reload=%d probes=%v gc=%d snaps=%d", len(h.applied), h.reloadCalls, h.probes, h.gcCalls, len(h.snapshots.calls))
+		if len(h.applied) != 0 || h.reloadCalls != 0 || len(h.probes) != 0 || h.gcCalls != 0 {
+			t.Fatalf("expected no side effects after batch guard error")
 		}
 	})
-	t.Run("no_guard_reload_error_is_returned", func(t *testing.T) {
-		ir := newIR()
-		h := newRefreshHarness(ir)
+
+	t.Run("no_guard_reload_failure_propagates", func(t *testing.T) {
+		h := newRefreshHarness(refreshBaseIR())
+		h.guard = nil
 		h.refresher.guard = nil
-		h.reloadErr = errors.New("batch reload boom")
-		h.fetcher.results["https://auto-on.example/sub"] = &sub.FetchResult{Nodes: []schema.ProxyNode{refreshTestNode("New-On", "", 2)}, NodeCount: 1}
-		subsUpdated, totalNodes, failures, err := h.refresher.UpdateAll(context.Background(), false)
-		if err == nil || err.Error() != "batch reload boom" || subsUpdated != 1 || totalNodes != 1 || len(failures) != 0 {
-			t.Fatalf("UpdateAll() = updated=%d nodes=%d failures=%v err=%v", subsUpdated, totalNodes, failures, err)
+		h.fetcher.results["https://sub.example.com/auto"] = newAutoSubResult("Auto New")
+		h.fetcher.results["https://sub.example.com/manual"] = newAutoSubResult("Manual New")
+		h.reloadErr = errors.New("batch reload failed")
+		updated, total, failures, err := h.refresher.UpdateAll(context.Background(), false)
+		if err == nil || err.Error() != "batch reload failed" || updated != 2 || total != 3 || len(failures) != 0 {
+			t.Fatalf("unexpected reload error result updated=%d total=%d failures=%v err=%v", updated, total, failures, err)
 		}
-		if len(h.applied) != 1 || h.reloadCalls != 1 || len(h.probes) != 0 || h.gcCalls != 0 || len(h.snapshots.calls) != 1 {
-			t.Fatalf("side effects: applied=%d reload=%d probes=%v gc=%d snaps=%d", len(h.applied), h.reloadCalls, h.probes, h.gcCalls, len(h.snapshots.calls))
+		if len(h.applied) != 1 || len(h.snapshots.calls) != 2 || h.reloadCalls != 1 || len(h.probes) != 0 || h.gcCalls != 0 {
+			t.Fatalf("unexpected reload failure side effects applied=%d snaps=%d reload=%d probes=%v gc=%d", len(h.applied), len(h.snapshots.calls), h.reloadCalls, h.probes, h.gcCalls)
 		}
 	})
 }
 
-func TestSubscriptionRefresherSnapshotWritebackFeedsRollbackLookup(t *testing.T) {
-	subRec := schema.Subscription{ID: "sub1", Name: "Air", URL: "https://air.example/sub", Enabled: true, NodeCount: 1}
-	ir := refreshTestIR([]schema.Subscription{subRec}, []schema.ProxyNode{refreshTestBuiltin(), refreshTestNode("Old-Snap", "sub1", 1)})
+func TestSubscriptionRefresherBatchFailureAndCollapsePreserveOldNodes(t *testing.T) {
+	ir := schema.NewDefaultIR()
+	ir.Subscriptions = []schema.Subscription{
+		{ID: "fail-sub", Name: "Fail Sub", URL: "https://sub.example.com/fail", Enabled: true, NodeCount: 3},
+		{ID: "drop-sub", Name: "Drop Sub", URL: "https://sub.example.com/drop", Enabled: true, NodeCount: 12},
+	}
+	ir.Proxies = []schema.ProxyNode{{Name: "DIRECT", Type: "direct"}}
+	for i := 1; i <= 3; i++ {
+		ir.Proxies = append(ir.Proxies, schema.ProxyNode{Name: fmt.Sprintf("[Fail Sub] F%d", i), Type: "ss", SubID: "fail-sub", Server: fmt.Sprintf("f%d.example.com", i), Port: 443})
+	}
+	for i := 1; i <= 12; i++ {
+		ir.Proxies = append(ir.Proxies, schema.ProxyNode{Name: fmt.Sprintf("[Drop Sub] D%d", i), Type: "ss", SubID: "drop-sub", Server: fmt.Sprintf("d%d.example.com", i), Port: 443})
+	}
+	oldProxyCount := len(ir.Proxies)
 	h := newRefreshHarness(ir)
-	h.refresher.guard = nil
+	h.fetcher.errs["https://sub.example.com/fail"] = &sub.FetchError{Category: "connect_timeout", Domain: "sub.example.com", Message: "connect timeout"}
+	h.fetcher.results["https://sub.example.com/drop"] = newAutoSubResult("Drop New")
+	updated, total, failures, err := h.refresher.UpdateAll(context.Background(), true)
+	if err != nil || updated != 0 || total != oldProxyCount || len(failures) != 2 {
+		t.Fatalf("unexpected failure batch result updated=%d total=%d failures=%v err=%v", updated, total, failures, err)
+	}
+	byID := map[string]subSyncFailureItem{}
+	for _, f := range failures {
+		byID[f.ID] = f
+	}
+	if f := byID["fail-sub"]; f.Category != "connect_timeout" || f.Hint == "" || f.Error != "connect timeout" {
+		t.Fatalf("unexpected fail-sub failure item: %+v", f)
+	}
+	if f := byID["drop-sub"]; f.Category != "circuit_broken" || !strings.Contains(f.Error, "节点数异常暴跌") || f.Hint == "" {
+		t.Fatalf("unexpected drop-sub collapse failure item: %+v", f)
+	}
+	if len(ir.Proxies) != oldProxyCount || len(collectSubProxies(ir.Proxies, "fail-sub")) != 3 || len(collectSubProxies(ir.Proxies, "drop-sub")) != 12 {
+		t.Fatalf("expected all old nodes preserved, proxies=%v", ir.Proxies)
+	}
+	if len(h.applied) != 1 || h.applied[0].Subscriptions[0].LastStatus != "error" || h.applied[0].Subscriptions[1].LastStatus != "circuit_broken" {
+		t.Fatalf("expected recorded failure and circuit records, applied=%d subs=%+v", len(h.applied), h.applied[0].Subscriptions)
+	}
+	if h.guard.calls != 0 || h.reloadCalls != 0 || len(h.snapshots.calls) != 0 || len(h.probes) != 0 || h.gcCalls != 0 {
+		t.Fatalf("expected no guard/reload/snapshot/probe/gc when no sub updated, guard=%d reload=%d snaps=%d probes=%v gc=%d", h.guard.calls, h.reloadCalls, len(h.snapshots.calls), h.probes, h.gcCalls)
+	}
+}
+
+func TestSubscriptionRefresherStartupAndCronZeroFetchForManualOrDisabled(t *testing.T) {
+	manual := false
+	ir := schema.NewDefaultIR()
+	ir.Subscriptions = []schema.Subscription{
+		{ID: "auto-off", Name: "Manual Sub", URL: "https://sub.example.com/manual", Enabled: true, AutoUpdate: &manual, NodeCount: 1},
+		{ID: "disabled", Name: "Disabled Sub", URL: "https://sub.example.com/disabled", Enabled: false, NodeCount: 1},
+		{ID: "empty-url", Name: "Empty URL", URL: "", Enabled: true, NodeCount: 0},
+	}
+	ir.Proxies = []schema.ProxyNode{
+		{Name: "DIRECT", Type: "direct"},
+		{Name: "[Manual Sub] M", Type: "ss", SubID: "auto-off", Server: "m.example.com", Port: 443},
+		{Name: "[Disabled Sub] D", Type: "ss", SubID: "disabled", Server: "d.example.com", Port: 443},
+	}
+	h := newRefreshHarness(ir)
+	h.refresher.RefreshStartup()
+	if len(h.fetcher.calls) != 0 {
+		t.Fatalf("expected zero upstream fetches for manual/disabled/empty-url subscriptions, calls=%v", h.fetcher.calls)
+	}
+	if len(h.applied) != 0 || h.reloadCalls != 0 || len(h.snapshots.calls) != 0 || len(h.probes) != 0 || h.gcCalls != 0 {
+		t.Fatalf("expected no apply/reload/snapshot/probe/gc for skipped startup refresh, applied=%d reload=%d snaps=%d probes=%v gc=%d", len(h.applied), h.reloadCalls, len(h.snapshots.calls), h.probes, h.gcCalls)
+	}
+	if len(collectSubProxies(ir.Proxies, "auto-off")) != 1 || len(collectSubProxies(ir.Proxies, "disabled")) != 1 {
+		t.Fatalf("expected cached nodes preserved")
+	}
+	if !h.hasLog("INFO", "SUB", "没有符合自动更新条件的订阅") {
+		t.Fatalf("expected auto refresh skip log, entries=%v", h.logger.entries)
+	}
+
+	// No enabled+URL subscription at all -> startup logs skip without any fetcher/guard activity.
+	ir = schema.NewDefaultIR()
+	ir.Subscriptions = []schema.Subscription{{ID: "disabled", Name: "Disabled Sub", URL: "https://sub.example.com/disabled", Enabled: false, NodeCount: 1}}
+	ir.Proxies = []schema.ProxyNode{{Name: "DIRECT", Type: "direct"}}
+	h = newRefreshHarness(ir)
+	h.refresher.RefreshStartup()
+	if len(h.fetcher.calls) != 0 || len(h.applied) != 0 || h.reloadCalls != 0 || len(h.probes) != 0 || h.gcCalls != 0 {
+		t.Fatalf("expected zero activity without enabled subscription, calls=%v applied=%d reload=%d probes=%v gc=%d", h.fetcher.calls, len(h.applied), h.reloadCalls, h.probes, h.gcCalls)
+	}
+	if !h.hasLog("INFO", "SUB", "开机首轮订阅更新跳过，无已启用订阅") {
+		t.Fatalf("expected no-enabled-subscription startup log, entries=%v", h.logger.entries)
+	}
+}
+
+func TestSubscriptionRefresherSnapshotStoreIntegration(t *testing.T) {
 	store := sub.NewSnapshotStore(t.TempDir())
+	h := newRefreshHarness(refreshBaseIR())
+	h.guard = nil
+	h.refresher.guard = nil
 	h.refresher.snapshots = store
-	h.fetcher.results[subRec.URL] = &sub.FetchResult{Nodes: []schema.ProxyNode{refreshTestNode("New-Snap", "", 2)}, NodeCount: 1}
-	res := h.refresher.UpdateOne(context.Background(), "sub1", false)
-	if res.NotFound || res.Err != nil {
-		t.Fatalf("UpdateOne() = %+v", res)
+	h.fetcher.results["https://sub.example.com/auto"] = newAutoSubResult("New-1", "New-2")
+	res := h.refresher.UpdateOne(context.Background(), "auto-on", false)
+	if res.Err != nil || res.Body["status"] != "updated" {
+		t.Fatalf("expected update success, got err=%v body=%v", res.Err, res.Body)
 	}
-	refreshRequireBody(t, res.Body, "status", "updated")
-	summaries, err := store.ListSummaries("sub1")
-	if err != nil || len(summaries) != 1 || summaries[0].NodeCount != 1 {
-		t.Fatalf("ListSummaries() = %+v, %v", summaries, err)
+	summaries, err := store.ListSummaries("auto-on")
+	if err != nil || len(summaries) != 1 {
+		t.Fatalf("expected one snapshot written for rollback, summaries=%v err=%v", summaries, err)
 	}
-	snap, err := store.GetSnapshot("sub1", summaries[0].SnapshotID)
-	if err != nil || snap == nil {
-		t.Fatalf("GetSnapshot() = %+v, %v", snap, err)
+	if summaries[0].NodeCount != 2 || summaries[0].Reason != "订阅更新前自动备份" {
+		t.Fatalf("unexpected snapshot summary: %+v", summaries[0])
 	}
-	if snap.Reason != "订阅更新前自动备份" || len(snap.Nodes) != 1 || snap.Nodes[0].Name != "Old-Snap" {
-		t.Fatalf("snapshot = %+v", snap)
+	snap, err := store.GetSnapshot("auto-on", summaries[0].SnapshotID)
+	if err != nil || snap == nil || len(snap.Nodes) != 2 {
+		t.Fatalf("expected retrievable old nodes snapshot, snap=%+v err=%v", snap, err)
+	}
+	if snap.Nodes[0].Name != "[Auto Sub] A" || snap.Nodes[1].Name != "[Auto Sub] B" || snap.SubName != "Auto Sub" || snap.SubURL != "https://sub.example.com/auto" {
+		t.Fatalf("unexpected snapshot payload: %+v", snap)
 	}
 }
