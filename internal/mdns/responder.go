@@ -40,7 +40,6 @@ type Responder struct {
 	hostname string
 	webPort  int
 	ipFunc   func() string
-
 	mu           sync.RWMutex
 	running      bool
 	fallbackNote string
@@ -107,7 +106,6 @@ func (r *Responder) currentLANIP() net.IP {
 		return ip
 	}
 	r.mu.RUnlock()
-
 	raw := strings.TrimSpace(r.ipFunc())
 	if !IsValidLANIPv4(raw) {
 		return nil
@@ -116,7 +114,6 @@ func (r *Responder) currentLANIP() net.IP {
 	if ip == nil {
 		return nil
 	}
-
 	r.mu.Lock()
 	r.cachedIP = ip.String()
 	r.cachedAt = time.Now()
@@ -154,28 +151,24 @@ func (r *Responder) Start(parentCtx context.Context, goRunner func(name string, 
 		r.mu.Unlock()
 		return
 	}
-
 	mcastAddr, err := net.ResolveUDPAddr("udp4", mdnsAddrStr)
 	if err != nil {
 		r.fallbackNote = "mDNS 地址解析失败，已自动由内置 DNS 兜底提供 cubex.local 解析"
 		r.mu.Unlock()
 		return
 	}
-
 	conn, err := listenMDNSMulticast(mcastAddr)
 	if err != nil {
 		r.fallbackNote = fmt.Sprintf("宿主机 5353 多播端口受限 (%v)，已由内置 DNS 兜底解析 cubex.local", err)
 		r.mu.Unlock()
 		return
 	}
-
 	ctx, cancel := context.WithCancel(parentCtx)
 	r.conn = conn
 	r.cancel = cancel
 	r.running = true
 	r.fallbackNote = ""
 	r.mu.Unlock()
-
 	run := func() {
 		r.serveLoop(ctx, conn, mcastAddr)
 	}
@@ -195,7 +188,6 @@ func (r *Responder) Stop() {
 	r.cancel = nil
 	r.conn = nil
 	r.mu.Unlock()
-
 	if cancel != nil {
 		cancel()
 	}
@@ -215,7 +207,6 @@ func (r *Responder) Status() Status {
 	running := r.running
 	note := r.fallbackNote
 	r.mu.RUnlock()
-
 	return Status{
 		Running:      running,
 		Hostname:     r.hostname,
@@ -232,7 +223,6 @@ func (r *Responder) serveLoop(ctx context.Context, conn *net.UDPConn, mcastAddr 
 		r.running = false
 		r.mu.Unlock()
 	}()
-
 	buf := make([]byte, 4096)
 	for {
 		select {
@@ -240,7 +230,6 @@ func (r *Responder) serveLoop(ctx context.Context, conn *net.UDPConn, mcastAddr 
 			return
 		default:
 		}
-
 		_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 		n, src, err := conn.ReadFromUDP(buf)
 		if err != nil {
@@ -257,7 +246,6 @@ func (r *Responder) serveLoop(ctx context.Context, conn *net.UDPConn, mcastAddr 
 		if n < 12 {
 			continue
 		}
-
 		qname, qtype, ok := ParseQuestion(buf[:n])
 		if !ok {
 			continue
@@ -268,17 +256,14 @@ func (r *Responder) serveLoop(ctx context.Context, conn *net.UDPConn, mcastAddr 
 		if qtype != dnsTypeA && qtype != dnsTypeANY {
 			continue
 		}
-
 		lanIP := r.currentLANIP()
 		if lanIP == nil {
 			continue
 		}
-
 		respPkt, err := BuildAResponse(r.hostname, lanIP, 120)
 		if err != nil {
 			continue
 		}
-
 		// RFC 6762: multicast response to 224.0.0.251:5353; if query requested unicast (or non-5353 port), also reply directly
 		_, _ = conn.WriteToUDP(respPkt, mcastAddr)
 		if src != nil && src.Port != 5353 {
@@ -302,7 +287,6 @@ func ParseQuestion(pkt []byte) (qname string, qtype uint16, ok bool) {
 	if qdcount == 0 {
 		return "", 0, false
 	}
-
 	pos := 12
 	var labels []string
 	for pos < len(pkt) {
@@ -338,7 +322,6 @@ func BuildAResponse(hostname string, ipv4 net.IP, ttl uint32) ([]byte, error) {
 	if ttl == 0 {
 		ttl = 120
 	}
-
 	var encodedName []byte
 	for _, label := range strings.Split(cleanHost, ".") {
 		if len(label) == 0 || len(label) > 63 {
@@ -348,7 +331,6 @@ func BuildAResponse(hostname string, ipv4 net.IP, ttl uint32) ([]byte, error) {
 		encodedName = append(encodedName, label...)
 	}
 	encodedName = append(encodedName, 0x00)
-
 	// 12-byte DNS header + encoded name + 10-byte RR header + 4-byte IPv4
 	pkt := make([]byte, 0, 12+len(encodedName)+14)
 	hdr := make([]byte, 12)
@@ -358,7 +340,6 @@ func BuildAResponse(hostname string, ipv4 net.IP, ttl uint32) ([]byte, error) {
 	binary.BigEndian.PutUint16(hdr[6:8], 1)      // ANCOUNT=1
 	pkt = append(pkt, hdr...)
 	pkt = append(pkt, encodedName...)
-
 	rrMeta := make([]byte, 10)
 	binary.BigEndian.PutUint16(rrMeta[0:2], dnsTypeA)
 	binary.BigEndian.PutUint16(rrMeta[2:4], dnsClassCacheFl)

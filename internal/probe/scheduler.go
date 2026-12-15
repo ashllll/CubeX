@@ -118,19 +118,16 @@ func NewEWMAScheduler(cfg SchedulerConfig, ewma *EWMAManager, onSwitch func(Swit
 	if cfg.StartupGrace <= 0 {
 		cfg.StartupGrace = 30 * time.Second
 	}
-
 	tr := &http.Transport{
 		MaxIdleConns:        8,
 		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     30 * time.Second,
 	}
-
 	apiClient := clashapi.NewClient(cfg.ClashAPIBase, cfg.ClashAPISecret, &http.Client{
 		Transport: tr,
 		Timeout:   cfg.ProbeTimeout + 1*time.Second,
 	})
 	cfg.ClashAPIBase = apiClient.BaseURL
-
 	return &EWMAScheduler{
 		cfg:            cfg,
 		ewma:           ewma,
@@ -153,7 +150,6 @@ func (s *EWMAScheduler) NotifyEngineSwitched() {
 func (s *EWMAScheduler) Run(ctx context.Context) {
 	ticker := time.NewTicker(s.cfg.TickInterval)
 	defer ticker.Stop()
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -201,11 +197,9 @@ func (s *EWMAScheduler) runSingleCycle(ctx context.Context) {
 	if s.cfg.ReadinessCheck != nil && !s.cfg.ReadinessCheck() {
 		return
 	}
-
 	s.mu.Lock()
 	s.sweepPenaltiesLocked(time.Now())
 	s.mu.Unlock()
-
 	proxies, err := s.fetchProxiesSnapshot(ctx)
 	if err != nil {
 		s.mu.Lock()
@@ -222,7 +216,6 @@ func (s *EWMAScheduler) runSingleCycle(ctx context.Context) {
 			s.backoffTicks = 1
 		}
 		s.mu.Unlock()
-
 		if inStartupGrace && isTransientStartupConnErr(err) {
 			return
 		}
@@ -234,28 +227,23 @@ func (s *EWMAScheduler) runSingleCycle(ctx context.Context) {
 	s.backoffTicks = 0
 	s.everSucceeded = true
 	s.mu.Unlock()
-
 	if len(proxies) == 0 {
 		return
 	}
 	fallbackSamples := s.runFallbackCycle(ctx, proxies)
-
 	// Step 1: Collect managed groups and build deduplicated nodes to probe
 	targetGroups := s.filterManagedGroups(proxies)
 	if len(targetGroups) == 0 {
 		return
 	}
-
 	nodesToProbe := make(map[string]struct{}, 16)
 	allValidNodes := make(map[string]struct{}, len(proxies))
-
 	for name, item := range proxies {
 		if !isPolicyGroupType(item.Type) && !isBuiltInNode(name) {
 			allValidNodes[name] = struct{}{}
 		}
 	}
 	s.ewma.PruneStaleNodes(allValidNodes)
-
 	for _, grp := range targetGroups {
 		candidates := filterRealNodes(grp.All, proxies)
 		if len(candidates) <= 1 {
@@ -266,7 +254,6 @@ func (s *EWMAScheduler) runSingleCycle(ctx context.Context) {
 			nodesToProbe[nodeName] = struct{}{}
 		}
 	}
-
 	// Step 2: Rate-limited concurrent probe execution via semaphore
 	var wg sync.WaitGroup
 	for nodeName := range nodesToProbe {
@@ -282,7 +269,6 @@ func (s *EWMAScheduler) runSingleCycle(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			}
-
 			result, sampled := fallbackSamples[node]
 			if !sampled {
 				result.delayMs, result.healthy = s.probeNodeDelay(ctx, node)
@@ -291,7 +277,6 @@ func (s *EWMAScheduler) runSingleCycle(ctx context.Context) {
 		}(nodeName)
 	}
 	wg.Wait()
-
 	// Step 3: Evaluate dual-mode failover and optimization per group
 	for _, grp := range targetGroups {
 		if time.Now().UnixNano() < s.pausedUntil.Load() {
@@ -309,7 +294,6 @@ func (s *EWMAScheduler) runSingleCycle(ctx context.Context) {
 func (s *EWMAScheduler) SelectTieredBatch(groupName, activeNode string, candidates []string) []string {
 	selected := make([]string, 0, 1+s.cfg.HotStandbyCount+s.cfg.ColdBatchSize)
 	seen := make(map[string]struct{}, 8)
-
 	addNode := func(n string) {
 		if n == "" {
 			return
@@ -319,10 +303,8 @@ func (s *EWMAScheduler) SelectTieredBatch(groupName, activeNode string, candidat
 			selected = append(selected, n)
 		}
 	}
-
 	// [T0 Active Sentinel] Always probe
 	addNode(activeNode)
-
 	// [T1 Hot Standby Layer] Top-K candidates by EWMA score
 	ranked := s.ewma.RankNodes(candidates)
 	for _, r := range ranked {
@@ -331,7 +313,6 @@ func (s *EWMAScheduler) SelectTieredBatch(groupName, activeNode string, candidat
 		}
 		addNode(r.NodeName)
 	}
-
 	// [T2 Cold Sweep Layer] Ring-cursor sharding
 	s.mu.Lock()
 	cursor := s.coldCursors[groupName]
@@ -349,7 +330,6 @@ func (s *EWMAScheduler) SelectTieredBatch(groupName, activeNode string, candidat
 		s.coldCursors[groupName] = (cursor + s.cfg.ColdBatchSize) % n
 	}
 	s.mu.Unlock()
-
 	return selected
 }
 
@@ -359,7 +339,6 @@ func (s *EWMAScheduler) EvaluateAndSwitchGroup(ctx context.Context, groupName, c
 	s.mu.Lock()
 	cb := s.circuitBreaker
 	s.mu.Unlock()
-
 	if cb != nil {
 		filtered := make([]string, 0, len(candidates))
 		for _, c := range candidates {
@@ -379,19 +358,15 @@ func (s *EWMAScheduler) EvaluateAndSwitchGroup(ctx context.Context, groupName, c
 			}
 		}
 	}
-
 	ranked := s.ewma.RankNodes(effectiveCandidates)
 	if len(ranked) == 0 || !ranked[0].HasSample || ranked[0].ConsecutiveFails > 0 {
 		return
 	}
-
 	best := ranked[0]
 	if best.NodeName == currentActive {
 		return
 	}
-
 	curStat, hasCur := s.ewma.GetNodeSnapshot(currentActive)
-
 	// [Mode A: Fast-Failover Emergency] Active node failed >= 2 times, bypass cooldown immediately
 	if !hasCur || curStat.ConsecutiveFails >= 2 {
 		reason := fmt.Sprintf("原线路连续多次超时（%d 次），已紧急切往更稳定的低延迟线路「%s」（综合延迟约 %dms）",
@@ -403,7 +378,6 @@ func (s *EWMAScheduler) EvaluateAndSwitchGroup(ctx context.Context, groupName, c
 		}
 		return
 	}
-
 	// [Mode B: Proactive Hysteresis Optimization] Check cooldown and 3-stage threshold
 	s.mu.Lock()
 	lastSwitched := s.groupSwitchAt[groupName]
@@ -411,7 +385,6 @@ func (s *EWMAScheduler) EvaluateAndSwitchGroup(ctx context.Context, groupName, c
 	if !lastSwitched.IsZero() && time.Since(lastSwitched) < s.cfg.SwitchCooldown {
 		return
 	}
-
 	should, reason := s.ewma.ShouldSwitch(
 		currentActive,
 		best.NodeName,
@@ -422,7 +395,6 @@ func (s *EWMAScheduler) EvaluateAndSwitchGroup(ctx context.Context, groupName, c
 	if !should {
 		return
 	}
-
 	if err := s.switchClashGroup(ctx, groupName, best.NodeName); err != nil {
 		s.logErrorThrottled(fmt.Sprintf("主动优化切换策略组 [%s -> %s] 失败", groupName, best.NodeName), err)
 	} else {
@@ -434,7 +406,6 @@ func (s *EWMAScheduler) recordSwitch(group, from, to, reason string, emergency, 
 	s.mu.Lock()
 	s.groupSwitchAt[group] = time.Now()
 	s.mu.Unlock()
-
 	s.ewma.MarkGroupSwitched(to)
 	if s.onSwitch != nil {
 		s.onSwitch(SwitchEvent{
@@ -486,7 +457,6 @@ func (s *EWMAScheduler) filterManagedGroups(proxies map[string]clashProxyItem) [
 	for _, g := range s.cfg.ManagedGroups {
 		managedSet[g] = struct{}{}
 	}
-
 	out := make([]clashProxyItem, 0, 4)
 	for name, item := range proxies {
 		if fallbacks[name] {
@@ -504,7 +474,6 @@ func (s *EWMAScheduler) filterManagedGroups(proxies map[string]clashProxyItem) [
 		if !isFallback && !isSelector {
 			continue
 		}
-
 		if len(managedSet) == 0 {
 			// 自动探测模式：仅接管 Fallback 组，绝不篡改任何手动 Selector / URLTest 组
 			if !isFallback {
@@ -607,7 +576,6 @@ func (s *EWMAScheduler) PenalizeAndRotateNode(nodeName, reason string, cooldown 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-
 	proxies, err := s.fetchProxiesSnapshot(ctx)
 	if err != nil {
 		s.logErrorThrottled("被动熔断轮换拉取内核节点快照失败", err)
@@ -617,7 +585,6 @@ func (s *EWMAScheduler) PenalizeAndRotateNode(nodeName, reason string, cooldown 
 	if len(groups) == 0 {
 		return nil, ""
 	}
-
 	now := time.Now()
 	s.mu.Lock()
 	s.sweepPenaltiesLocked(now)
@@ -626,12 +593,10 @@ func (s *EWMAScheduler) PenalizeAndRotateNode(nodeName, reason string, cooldown 
 	}
 	s.penalizedUntil[nodeName] = now.Add(cooldown)
 	s.mu.Unlock()
-
 	if s.ewma != nil {
 		s.ewma.RecordSample(nodeName, 9999, false)
 		s.ewma.RecordSample(nodeName, 9999, false)
 	}
-
 	isCandidateBlocked := func(cand string) bool {
 		if cand == nodeName {
 			return true
@@ -644,7 +609,6 @@ func (s *EWMAScheduler) PenalizeAndRotateNode(nodeName, reason string, cooldown 
 		s.mu.Unlock()
 		return ok && time.Now().Before(until)
 	}
-
 	for _, g := range groups {
 		if g.Now != nodeName || len(g.All) <= 1 {
 			continue
@@ -653,7 +617,6 @@ func (s *EWMAScheduler) PenalizeAndRotateNode(nodeName, reason string, cooldown 
 		if len(realCandidates) <= 1 {
 			continue
 		}
-
 		chosen := ""
 		if s.ewma != nil {
 			for _, cand := range s.ewma.RankNodes(realCandidates) {
@@ -675,7 +638,6 @@ func (s *EWMAScheduler) PenalizeAndRotateNode(nodeName, reason string, cooldown 
 			// All candidates are quarantined/cooling: stop rotating to prevent ping-pong storm.
 			continue
 		}
-
 		if err := s.switchClashGroup(ctx, g.Name, chosen); err != nil {
 			s.logErrorThrottled(fmt.Sprintf("被动熔断切换策略组 [%s -> %s] 失败", g.Name, chosen), err)
 			continue
@@ -695,7 +657,6 @@ func (s *EWMAScheduler) PenalizeAndRotateNode(nodeName, reason string, cooldown 
 func (s *EWMAScheduler) PenalizeAndRotateActive(reason string) (prevNode, nextNode string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-
 	proxies, err := s.fetchProxiesSnapshot(ctx)
 	if err != nil {
 		s.logErrorThrottled("黑洞惩罚轮换拉取内核节点快照失败", err)
@@ -705,12 +666,10 @@ func (s *EWMAScheduler) PenalizeAndRotateActive(reason string) (prevNode, nextNo
 	if len(groups) == 0 {
 		return "", ""
 	}
-
 	now := time.Now()
 	s.mu.Lock()
 	s.sweepPenaltiesLocked(now)
 	s.mu.Unlock()
-
 	for _, g := range groups {
 		if g.Now == "" || len(g.All) <= 1 {
 			continue
@@ -719,14 +678,12 @@ func (s *EWMAScheduler) PenalizeAndRotateActive(reason string) (prevNode, nextNo
 		if len(realCandidates) <= 1 {
 			continue
 		}
-
 		prevNode = g.Now
 		// Penalize current active node heavily (consecutive fails and high penalty delay)
 		if s.ewma != nil {
 			s.ewma.RecordSample(g.Now, 9999, false)
 			s.ewma.RecordSample(g.Now, 9999, false)
 		}
-
 		// Register 300-second automatic decay cooling window to prevent infinite blacklisting
 		s.mu.Lock()
 		if s.penalizedUntil == nil {
@@ -734,12 +691,10 @@ func (s *EWMAScheduler) PenalizeAndRotateActive(reason string) (prevNode, nextNo
 		}
 		s.penalizedUntil[g.Now] = time.Now().Add(300 * time.Second)
 		s.mu.Unlock()
-
 		var ranked []CandidateRank
 		if s.ewma != nil {
 			ranked = s.ewma.RankNodes(realCandidates)
 		}
-
 		// 仅在锁内筛选目标节点，锁外执行 HTTP 切换，避免持锁期间发生网络 IO 阻塞
 		s.mu.Lock()
 		for _, cand := range ranked {
@@ -751,7 +706,6 @@ func (s *EWMAScheduler) PenalizeAndRotateActive(reason string) (prevNode, nextNo
 				break
 			}
 		}
-
 		// Fallback to first alternate node if EWMA ranking returned nothing
 		if nextNode == "" {
 			for _, cand := range realCandidates {
@@ -765,7 +719,6 @@ func (s *EWMAScheduler) PenalizeAndRotateActive(reason string) (prevNode, nextNo
 			}
 		}
 		s.mu.Unlock()
-
 		if nextNode != "" {
 			if err := s.switchClashGroup(ctx, g.Name, nextNode); err != nil {
 				s.logErrorThrottled(fmt.Sprintf("黑洞惩罚切换策略组 [%s -> %s] 失败", g.Name, nextNode), err)

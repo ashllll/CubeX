@@ -49,14 +49,12 @@ func hasEmbeddedFile(efs fs.FS, name string) bool {
 func runStandaloneDeployer(workDir, listenAddr string) error {
 	reg := drivers.RegisterAll(deployer.NewRegistry(), workDir, nil)
 	orch := deployer.NewOrchestrator(workDir, version, reg)
-
 	presetToken := strings.TrimSpace(os.Getenv("CUBEX_DEPLOYER_TOKEN"))
 	enforceAuth := os.Getenv("CUBEX_DEPLOYER_NO_AUTH") != "1"
 	guard, err := deployer.NewTokenGuard(presetToken)
 	if err != nil {
 		return err
 	}
-
 	handler := deployer.NewHTTPHandler(orch, guard, true, enforceAuth)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +66,6 @@ func runStandaloneDeployer(workDir, listenAddr string) error {
 		_, _ = w.Write([]byte(`{"status":"ok","healthy":true,"mode":"deployer"}`))
 	})
 	handler.RegisterRoutes(mux)
-
 	efs := getEmbeddedFS()
 	hasDeployHTML := hasEmbeddedFile(efs, "deploy.html")
 	precompressedServer := webui.NewPrecompressedFileServer(efs)
@@ -90,12 +87,10 @@ func runStandaloneDeployer(workDir, listenAddr string) error {
 		}
 		precompressedServer.ServeHTTP(w, r)
 	})
-
 	ln, actualAddr, err := bindWithFallback(listenAddr)
 	if err != nil {
 		return err
 	}
-
 	topo := netenv.DetectHostTopology("", "")
 	hostHint := topo.LocalIP
 	if hostHint == "" {
@@ -110,13 +105,11 @@ func runStandaloneDeployer(workDir, listenAddr string) error {
 	if enforceAuth {
 		log.Printf("  -> 一次性高熵启动令牌 (Session Token): %s\n", guard.BootToken())
 	}
-
 	httpServer := &http.Server{
 		Handler:           recoveryMiddleware(gzipMiddleware(corsMiddleware(mux))),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	SafeGo("DeployerSignalSupervisor", func() {
@@ -125,6 +118,5 @@ func runStandaloneDeployer(workDir, listenAddr string) error {
 		defer cancel()
 		_ = httpServer.Shutdown(ctx)
 	})
-
 	return httpServer.Serve(ln)
 }

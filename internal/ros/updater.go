@@ -70,79 +70,49 @@ type binaryVersionCacheEntry struct {
 
 type Manager struct {
 	isUpdatingGeo bool
-
 	geoStatusCache *GeoDataStatus
-
 	geoCacheTime time.Time
-
 	rootDir string
-
 	binDir string
-
 	dataDir string
-
 	metaFile string
-
 	mu        sync.RWMutex
 	upgradeMu sync.Mutex
 	routingMu sync.Mutex
-
 	config ROSConfig
-
 	configFile string
-
 	// URLOptimizer optionally rewrites download URLs through custom mirror
-
 	URLOptimizer func(rawURL string) string
 	urlOptMu     sync.RWMutex
-
 	mixedPortProvider func() int
 	mixedPortMu       sync.RWMutex
-
 	lastConnected bool
-
 	lastConnectedAt time.Time
-
 	lastVersion string
-
 	lastFreeHddSpace int64
-
 	lastTotalHddSpace int64
-
 	cachedLatestMihomo string
-
 	cachedLatestSingbox string
-
 	cachedLatestPanel string
-
 	cachedLatestGeoVer string
-
 	cachedLatestGeoRules int
-
 	cachedVerTime time.Time
-
 	lastContainerMem float64
-
 	lastContainerMemAt time.Time
-
 	httpClient   *http.Client
 	httpClientMu sync.Mutex
 	stopCh       chan struct{}
 	stopOnce     sync.Once
-
 	verCacheMu         sync.RWMutex
 	singboxVerCache    binaryVersionCacheEntry
 	mihomoVerCache     binaryVersionCacheEntry
 	localVerExecHook   func(binPath string, args ...string) ([]byte, error)
 	latestMihomoVerFn  func() (string, error)
 	latestSingboxVerFn func() (string, error)
-
 	precheckCfgMu          sync.RWMutex
 	precheckConfigProvider func(coreKind string) ([]byte, error)
-
 	lastGeoResult *GeoUpdateResult
 	lastGeoError  string
-
 	// Read-path async caches: router hangs must never block dashboard/status handlers.
 	connCacheMu     sync.Mutex
 	connCheckedAt   time.Time
@@ -169,83 +139,49 @@ func (m *Manager) SetLatestVersionProvidersForTest(mihomoFn, singboxFn func() (s
 }
 
 func (m *Manager) getHTTPClient() *http.Client {
-
 	m.httpClientMu.Lock()
 	defer m.httpClientMu.Unlock()
-
 	if m.httpClient == nil {
-
 		dialer := &net.Dialer{
-
 			Timeout: 10 * time.Second,
-
 			KeepAlive: 30 * time.Second,
-
 			Resolver: &net.Resolver{
-
 				PreferGo: true,
-
 				Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-
 					d := net.Dialer{Timeout: 3 * time.Second}
-
 					conn, err := d.DialContext(ctx, "udp", "223.5.5.5:53")
-
 					if err != nil {
-
 						conn, err = d.DialContext(ctx, "udp", "119.29.29.29:53")
-
 						if err != nil {
-
 							return d.DialContext(ctx, "udp", "114.114.114.114:53")
-
 						}
-
 					}
-
 					return conn, nil
-
 				},
 			},
 		}
-
 		tr := &http.Transport{
-
 			Proxy: http.ProxyFromEnvironment,
-
 			DialContext: dialer.DialContext,
-
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-
 			MaxIdleConns: 10,
-
 			MaxIdleConnsPerHost: 5,
-
 			IdleConnTimeout: 30 * time.Second,
 		}
-
 		m.httpClient = &http.Client{
-
 			Transport: tr,
-
 			Timeout: 15 * time.Second,
 		}
-
 	}
-
 	return m.httpClient
-
 }
 
 // ROSConfig stores the RouterOS connection settings.
 
 type ROSConfig struct {
 	Host string `json:"host"`
-
 	Port string `json:"port"`
-
 	User string `json:"user"`
-
 	Password string `json:"password"`
 }
 
@@ -259,7 +195,6 @@ func DetectDefaultGatewayIP() string {
 func NewManager(rootDir string) *Manager {
 	dataDir := config.ResolveStorageLayout(rootDir).DataDir
 	defaultHost := DetectDefaultGatewayIP()
-
 	m := &Manager{
 		rootDir:    rootDir,
 		binDir:     filepath.Join(rootDir, "bin"),
@@ -269,18 +204,13 @@ func NewManager(rootDir string) *Manager {
 		config:     ROSConfig{Host: defaultHost, Port: "80", User: "", Password: ""},
 		stopCh:     make(chan struct{}),
 	}
-
 	m.loadConfig()
 	if m.config.Host == "" {
 		m.config.Host = defaultHost
 	}
-
 	// Launch background worker for periodic non-blocking version checks
-
 	go m.startAsyncVersionWorker()
-
 	return m
-
 }
 
 // SetURLOptimizer sets the URL rewrite hook safely under dedicated mutex.
@@ -340,18 +270,14 @@ func (m *Manager) Close() {
 }
 
 func (m *Manager) startAsyncVersionWorker() {
-
 	select {
 	case <-time.After(1 * time.Second):
 	case <-m.stopCh:
 		return
 	}
-
 	m.refreshVersionsAsync()
-
 	ticker := time.NewTicker(2 * time.Hour)
 	defer ticker.Stop()
-
 	for {
 		select {
 		case <-m.stopCh:
@@ -360,91 +286,49 @@ func (m *Manager) startAsyncVersionWorker() {
 			m.refreshVersionsAsync()
 		}
 	}
-
 }
 
 func (m *Manager) refreshVersionsAsync() {
-
 	var wg sync.WaitGroup
-
 	var latestMihomo, latestPanel, latestSingbox string
-
 	var latestGeoRules int
-
 	var latestGeoVer string
-
 	wg.Add(4)
-
 	go func() {
-
 		defer wg.Done()
-
 		latestMihomo, _ = m.fetchLatestMihomoVersion()
-
 	}()
-
 	go func() {
-
 		defer wg.Done()
-
 		latestPanel, _ = m.fetchLatestPanelVersion()
-
 	}()
-
 	go func() {
-
 		defer wg.Done()
-
 		latestSingbox, _ = m.fetchLatestSingboxVersion()
-
 	}()
-
 	go func() {
-
 		defer wg.Done()
-
 		latestGeoRules, latestGeoVer = m.fetch217HeidaiMeta()
-
 	}()
-
 	wg.Wait()
-
 	m.mu.Lock()
-
 	defer m.mu.Unlock()
-
 	if latestMihomo != "" {
-
 		m.cachedLatestMihomo = latestMihomo
-
 	}
-
 	if latestPanel != "" {
-
 		m.cachedLatestPanel = latestPanel
-
 	}
-
 	if latestSingbox != "" {
-
 		m.cachedLatestSingbox = latestSingbox
-
 	}
-
 	if latestGeoVer != "" && latestGeoVer != "--" {
-
 		m.cachedLatestGeoVer = latestGeoVer
-
 	}
-
 	if latestGeoRules > 0 {
-
 		m.cachedLatestGeoRules = latestGeoRules
-
 	}
-
 	m.cachedVerTime = time.Now()
-
 }
 
 // ──────────────────────────────────────────────
@@ -456,15 +340,10 @@ func (m *Manager) refreshVersionsAsync() {
 // GetOverview returns system, core, and panel version information.
 
 func (m *Manager) GetOverview() map[string]any {
-
 	mihomoVer := m.getLocalMihomoVersion()
-
 	panelVer := m.getLocalPanelVersion()
-
 	singboxVer := m.getLocalSingboxVersion()
-
 	rosConnected, rosVersion := m.checkROSConnectionCached()
-
 	m.mu.RLock()
 	latestMihomo := m.cachedLatestMihomo
 	latestPanel := m.cachedLatestPanel
@@ -473,31 +352,19 @@ func (m *Manager) GetOverview() map[string]any {
 	freeHdd := m.lastFreeHddSpace
 	totalHdd := m.lastTotalHddSpace
 	m.mu.RUnlock()
-
 	defSingboxVer, defMihomoVer := config.MetaCoreVersions(m.metaFile)
-
 	if latestMihomo == "" {
-
 		latestMihomo = defMihomoVer
-
 	}
-
 	if latestPanel == "" {
 		latestPanel = panelVer
 	}
-
 	if latestSingbox == "" {
-
 		latestSingbox = defSingboxVer
-
 	}
-
 	panelUpdateAvail := IsVersionNewer(latestPanel, panelVer)
-
 	mihomoUpdateAvail := IsVersionNewer(latestMihomo, mihomoVer)
-
 	singboxUpdateAvail := IsVersionNewer(latestSingbox, singboxVer)
-
 	// Geo rules update detection (dynamically read from local metadata & real files, zero hardcoded dates/counts)
 	snap := m.readLocalGeoSnapshot()
 	geoVer := snap.Version
@@ -506,57 +373,32 @@ func (m *Manager) GetOverview() map[string]any {
 	if effectiveLatestGeo == "" {
 		effectiveLatestGeo = geoVer
 	}
-
 	result := map[string]any{
-
 		"ros_connected": rosConnected,
-
 		"ros_version": rosVersion,
-
 		"ros_free_hdd_mb": freeHdd / (1024 * 1024),
-
 		"ros_total_hdd_mb": totalHdd / (1024 * 1024),
-
 		"ros_hdd_warning": freeHdd > 0 && (freeHdd < 200*1024*1024),
-
 		"mihomo_curr_version": mihomoVer,
-
 		"mihomo_latest_version": latestMihomo,
-
 		"mihomo_update_avail": mihomoUpdateAvail,
-
 		"singbox_curr_version": singboxVer,
-
 		"singbox_latest_version": latestSingbox,
-
 		"singbox_update_avail": singboxUpdateAvail,
-
 		"panel_curr_version": panelVer,
-
 		"panel_latest_version": latestPanel,
-
 		"panel_update_avail": panelUpdateAvail,
-
 		"geodata_update_avail": geoUpdateAvail,
-
 		"geodata_latest_version": effectiveLatestGeo,
-
 		"update_available": mihomoUpdateAvail || singboxUpdateAvail || panelUpdateAvail || geoUpdateAvail,
-
 		"arch": runtime.GOARCH,
-
 		"geodata": map[string]any{
-
 			"geoip_date": snap.GeoIPDate,
-
 			"geosite_date": snap.GeoSiteDate,
-
 			"adblock_rules": snap.RuleCount,
 		},
 	}
-
 	return result
-
 }
 
 // ──────────────────────────────────────────────
@@ -616,166 +458,91 @@ func cubexPanelAssetNameForArch(goos, goarch string) string {
 // UpgradePanel downloads the latest cubexd binary and restarts the panel process.
 
 func (m *Manager) UpgradePanel(force bool, restartFn func() error) (string, error) {
-
 	m.upgradeMu.Lock()
-
 	defer m.upgradeMu.Unlock()
-
 	latestTag, err := m.fetchLatestPanelVersion()
-
 	if err != nil {
-
 		return "", fmt.Errorf("cannot check latest panel release: %w", err)
-
 	}
-
 	currTag := m.getEffectiveLocalPanelVersion()
-
 	if allow, reason := ShouldAllowPanelUpgrade(latestTag, currTag, force); !allow {
-
 		return currTag, fmt.Errorf("当前版本 (%s) 已是最新或高于云端版本 (%s)，无需升级 (%s)", currTag, latestTag, reason)
-
 	}
-
 	log.Printf("[Upgrade] Starting CubeX panel upgrade: %s -> %s", currTag, latestTag)
-
 	arch := normalizeReleaseArch(runtime.GOARCH)
-
 	destPath, err := os.Executable()
-
 	if err != nil || destPath == "" {
-
 		serverName := "cubexd"
-
 		if runtime.GOOS == "windows" {
-
 			serverName = "cubexd.exe"
-
 		}
-
 		destPath = filepath.Join(m.binDir, serverName)
-
 	}
-
 	tmpPath := destPath + ".new"
-
 	backupPath := destPath + ".bak"
-
 	effectiveTag := strings.ReplaceAll(latestTag, " ", "-")
-
 	// Try candidate 1: direct binary asset
-
 	assetName := cubexPanelAssetNameForArch(runtime.GOOS, arch)
-
 	customBase := strings.TrimRight(strings.TrimSpace(os.Getenv("CUBEX_PANEL_UPDATE_BASE_URL")), "/")
 	binURL := fmt.Sprintf(
-
 		"https://github.com/zyeyefyass/CubeX/releases/download/%s/%s",
-
 		effectiveTag, assetName,
 	)
-
 	if customBase != "" {
 		binURL = fmt.Sprintf("%s/download/%s/%s", customBase, effectiveTag, assetName)
 	} else {
 		binURL = m.optimizeURL(binURL)
 	}
-
 	downloadErr := m.downloadFile(binURL, tmpPath)
-
 	if downloadErr != nil {
-
 		// Try candidate 2: extract binary from zip release package
-
 		zipPkgName := fmt.Sprintf("CubeX-%s-linux-%s.zip", effectiveTag, arch)
-
 		if runtime.GOOS == "windows" {
-
 			zipPkgName = fmt.Sprintf("CubeX-%s-windows-%s.zip", effectiveTag, arch)
-
 		}
-
 		zipURL := fmt.Sprintf("https://github.com/zyeyefyass/CubeX/releases/download/%s/%s", effectiveTag, zipPkgName)
 		if customBase != "" {
 			zipURL = fmt.Sprintf("%s/download/%s/%s", customBase, effectiveTag, zipPkgName)
 		} else {
 			zipURL = m.optimizeURL(zipURL)
 		}
-
 		targetBinName := "cubexd"
-
 		if runtime.GOOS == "windows" {
-
 			targetBinName = "cubexd.exe"
-
 		}
-
 		downloadErr = m.downloadAndExtractZip(zipURL, targetBinName, tmpPath)
-
 	}
-
 	if downloadErr != nil {
-
 		return "", fmt.Errorf("download panel binary failed: %w", downloadErr)
-
 	}
-
 	_ = os.Chmod(tmpPath, 0755)
-
 	// Verify new binary by executing quick version test if possible
-
 	if runtime.GOOS != "windows" {
-
 		if out, err := exec.Command(tmpPath, "-help").CombinedOutput(); err != nil && len(out) == 0 {
-
 			_ = os.Remove(tmpPath)
-
 			return "", fmt.Errorf("downloaded binary verification failed: %w", err)
-
 		}
-
 	}
-
 	// Backup current binary
-
 	_ = os.Remove(backupPath)
-
 	_ = os.Rename(destPath, backupPath)
-
 	// Move new binary in place
-
 	if err := os.Rename(tmpPath, destPath); err != nil {
-
 		_ = os.Rename(backupPath, destPath) // Rollback
-
 		return "", fmt.Errorf("replace panel binary failed: %w", err)
-
 	}
-
 	_ = os.Chmod(destPath, 0755)
-
 	// Update meta.json with new version
-
 	m.updateLocalMetaVersion(latestTag)
-
 	// If restart function is provided, call it
-
 	if restartFn != nil {
-
 		go func() {
-
 			time.Sleep(400 * time.Millisecond)
-
 			_ = restartFn()
-
 		}()
-
 	}
-
 	log.Printf("[Upgrade] CubeX panel successfully upgraded to %s", latestTag)
-
 	return latestTag, nil
-
 }
 
 // ──────────────────────────────────────────────
@@ -827,7 +594,6 @@ func validateDownloadedCoreBinary(binPath string) error {
 		return fmt.Errorf("读取内核文件失败: %w", err)
 	}
 	defer f.Close()
-
 	head := make([]byte, 512)
 	n, _ := io.ReadAtLeast(f, head, 4)
 	head = head[:n]
@@ -850,11 +616,9 @@ func (m *Manager) precheckCoreConfig(coreKind, tmpBinPath string) error {
 	_ = os.MkdirAll(etcDir, 0755)
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-
 	m.precheckCfgMu.RLock()
 	cfgProvider := m.precheckConfigProvider
 	m.precheckCfgMu.RUnlock()
-
 	resolvePrecheckFile := func(canonicalName, tempName string) (string, func(), error) {
 		canonicalPath := filepath.Join(etcDir, canonicalName)
 		if cfgProvider != nil {
@@ -876,7 +640,6 @@ func (m *Manager) precheckCoreConfig(coreKind, tmpBinPath string) error {
 		}
 		return canonicalPath, nil, nil
 	}
-
 	switch coreKind {
 	case "singbox":
 		cfgPath, cleanup, err := resolvePrecheckFile("config.json", ".cubex-precheck-config.json")
@@ -936,29 +699,23 @@ func restoreCoreBackup(destPath, backupPath string, hadExisting bool) error {
 func (m *Manager) UpgradeMihomoCore(restartFn func() error) (string, error) {
 	m.upgradeMu.Lock()
 	defer m.upgradeMu.Unlock()
-
 	latestTag, err := m.fetchLatestMihomoVersion()
 	if err != nil {
 		return "", fmt.Errorf("cannot fetch latest version: %w", err)
 	}
-
 	currentVer := m.getLocalMihomoVersion()
 	if latestTag == currentVer {
 		return currentVer, fmt.Errorf("already at latest version %s", currentVer)
 	}
-
 	log.Printf("[ROS] Upgrading mihomo from %s to %s", currentVer, latestTag)
-
 	assetName, err := mihomoAssetNameForArch(runtime.GOARCH, latestTag)
 	if err != nil {
 		return "", err
 	}
-
 	downloadURL := m.optimizeURL(fmt.Sprintf(
 		"https://github.com/MetaCubeX/mihomo/releases/download/%s/%s",
 		latestTag, assetName,
 	))
-
 	mihomoPath, tmpPath, backupPath := m.coreUpgradePaths("mihomo")
 	if err := m.downloadAndDecompress(downloadURL, tmpPath); err != nil {
 		return "", fmt.Errorf("download failed: %w", err)
@@ -968,7 +725,6 @@ func (m *Manager) UpgradeMihomoCore(restartFn func() error) (string, error) {
 		return "", fmt.Errorf("downloaded binary verification failed: %w", err)
 	}
 	_ = os.Chmod(tmpPath, 0755)
-
 	verCtx, verCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	out, err := exec.CommandContext(verCtx, tmpPath, "-v").CombinedOutput()
 	verCancel()
@@ -976,12 +732,10 @@ func (m *Manager) UpgradeMihomoCore(restartFn func() error) (string, error) {
 		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("downloaded binary verification failed: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
-
 	if err := m.precheckCoreConfig("mihomo", tmpPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return "", err
 	}
-
 	hadExisting := false
 	if st, statErr := os.Stat(mihomoPath); statErr == nil && !st.IsDir() {
 		hadExisting = true
@@ -993,7 +747,6 @@ func (m *Manager) UpgradeMihomoCore(restartFn func() error) (string, error) {
 			return "", fmt.Errorf("backup existing mihomo binary failed: %w", err)
 		}
 	}
-
 	if err := os.Rename(tmpPath, mihomoPath); err != nil {
 		_ = os.Remove(tmpPath)
 		_ = restoreCoreBackup(mihomoPath, backupPath, hadExisting)
@@ -1001,7 +754,6 @@ func (m *Manager) UpgradeMihomoCore(restartFn func() error) (string, error) {
 	}
 	_ = os.Chmod(mihomoPath, 0755)
 	m.invalidateLocalCoreVersionCache()
-
 	if restartFn != nil {
 		if err := restartFn(); err != nil {
 			log.Printf("[ROS] Error: mihomo restart after upgrade to %s failed (%v); restoring backup %s", latestTag, err, backupPath)
@@ -1018,7 +770,6 @@ func (m *Manager) UpgradeMihomoCore(restartFn func() error) (string, error) {
 			return "", fmt.Errorf("Mihomo 热更后新核未就绪，已自动回滚至旧版本 %s 保持零断网运行: %w", currentVer, err)
 		}
 	}
-
 	_ = os.Remove(backupPath)
 	log.Printf("[ROS] Mihomo upgraded to %s successfully", latestTag)
 	return latestTag, nil
@@ -1029,30 +780,23 @@ func (m *Manager) UpgradeMihomoCore(restartFn func() error) (string, error) {
 func (m *Manager) UpgradeSingboxCore(restartFn func() error) (string, error) {
 	m.upgradeMu.Lock()
 	defer m.upgradeMu.Unlock()
-
 	latestTag, err := m.fetchLatestSingboxVersion()
 	if err != nil {
 		return "", fmt.Errorf("cannot fetch latest sing-box version: %w", err)
 	}
-
 	currentVer := m.getLocalSingboxVersion()
 	if latestTag == currentVer {
 		return currentVer, fmt.Errorf("already at latest version %s", currentVer)
 	}
-
 	log.Printf("[ROS] Upgrading sing-box from %s to %s", currentVer, latestTag)
-
 	targetArch, err := singboxTargetArchForGOARCH(runtime.GOARCH)
 	if err != nil {
 		return "", err
 	}
-
 	verNum := strings.TrimPrefix(latestTag, "v")
-
 	// Try musl first (mandatory for Alpine Linux in RouterOS container)
 	assetMusl := fmt.Sprintf("sing-box-%s-linux-%s-musl.tar.gz", verNum, targetArch)
 	downloadURL := m.optimizeURL(fmt.Sprintf("https://github.com/SagerNet/sing-box/releases/download/%s/%s", latestTag, assetMusl))
-
 	singboxPath, tmpPath, backupPath := m.coreUpgradePaths("sing-box")
 	if err := m.downloadAndExtractTarGz(downloadURL, "sing-box", tmpPath); err != nil {
 		// Fallback to standard build
@@ -1067,7 +811,6 @@ func (m *Manager) UpgradeSingboxCore(restartFn func() error) (string, error) {
 		return "", fmt.Errorf("downloaded binary verification failed: %w", err)
 	}
 	_ = os.Chmod(tmpPath, 0755)
-
 	verCtx, verCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	out, err := exec.CommandContext(verCtx, tmpPath, "version").CombinedOutput()
 	verCancel()
@@ -1075,12 +818,10 @@ func (m *Manager) UpgradeSingboxCore(restartFn func() error) (string, error) {
 		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("downloaded binary verification failed: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
-
 	if err := m.precheckCoreConfig("singbox", tmpPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return "", err
 	}
-
 	hadExisting := false
 	if st, statErr := os.Stat(singboxPath); statErr == nil && !st.IsDir() {
 		hadExisting = true
@@ -1092,7 +833,6 @@ func (m *Manager) UpgradeSingboxCore(restartFn func() error) (string, error) {
 			return "", fmt.Errorf("backup existing sing-box binary failed: %w", err)
 		}
 	}
-
 	if err := os.Rename(tmpPath, singboxPath); err != nil {
 		_ = os.Remove(tmpPath)
 		_ = restoreCoreBackup(singboxPath, backupPath, hadExisting)
@@ -1100,7 +840,6 @@ func (m *Manager) UpgradeSingboxCore(restartFn func() error) (string, error) {
 	}
 	_ = os.Chmod(singboxPath, 0755)
 	m.invalidateLocalCoreVersionCache()
-
 	if restartFn != nil {
 		if err := restartFn(); err != nil {
 			log.Printf("[ROS] Error: sing-box restart after upgrade to %s failed (%v); restoring backup %s", latestTag, err, backupPath)
@@ -1117,7 +856,6 @@ func (m *Manager) UpgradeSingboxCore(restartFn func() error) (string, error) {
 			return "", fmt.Errorf("sing-box 热更后新核未就绪，已自动回滚至旧版本 %s 保持零断网运行: %w", currentVer, err)
 		}
 	}
-
 	_ = os.Remove(backupPath)
 	log.Printf("[ROS] sing-box upgraded to %s successfully", latestTag)
 	return latestTag, nil
@@ -1133,21 +871,13 @@ func (m *Manager) UpgradeSingboxCore(restartFn func() error) (string, error) {
 
 type ROSFirmwareCheckResult struct {
 	InstalledVersion string `json:"installed_version"`
-
 	LatestVersion string `json:"latest_version"`
-
 	Channel string `json:"channel"`
-
 	Status string `json:"status"`
-
 	HasUpdate bool `json:"has_update"`
-
 	UpToDate bool `json:"up_to_date"`
-
 	CheckFailed bool `json:"check_failed"`
-
 	ErrorMessage string `json:"error_message,omitempty"`
-
 	Message string `json:"message"`
 }
 
@@ -1203,7 +933,6 @@ func buildROSFirmwareCheckResult(installed, latest, channel, status string) *ROS
 			Message:          msg,
 		}
 	}
-
 	if status == "" {
 		status = "System is already up to date"
 	}
@@ -1211,7 +940,6 @@ func buildROSFirmwareCheckResult(installed, latest, channel, status string) *ROS
 	if latest == "" && installed != "" && (strings.Contains(lowerStatus, "up to date") || strings.Contains(lowerStatus, "already")) {
 		latest = installed
 	}
-
 	hasUpdate := IsVersionNewer(latest, installed)
 	if hasUpdate {
 		return &ROSFirmwareCheckResult{
@@ -1254,240 +982,136 @@ func buildROSFirmwareCheckResult(installed, latest, channel, status string) *ROS
 }
 
 func parseROSUpdateJSON(data []byte) (installed, latest, channel, status string) {
-
 	var arr []map[string]any
-
 	if err := json.Unmarshal(data, &arr); err == nil && len(arr) > 0 {
-
 		last := arr[len(arr)-1]
-
 		if v, ok := last["installed-version"].(string); ok {
-
 			installed = v
-
 		}
-
 		if v, ok := last["latest-version"].(string); ok {
-
 			latest = v
-
 		}
-
 		if v, ok := last["channel"].(string); ok {
-
 			channel = v
-
 		}
-
 		if v, ok := last["status"].(string); ok {
-
 			status = v
-
 		}
-
 		return
-
 	}
-
 	var single map[string]any
-
 	if err := json.Unmarshal(data, &single); err == nil {
-
 		if v, ok := single["installed-version"].(string); ok {
-
 			installed = v
-
 		}
-
 		if v, ok := single["latest-version"].(string); ok {
-
 			latest = v
-
 		}
-
 		if v, ok := single["channel"].(string); ok {
-
 			channel = v
-
 		}
-
 		if v, ok := single["status"].(string); ok {
-
 			status = v
-
 		}
-
 	}
-
 	return
-
 }
 
 // CheckROSFirmwareUpgradeDetails queries RouterOS system package updates and returns structured details.
 
 func (m *Manager) CheckROSFirmwareUpgradeDetails() (*ROSFirmwareCheckResult, error) {
-
 	m.mu.Lock()
-
 	cfg := m.config
-
 	m.mu.Unlock()
-
 	if cfg.Host == "" {
-
 		return nil, fmt.Errorf("RouterOS host not configured")
-
 	}
-
 	checkURL, urlErr := buildROSURLFrom(cfg.Host, cfg.Port, "system/package/update/check-for-updates")
 	if urlErr != nil {
 		return nil, urlErr
 	}
 	getURL, _ := buildROSURLFrom(cfg.Host, cfg.Port, "system/package/update")
-
 	tr := &http.Transport{
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
 		DisableKeepAlives: true,
 	}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 15 * time.Second}
-
 	checkReq, reqErr := http.NewRequest(http.MethodPost, checkURL, bytes.NewBuffer([]byte("{}")))
 	if reqErr != nil {
 		return nil, reqErr
 	}
-
 	checkReq.SetBasicAuth(cfg.User, cfg.Password)
-
 	checkReq.Header.Set("Content-Type", "application/json")
-
 	var installed, latest, channel, status string
-
 	if resp, err := client.Do(checkReq); err == nil {
-
 		postBody, _ := io.ReadAll(resp.Body)
-
 		resp.Body.Close()
-
 		installed, latest, channel, status = parseROSUpdateJSON(postBody)
-
 	}
-
 	// Poll GET if status is still searching
-
 	for i := 0; i < 5; i++ {
-
 		lowerStatus := strings.ToLower(status)
-
 		if latest != "" && !strings.Contains(lowerStatus, "finding") && !strings.Contains(lowerStatus, "checking") {
-
 			break
-
 		}
-
 		time.Sleep(800 * time.Millisecond)
-
 		getReq, err := http.NewRequest(http.MethodGet, getURL, nil)
-
 		if err != nil {
-
 			break
-
 		}
-
 		getReq.SetBasicAuth(cfg.User, cfg.Password)
-
 		if resp, err := client.Do(getReq); err == nil {
-
 			getBody, _ := io.ReadAll(resp.Body)
-
 			resp.Body.Close()
-
 			inst, lat, ch, st := parseROSUpdateJSON(getBody)
-
 			if inst != "" {
-
 				installed = inst
-
 			}
-
 			if lat != "" {
-
 				latest = lat
-
 			}
-
 			if ch != "" {
-
 				channel = ch
-
 			}
-
 			if st != "" {
-
 				status = st
-
 			}
-
 		}
-
 	}
-
 	return buildROSFirmwareCheckResult(installed, latest, channel, status), nil
-
 }
 
 // CheckROSFirmwareUpgrade queries RouterOS system package updates via REST API.
 
 func (m *Manager) CheckROSFirmwareUpgrade() (string, error) {
-
 	res, err := m.CheckROSFirmwareUpgradeDetails()
-
 	if err != nil {
-
 		return "", err
-
 	}
-
 	return res.Message, nil
-
 }
 
 // TriggerROSFirmwareUpgrade sends an upgrade command to RouterOS via its REST API.
 
 func (m *Manager) TriggerROSFirmwareUpgrade() error {
-
 	// First check whether an update actually exists
-
 	checkRes, err := m.CheckROSFirmwareUpgradeDetails()
-
 	if err == nil && checkRes != nil {
-
 		if !checkRes.HasUpdate && checkRes.InstalledVersion != "" {
-
 			return fmt.Errorf("RouterOS 当前固件已是最新稳定版本 (%s)，无需重复更新", checkRes.InstalledVersion)
-
 		}
-
 	}
-
 	m.mu.Lock()
-
 	cfg := m.config
-
 	m.mu.Unlock()
-
 	if cfg.Host == "" {
-
 		return fmt.Errorf("RouterOS host not configured")
-
 	}
-
 	statusUrl, urlErr := buildROSURLFrom(cfg.Host, cfg.Port, "system/package/update")
 	if urlErr != nil {
 		return urlErr
 	}
-
 	tr := &http.Transport{
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
 		DisableKeepAlives: true,
@@ -1497,7 +1121,6 @@ func (m *Manager) TriggerROSFirmwareUpgrade() error {
 		Transport: tr,
 		Timeout:   120 * time.Second,
 	}
-
 	// 1. Check if firmware is already downloaded
 	stReq, stReqErr := http.NewRequest(http.MethodGet, statusUrl, nil)
 	alreadyDownloaded := false
@@ -1515,7 +1138,6 @@ func (m *Manager) TriggerROSFirmwareUpgrade() error {
 			stResp.Body.Close()
 		}
 	}
-
 	// 2. If not downloaded yet, trigger download first
 	if !alreadyDownloaded {
 		dlUrl, dlUrlErr := buildROSURLFrom(cfg.Host, cfg.Port, "system/package/update/download")
@@ -1529,7 +1151,6 @@ func (m *Manager) TriggerROSFirmwareUpgrade() error {
 			}
 		}
 	}
-
 	// 3. Trigger install/reboot
 	url, _ := buildROSURLFrom(cfg.Host, cfg.Port, "system/package/update/install")
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewBuffer([]byte("{}")))
@@ -1538,7 +1159,6 @@ func (m *Manager) TriggerROSFirmwareUpgrade() error {
 	}
 	req.SetBasicAuth(cfg.User, cfg.Password)
 	req.Header.Set("Content-Type", "application/json")
-
 	resp, err := client.Do(req)
 	if err != nil {
 		errStr := strings.ToLower(err.Error())
@@ -1555,7 +1175,6 @@ func (m *Manager) TriggerROSFirmwareUpgrade() error {
 	}
 	log.Printf("[ROS] Firmware upgrade triggered on %s", cfg.Host)
 	return nil
-
 }
 
 // ──────────────────────────────────────────────
@@ -1566,7 +1185,6 @@ func (m *Manager) TriggerROSFirmwareUpgrade() error {
 
 func (m *Manager) getLocalPanelVersion() string {
 	return "v10.2.6"
-
 }
 
 func (m *Manager) getEffectiveLocalPanelVersion() string {
@@ -1599,41 +1217,25 @@ func (m *Manager) IsConfigured() bool {
 // IsConnected returns whether the RouterOS host is currently reachable and authenticated.
 
 func (m *Manager) IsConnected() bool {
-
 	m.mu.RLock()
 	cached := m.lastConnected && time.Since(m.lastConnectedAt) < 10*time.Second
 	m.mu.RUnlock()
-
 	if cached {
-
 		return true
-
 	}
-
 	conn, _ := m.checkROSConnection()
-
 	return conn
-
 }
 
 func (m *Manager) updateLocalMetaVersion(newVer string) {
-
 	data, err := os.ReadFile(m.metaFile)
-
 	if err != nil {
-
 		return
-
 	}
-
 	var meta map[string]any
-
 	if json.Unmarshal(data, &meta) != nil {
-
 		return
-
 	}
-
 	meta["version"] = strings.TrimPrefix(newVer, "v")
 	sbVer := strings.TrimSpace(m.GetLocalSingboxVersion())
 	if sbVer == "" {
@@ -1651,59 +1253,35 @@ func (m *Manager) updateLocalMetaVersion(newVer string) {
 		"sing-box " + sbVer,
 		"mihomo " + mhVer,
 	}
-
 	out, _ := json.MarshalIndent(meta, "", "  ")
-
 	_ = os.WriteFile(m.metaFile, out, 0644)
-
 }
 
 func normalizeVersion(v string) string {
-
 	v = strings.ToLower(strings.TrimSpace(v))
-
 	v = strings.TrimPrefix(v, "v")
-
 	v = strings.ReplaceAll(v, " ", "")
-
 	v = strings.ReplaceAll(v, "-", "")
-
 	v = strings.ReplaceAll(v, "_", "")
-
 	return v
-
 }
 
 // extractVersionNumbers parses major, minor, patch, prerelease from strings like "Test v3.9", "Test-v1.4", "v1.19.0".
 
 func extractVersionNumbers(v string) []int {
-
 	v = strings.ToLower(v)
-
 	var b strings.Builder
-
 	for _, r := range v {
-
 		if (r >= '0' && r <= '9') || r == '.' {
-
 			b.WriteRune(r)
-
 		} else {
-
 			b.WriteRune(' ')
-
 		}
-
 	}
-
 	parts := strings.Fields(b.String())
-
 	if len(parts) == 0 {
-
 		return nil
-
 	}
-
 	// Prefer the first segment containing '.' so suffixes like "v9.91-rc1" or "v9.91-fix2" keep "9.91"
 	verStr := parts[len(parts)-1]
 	for _, p := range parts {
@@ -1712,99 +1290,54 @@ func extractVersionNumbers(v string) []int {
 			break
 		}
 	}
-
 	segStrs := strings.Split(verStr, ".")
-
 	nums := make([]int, 0, len(segStrs))
-
 	for _, s := range segStrs {
-
 		n, err := strconv.Atoi(s)
-
 		if err == nil {
-
 			nums = append(nums, n)
-
 		}
-
 	}
-
 	return nums
-
 }
 
 // isVersionNewer returns true only if candidate is strictly greater than current.
 
 func IsVersionNewer(candidate, current string) bool {
-
 	candidate = strings.TrimSpace(candidate)
-
 	current = strings.TrimSpace(current)
-
 	if candidate == "" || current == "" {
-
 		return false
-
 	}
-
 	if strings.EqualFold(candidate, current) {
-
 		return false
-
 	}
-
 	cNums := extractVersionNumbers(candidate)
-
 	currNums := extractVersionNumbers(current)
-
 	if len(cNums) == 0 || len(currNums) == 0 {
-
 		return false
-
 	}
-
 	maxLen := len(cNums)
-
 	if len(currNums) > maxLen {
-
 		maxLen = len(currNums)
-
 	}
-
 	for i := 0; i < maxLen; i++ {
-
 		cVal := 0
-
 		if i < len(cNums) {
-
 			cVal = cNums[i]
-
 		}
-
 		currVal := 0
-
 		if i < len(currNums) {
-
 			currVal = currNums[i]
-
 		}
-
 		if cVal > currVal {
-
 			return true
-
 		}
-
 		if cVal < currVal {
-
 			return false
-
 		}
-
 	}
-
 	return false
-
 }
 
 // ShouldAllowPanelUpgrade evaluates whether upgrading from currTag to latestTag should proceed.
@@ -1837,13 +1370,9 @@ func fetchGitHubLatestTag(repo string) (string, error) {
 }
 
 func fetchGitHubLatestTagWithProxy(repo, proxyURLStr string) (string, error) {
-
 	// Tier 0: Direct query via local active proxy port if engine is running
-
 	proxyURL, err := url.Parse(proxyURLStr)
-
 	if err == nil {
-
 		tr := &http.Transport{
 			Proxy:             http.ProxyURL(proxyURL),
 			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
@@ -1854,17 +1383,11 @@ func fetchGitHubLatestTagWithProxy(repo, proxyURLStr string) (string, error) {
 			Transport: tr,
 			Timeout:   4 * time.Second,
 		}
-
 		pReq, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/"+repo+"/releases/latest", nil)
-
 		if err == nil {
-
 			pReq.Header.Set("User-Agent", "CubeX-Daemon/1.0")
-
 			pReq.Header.Set("Accept", "application/vnd.github.v3+json")
-
 			pResp, err := pClient.Do(pReq)
-
 			if err == nil {
 				if pResp.StatusCode == http.StatusOK {
 					var rel struct {
@@ -1877,178 +1400,94 @@ func fetchGitHubLatestTagWithProxy(repo, proxyURLStr string) (string, error) {
 				}
 				_ = pResp.Body.Close()
 			}
-
 		}
-
 	}
-
 	// Tier 1: Web 302 Redirect via verified fast GitHub mirrors (aligned with install.sh gh-proxy.com first)
-
 	redirectCandidates := domesticGitHubDownloadCandidates("https://github.com/" + repo + "/releases/latest")
-
 	client := &http.Client{
-
 		Timeout: 5 * time.Second,
-
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-
 			return http.ErrUseLastResponse
-
 		},
 	}
-
 	for _, targetURL := range redirectCandidates {
-
 		req, err := http.NewRequest(http.MethodHead, targetURL, nil)
-
 		if err != nil {
-
 			continue
-
 		}
-
 		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-
 		resp, err := client.Do(req)
-
 		if err != nil {
-
 			req.Method = http.MethodGet
-
 			resp, err = client.Do(req)
-
 			if err != nil {
-
 				continue
-
 			}
-
 		}
-
 		loc := resp.Header.Get("Location")
-
 		resp.Body.Close()
-
 		if loc != "" && strings.Contains(loc, "/releases/tag/") {
-
 			u, err := url.Parse(loc)
-
 			var targetPath string
-
 			if err == nil {
-
 				targetPath = u.Path
-
 			} else {
-
 				targetPath = loc
-
 			}
-
 			tag := path.Base(targetPath)
-
 			if tag != "" && tag != "." && tag != "/" && tag != "tag" {
-
 				return tag, nil
-
 			}
-
 		}
-
 	}
-
 	// Tier 2: GitHub API fallback (direct)
-
 	apiCandidates := []string{
-
 		"https://api.github.com/repos/" + repo + "/releases/latest",
 	}
-
 	apiClient := &http.Client{Timeout: 6 * time.Second}
-
 	var lastErr error
-
 	for _, targetURL := range apiCandidates {
-
 		req, err := http.NewRequest(http.MethodGet, targetURL, nil)
-
 		if err != nil {
-
 			lastErr = err
-
 			continue
-
 		}
-
 		req.Header.Set("User-Agent", "CubeX-Daemon/1.0")
-
 		req.Header.Set("Accept", "application/vnd.github.v3+json")
-
 		resp, err := apiClient.Do(req)
-
 		if err != nil {
-
 			lastErr = err
-
 			continue
-
 		}
-
 		if resp.StatusCode != http.StatusOK {
-
 			resp.Body.Close()
-
 			lastErr = fmt.Errorf("HTTP %d from %s", resp.StatusCode, targetURL)
-
 			continue
-
 		}
-
 		var release struct {
 			TagName string `json:"tag_name"`
 		}
-
 		err = json.NewDecoder(resp.Body).Decode(&release)
-
 		resp.Body.Close()
-
 		if err == nil && release.TagName != "" {
-
 			return release.TagName, nil
-
 		}
-
 	}
-
 	// Tier 3: If repo is CubeX itself, fallback to raw meta.json on main branch
-
 	if strings.Contains(strings.ToLower(repo), "cubex") {
-
 		metaURLs := []string{
-
 			"https://gh-proxy.com/https://raw.githubusercontent.com/" + repo + "/main/meta.json",
-
 			"https://ghfast.top/https://raw.githubusercontent.com/" + repo + "/main/meta.json",
-
 			"https://ghproxy.net/https://raw.githubusercontent.com/" + repo + "/main/meta.json",
-
 			"https://raw.githubusercontent.com/" + repo + "/main/meta.json",
 		}
-
 		for _, mURL := range metaURLs {
-
 			req, err := http.NewRequest(http.MethodGet, mURL, nil)
-
 			if err != nil {
-
 				continue
-
 			}
-
 			req.Header.Set("User-Agent", "CubeX-Daemon/1.0")
-
 			resp, err := client.Do(req)
-
 			if err == nil {
 				if resp.StatusCode == http.StatusOK {
 					var meta struct {
@@ -2061,13 +1500,9 @@ func fetchGitHubLatestTagWithProxy(repo, proxyURLStr string) (string, error) {
 				}
 				_ = resp.Body.Close()
 			}
-
 		}
-
 	}
-
 	return "", lastErr
-
 }
 
 func (m *Manager) fetchLatestPanelVersion() (string, error) {
@@ -2086,17 +1521,11 @@ func (m *Manager) fetchLatestPanelVersion() (string, error) {
 			}
 		}
 	}
-
 	tag, err := fetchGitHubLatestTagWithProxy("zyeyefyass/CubeX", m.resolveMixedProxyURL())
-
 	if err != nil || tag == "" {
-
 		return m.getLocalPanelVersion(), nil
-
 	}
-
 	return tag, nil
-
 }
 
 func (m *Manager) invalidateLocalCoreVersionCache() {
@@ -2151,27 +1580,22 @@ func (m *Manager) GetLocalMihomoVersion() string {
 
 func (m *Manager) getLocalMihomoVersion() string {
 	_, defMihomoVer := config.MetaCoreVersions(m.metaFile)
-
 	mihomoPath, fi, err := m.resolveLocalCoreBinary("mihomo")
 	if err != nil {
 		return defMihomoVer
 	}
-
 	modNano := fi.ModTime().UnixNano()
 	fSize := fi.Size()
-
 	m.verCacheMu.RLock()
 	cached := m.mihomoVerCache
 	m.verCacheMu.RUnlock()
 	if cached.valid && cached.path == mihomoPath && cached.modTimeNano == modNano && cached.size == fSize && cached.version != "" {
 		return cached.version
 	}
-
 	out, err := m.execLocalVersionCmd(mihomoPath, "-v")
 	if err != nil {
 		return defMihomoVer
 	}
-
 	parsed := ""
 	for _, field := range strings.Fields(string(out)) {
 		if strings.HasPrefix(field, "v") && strings.Contains(field, ".") {
@@ -2182,7 +1606,6 @@ func (m *Manager) getLocalMihomoVersion() string {
 	if parsed == "" {
 		return defMihomoVer
 	}
-
 	m.verCacheMu.Lock()
 	m.mihomoVerCache = binaryVersionCacheEntry{
 		path:        mihomoPath,
@@ -2199,12 +1622,10 @@ func (m *Manager) fetchLatestMihomoVersion() (string, error) {
 	if m.latestMihomoVerFn != nil {
 		return m.latestMihomoVerFn()
 	}
-
 	tag, _ := fetchGitHubLatestTagWithProxy("MetaCubeX/mihomo", m.resolveMixedProxyURL())
 	if tag != "" {
 		return tag, nil
 	}
-
 	_, defMihomoVer := config.MetaCoreVersions(m.metaFile)
 	return defMihomoVer, nil
 }
@@ -2216,27 +1637,22 @@ func (m *Manager) GetLocalSingboxVersion() string {
 
 func (m *Manager) getLocalSingboxVersion() string {
 	defSingboxVer, _ := config.MetaCoreVersions(m.metaFile)
-
 	singboxPath, fi, err := m.resolveLocalCoreBinary("sing-box")
 	if err != nil {
 		return defSingboxVer
 	}
-
 	modNano := fi.ModTime().UnixNano()
 	fSize := fi.Size()
-
 	m.verCacheMu.RLock()
 	cached := m.singboxVerCache
 	m.verCacheMu.RUnlock()
 	if cached.valid && cached.path == singboxPath && cached.modTimeNano == modNano && cached.size == fSize && cached.version != "" {
 		return cached.version
 	}
-
 	out, err := m.execLocalVersionCmd(singboxPath, "version")
 	if err != nil {
 		return defSingboxVer
 	}
-
 	parsed := ""
 	fields := strings.Fields(string(out))
 	for i, field := range fields {
@@ -2260,7 +1676,6 @@ func (m *Manager) getLocalSingboxVersion() string {
 	if parsed == "" {
 		return defSingboxVer
 	}
-
 	m.verCacheMu.Lock()
 	m.singboxVerCache = binaryVersionCacheEntry{
 		path:        singboxPath,
@@ -2277,12 +1692,10 @@ func (m *Manager) fetchLatestSingboxVersion() (string, error) {
 	if m.latestSingboxVerFn != nil {
 		return m.latestSingboxVerFn()
 	}
-
 	tag, _ := fetchGitHubLatestTagWithProxy("SagerNet/sing-box", m.resolveMixedProxyURL())
 	if tag != "" {
 		return tag, nil
 	}
-
 	defSingboxVer, _ := config.MetaCoreVersions(m.metaFile)
 	return defSingboxVer, nil
 }
@@ -2308,7 +1721,6 @@ func (m *Manager) checkROSConnectionCached() (bool, string) {
 	if host == "" || user == "" {
 		return false, ""
 	}
-
 	m.connCacheMu.Lock()
 	if !m.connCheckedAt.IsZero() && time.Since(m.connCheckedAt) < rosConnCacheTTL {
 		m.connCacheMu.Unlock()
@@ -2320,7 +1732,6 @@ func (m *Manager) checkROSConnectionCached() (bool, string) {
 	}
 	m.connRefreshing = true
 	m.connCacheMu.Unlock()
-
 	conn, ver := m.probeROSConnection(rosConnFastTimeout, false, rosConnFastTimeout)
 	m.connCacheMu.Lock()
 	m.connCheckedAt = time.Now()
@@ -2350,35 +1761,25 @@ func (m *Manager) IsConnectedCached() bool {
 // probeROSConnection checks RouterOS REST connectivity. When totalTimeout > 0 it bounds all
 // ports together; retry keeps the legacy 3s/2-attempt behavior for action paths.
 func (m *Manager) probeROSConnection(requestTimeout time.Duration, retry bool, totalTimeout time.Duration) (connected bool, version string) {
-
 	m.mu.RLock()
 	host := m.config.Host
 	port := m.config.Port
 	user := m.config.User
 	pass := m.config.Password
 	m.mu.RUnlock()
-
 	if host == "" || user == "" {
-
 		return false, ""
-
 	}
-
 	ports := []string{port}
-
 	if port == "443" || port == "80" || port == "" || port == "22" || port == "0" {
-
 		ports = []string{"80", "443"}
-
 	}
-
 	ctx := context.Background()
 	var cancel context.CancelFunc
 	if totalTimeout > 0 {
 		ctx, cancel = context.WithTimeout(ctx, totalTimeout)
 		defer cancel()
 	}
-
 	tr := &http.Transport{
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
 		DisableKeepAlives: true,
@@ -2388,17 +1789,14 @@ func (m *Manager) probeROSConnection(requestTimeout time.Duration, retry bool, t
 		Timeout:   requestTimeout,
 		Transport: tr,
 	}
-
 	for _, p := range ports {
 		if ctx.Err() != nil {
 			break
 		}
-
 		url, urlErr := buildROSURLFrom(host, p, "system/resource")
 		if urlErr != nil {
 			continue
 		}
-
 		attempts := 1
 		if retry {
 			attempts = 2
@@ -2439,7 +1837,6 @@ func (m *Manager) probeROSConnection(requestTimeout time.Duration, retry bool, t
 		if !decoded {
 			continue
 		}
-
 		ver := strings.TrimSpace(resource.Version)
 		if !strings.HasPrefix(strings.ToLower(ver), "v") {
 			ver = "v" + ver
@@ -2462,7 +1859,6 @@ func (m *Manager) probeROSConnection(requestTimeout time.Duration, retry bool, t
 		}
 		free := parseSpace(resource.FreeHddSpace)
 		total := parseSpace(resource.TotalHddSpace)
-
 		m.mu.Lock()
 		m.lastConnected = true
 		m.lastConnectedAt = time.Now()
@@ -2478,44 +1874,30 @@ func (m *Manager) probeROSConnection(requestTimeout time.Duration, retry bool, t
 			_ = m.saveConfigLocked()
 		}
 		m.mu.Unlock()
-
 		return true, ver
 	}
-
 	m.mu.Lock()
 	m.lastConnected = false
 	m.lastVersion = ""
 	m.mu.Unlock()
-
 	return false, ""
-
 }
 
 // GetFullPlatformInfo returns whether ROS is connected and its formatted platform string.
 
 func (m *Manager) GetFullPlatformInfo() (connected bool, platformName string) {
-
 	conn, ver := m.checkROSConnection()
-
 	if conn && ver != "" {
-
 		return true, "RouterOS " + ver
-
 	}
-
 	m.mu.RLock()
 	lastConn := m.lastConnected
 	lastVer := m.lastVersion
 	m.mu.RUnlock()
-
 	if lastVer != "" {
-
 		return lastConn, "RouterOS " + lastVer
-
 	}
-
 	return false, "RouterOS v7.x"
-
 }
 
 func (m *Manager) downloadFile(rawURL, destPath string) error {
@@ -2529,156 +1911,82 @@ func (m *Manager) downloadFileContext(ctx context.Context, rawURL, destPath stri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
 	cleanGitHubURL := rawURL
-
 	if idx := strings.Index(rawURL, "https://github.com/"); idx >= 0 {
-
 		cleanGitHubURL = rawURL[idx:]
-
 	} else if idx := strings.Index(rawURL, "http://github.com/"); idx >= 0 {
-
 		cleanGitHubURL = "https://" + rawURL[idx+7:]
-
 	}
-
 	isBinaryPackage := strings.Contains(destPath, "cubexd") || strings.Contains(destPath, "cubex") ||
-
 		strings.Contains(destPath, "mihomo") || strings.Contains(destPath, "sing-box") ||
-
 		strings.HasSuffix(destPath, ".zip") || strings.HasSuffix(destPath, ".tar") || strings.HasSuffix(destPath, ".gz")
-
 	isLargeDatabase := strings.Contains(destPath, "geoip.metadb") || strings.Contains(destPath, "geosite.dat") ||
-
 		strings.Contains(destPath, "GeoIP.dat") || strings.Contains(destPath, "GeoSite.dat")
-
 	// Determine dynamic timeout & min file size based on payload type
-
 	timeout := 35 * time.Second
-
 	minSize := int64(100)
-
 	if isBinaryPackage {
-
 		timeout = 300 * time.Second // 5 minutes for large binaries (45MB - 120MB)
-
 		minSize = 5 * 1024 * 1024 // at least 5 MB
-
 	} else if isLargeDatabase {
-
 		timeout = 180 * time.Second // 3 minutes for databases
-
 		minSize = 1000000 // at least 1 MB
-
 	}
-
 	// Helper to stream write and validate without buffering entire file in memory
-
 	streamDownload := func(client *http.Client, reqURL string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-
 		if err != nil {
-
 			return err
-
 		}
-
 		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-
 		resp, err := client.Do(req)
-
 		if err != nil {
-
 			return err
-
 		}
-
 		defer resp.Body.Close()
-
 		if resp.StatusCode != http.StatusOK {
-
 			return fmt.Errorf("server returned HTTP %d", resp.StatusCode)
-
 		}
-
 		tmpFile := destPath + ".dl_tmp"
-
 		out, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-
 		if err != nil {
-
 			return fmt.Errorf("create tmp file failed: %w", err)
-
 		}
-
 		written, copyErr := io.Copy(out, resp.Body)
-
 		out.Close()
-
 		if copyErr != nil {
-
 			_ = os.Remove(tmpFile)
-
 			return copyErr
-
 		}
-
 		if written < minSize {
-
 			_ = os.Remove(tmpFile)
-
 			return fmt.Errorf("payload too small (%d bytes, min required: %d)", written, minSize)
-
 		}
-
 		// Inspect the first 512 bytes for HTML / error JSON
-
 		f, err := os.Open(tmpFile)
-
 		if err == nil {
-
 			headBuf := make([]byte, 512)
-
 			n, _ := f.Read(headBuf)
-
 			f.Close()
-
 			headSample := strings.ToLower(string(headBuf[:n]))
-
 			if strings.Contains(headSample, "<!doctype") || strings.Contains(headSample, "<html") ||
-
 				strings.Contains(headSample, "<!--") || strings.Contains(headSample, "{\"message\":\"not found\"") {
-
 				_ = os.Remove(tmpFile)
-
 				return fmt.Errorf("received HTML/error page instead of valid payload")
-
 			}
-
 		}
-
 		// Success: atomically rename to destination
-
 		_ = os.Remove(destPath)
-
 		if err := os.Rename(tmpFile, destPath); err != nil {
-
 			_ = os.Remove(tmpFile)
-
 			return fmt.Errorf("atomic rename failed: %w", err)
-
 		}
-
 		_ = os.Chmod(destPath, 0755)
-
 		return nil
-
 	}
-
 	isJsDelivrURL := strings.Contains(rawURL, "jsdelivr.net")
 	isGitHubHost := false
 	isLoopbackOrPrivateHost := false
@@ -2691,14 +1999,10 @@ func (m *Manager) downloadFileContext(ctx context.Context, rawURL, destPath stri
 			isLoopbackOrPrivateHost = true
 		}
 	}
-
 	// 1. If local mixed proxy is active and target is public, try download via local proxy first.
-
 	if !isLoopbackOrPrivateHost {
 		proxyURL, pErr := url.Parse(m.resolveMixedProxyURL())
-
 		if pErr == nil {
-
 			tr := &http.Transport{
 				Proxy:             http.ProxyURL(proxyURL),
 				TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
@@ -2709,65 +2013,38 @@ func (m *Manager) downloadFileContext(ctx context.Context, rawURL, destPath stri
 				Transport: tr,
 				Timeout:   timeout,
 			}
-
 			if err := streamDownload(pClient, cleanGitHubURL); err == nil {
-
 				return nil
-
 			}
-
 		}
 	}
-
 	// 2. Candidates with fast CDN mirrors (ghproxy.cn excluded due to captive HTML challenge pages)
-
 	var candidates []string
-
 	if isJsDelivrURL {
-
 		candidates = []string{
-
 			rawURL,
-
 			strings.ReplaceAll(rawURL, "gcore.jsdelivr.net", "fastly.jsdelivr.net"),
-
 			strings.ReplaceAll(rawURL, "gcore.jsdelivr.net", "cdn.jsdelivr.net"),
 		}
-
 	} else if isGitHubHost {
-
 		candidates = domesticGitHubDownloadCandidates(cleanGitHubURL)
-
 	} else {
-
 		candidates = []string{rawURL}
-
 	}
-
 	client := &http.Client{Timeout: timeout}
-
 	var lastErr error
-
 	for _, targetURL := range candidates {
 		if ctx.Err() != nil {
 			lastErr = ctx.Err()
 			break
 		}
-
 		if err := streamDownload(client, targetURL); err == nil {
-
 			return nil
-
 		} else {
-
 			lastErr = err
-
 		}
-
 	}
-
 	return fmt.Errorf("download failed: %w", lastErr)
-
 }
 
 func domesticGitHubDownloadCandidates(cleanGitHubURL string) []string {
@@ -2820,7 +2097,6 @@ func resolveActiveCubexTunIface() string {
 }
 
 func (m *Manager) downloadAndDecompress(rawURL, destPath string) error {
-
 	if runtime.GOOS == "linux" {
 		// 兼容 Make-Before-Break 双槽 TUN 命名 (cubex-tun / cubex-tun-a / cubex-tun-b)，不盲目写死 cubex-tun
 		tunDev := resolveActiveCubexTunIface()
@@ -2828,18 +2104,14 @@ func (m *Manager) downloadAndDecompress(rawURL, destPath string) error {
 			_ = exec.Command("ip", "route", "replace", "198.18.0.0/15", "dev", tunDev).Run()
 		}
 	}
-
 	cleanGitHubURL, isGitHubHost, isLoopbackOrPrivate := classifyArchiveDownloadTarget(rawURL)
 	minBytes := int64(5000000)
 	if isLoopbackOrPrivate {
 		minBytes = 256
 	}
-
 	// 1. Try high-speed download through local mixed proxy if active (0-downtime hot download)
-
 	if !isLoopbackOrPrivate {
 		if proxyURL, pErr := url.Parse(m.resolveMixedProxyURL()); pErr == nil {
-
 			tr := &http.Transport{
 				Proxy:             http.ProxyURL(proxyURL),
 				TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
@@ -2850,191 +2122,104 @@ func (m *Manager) downloadAndDecompress(rawURL, destPath string) error {
 				Transport: tr,
 				Timeout:   300 * time.Second,
 			}
-
 			pReq, err := http.NewRequest(http.MethodGet, cleanGitHubURL, nil)
-
 			if err == nil {
-
 				pReq.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-
 				if pResp, err := pClient.Do(pReq); err == nil {
 					if pResp.StatusCode != http.StatusOK {
 						_ = pResp.Body.Close()
 					} else if gzReader, err := gzip.NewReader(pResp.Body); err == nil {
-
 						outFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-
 						if err == nil {
-
 							written, copyErr := io.Copy(outFile, gzReader)
-
 							outFile.Close()
-
 							gzReader.Close()
-
 							pResp.Body.Close()
-
 							if copyErr == nil && written >= minBytes {
-
 								log.Printf("[ROS] Successfully downloaded Mihomo core via local proxy (%d bytes)", written)
-
 								return nil
-
 							}
-
 						} else {
-
 							gzReader.Close()
-
 							pResp.Body.Close()
-
 						}
-
 					} else {
-
 						pResp.Body.Close()
-
 					}
-
 				} else if pResp != nil {
-
 					pResp.Body.Close()
-
 				}
-
 			}
-
 		}
 	}
-
 	var candidates []string
 	if isGitHubHost {
 		candidates = domesticGitHubDownloadCandidates(cleanGitHubURL)
 	} else {
 		candidates = []string{rawURL}
 	}
-
 	client := &http.Client{Timeout: 300 * time.Second}
-
 	var lastErr error
-
 	for _, targetURL := range candidates {
-
 		log.Printf("[ROS] Downloading Mihomo core from: %s", targetURL)
-
 		req, err := http.NewRequest(http.MethodGet, targetURL, nil)
-
 		if err != nil {
-
 			lastErr = err
-
 			continue
-
 		}
-
 		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-
 		resp, err := client.Do(req)
-
 		if err != nil {
-
 			lastErr = err
-
 			log.Printf("[ROS] Download request failed for %s: %v", targetURL, err)
-
 			continue
-
 		}
-
 		if resp.StatusCode != http.StatusOK {
-
 			resp.Body.Close()
-
 			lastErr = fmt.Errorf("HTTP %d from %s", resp.StatusCode, targetURL)
-
 			log.Printf("[ROS] %v", lastErr)
-
 			continue
-
 		}
-
 		gzReader, err := gzip.NewReader(resp.Body)
-
 		if err != nil {
-
 			resp.Body.Close()
-
 			lastErr = fmt.Errorf("gzip header error: %w", err)
-
 			log.Printf("[ROS] %v", lastErr)
-
 			continue
-
 		}
-
 		outFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-
 		if err != nil {
-
 			gzReader.Close()
-
 			resp.Body.Close()
-
 			return fmt.Errorf("create dest file %s failed: %w", destPath, err)
-
 		}
-
 		written, copyErr := io.Copy(outFile, gzReader)
-
 		outFile.Close()
-
 		gzReader.Close()
-
 		resp.Body.Close()
-
 		if copyErr != nil {
-
 			lastErr = copyErr
-
 			_ = os.Remove(destPath)
-
 			log.Printf("[ROS] Decompress write failed: %v", copyErr)
-
 			continue
-
 		}
-
 		if written < minBytes { // Mihomo core is >10MB in production
-
 			_ = os.Remove(destPath)
-
 			lastErr = fmt.Errorf("decompressed size too small (%d bytes)", written)
-
 			log.Printf("[ROS] %v", lastErr)
-
 			continue
-
 		}
-
 		log.Printf("[ROS] Successfully downloaded and decompressed %d bytes to %s", written, destPath)
-
 		return nil
-
 	}
-
 	return fmt.Errorf("all download mirrors failed: %w", lastErr)
-
 }
 
 func (m *Manager) downloadAndExtractTarGz(rawURL, targetBinaryName, destPath string) error {
-
 	cleanGitHubURL, isGitHubHost, isLoopbackOrPrivate := classifyArchiveDownloadTarget(rawURL)
-
 	// 1. Try high-speed download through local mixed proxy if active (0-downtime hot download)
-
 	if !isLoopbackOrPrivate {
 		if proxyURL, pErr := url.Parse(m.resolveMixedProxyURL()); pErr == nil {
-
 			tr := &http.Transport{
 				Proxy:             http.ProxyURL(proxyURL),
 				TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
@@ -3045,342 +2230,182 @@ func (m *Manager) downloadAndExtractTarGz(rawURL, targetBinaryName, destPath str
 				Transport: tr,
 				Timeout:   300 * time.Second,
 			}
-
 			pReq, err := http.NewRequest(http.MethodGet, cleanGitHubURL, nil)
-
 			if err == nil {
-
 				pReq.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-
 				if pResp, err := pClient.Do(pReq); err == nil {
 					if pResp.StatusCode != http.StatusOK {
 						_ = pResp.Body.Close()
 					} else if gzReader, err := gzip.NewReader(pResp.Body); err == nil {
-
 						tarReader := tar.NewReader(gzReader)
-
 						found := false
-
 						for {
-
 							header, err := tarReader.Next()
-
 							if err == io.EOF {
-
 								break
-
 							}
-
 							if err != nil {
-
 								break
-
 							}
-
 							cleanName := path.Base(strings.ReplaceAll(header.Name, "\\", "/"))
-
 							if (cleanName == targetBinaryName || cleanName == targetBinaryName+".exe") && (header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA) {
-
 								out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-
 								if err == nil {
-
 									_, err = io.Copy(out, tarReader)
-
 									out.Close()
-
 									if err == nil {
-
 										found = true
-
 									}
-
 								}
-
 								break
-
 							}
-
 						}
-
 						gzReader.Close()
-
 						pResp.Body.Close()
-
 						if found {
-
 							log.Printf("[ROS] Core %s successfully downloaded via active proxy!", targetBinaryName)
-
 							return nil
-
 						}
-
 					} else {
-
 						pResp.Body.Close()
-
 					}
-
 				}
-
 			}
-
 		}
 	}
-
 	var candidates []string
 	if isGitHubHost {
 		candidates = domesticGitHubDownloadCandidates(cleanGitHubURL)
 	} else {
 		candidates = []string{rawURL}
 	}
-
 	client := &http.Client{Timeout: 300 * time.Second}
-
 	var lastErr error
-
 	for _, targetURL := range candidates {
-
 		log.Printf("[ROS] Downloading core from: %s", targetURL)
-
 		req, err := http.NewRequest(http.MethodGet, targetURL, nil)
-
 		if err != nil {
-
 			lastErr = err
-
 			continue
-
 		}
-
 		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-
 		resp, err := client.Do(req)
-
 		if err != nil {
-
 			lastErr = err
-
 			continue
-
 		}
-
 		if resp.StatusCode != http.StatusOK {
-
 			resp.Body.Close()
-
 			lastErr = fmt.Errorf("HTTP %d from %s", resp.StatusCode, targetURL)
-
 			continue
-
 		}
-
 		gzReader, err := gzip.NewReader(resp.Body)
-
 		if err != nil {
-
 			resp.Body.Close()
-
 			lastErr = fmt.Errorf("gzip reader error: %w", err)
-
 			continue
-
 		}
-
 		tarReader := tar.NewReader(gzReader)
-
 		found := false
-
 		for {
-
 			header, err := tarReader.Next()
-
 			if err == io.EOF {
-
 				break
-
 			}
-
 			if err != nil {
-
 				lastErr = fmt.Errorf("tar read error: %w", err)
-
 				break
-
 			}
-
 			base := path.Base(strings.ReplaceAll(header.Name, "\\", "/"))
-
 			if (base == targetBinaryName || base == targetBinaryName+".exe") && (header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA) {
-
 				outFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-
 				if err != nil {
-
 					lastErr = fmt.Errorf("cannot create destination: %w", err)
-
 					break
-
 				}
-
 				_, copyErr := io.Copy(outFile, tarReader)
-
 				outFile.Close()
-
 				if copyErr != nil {
-
 					lastErr = fmt.Errorf("copy failed: %w", copyErr)
-
 					_ = os.Remove(destPath)
-
 					break
-
 				}
-
 				found = true
-
 				break
-
 			}
-
 		}
-
 		gzReader.Close()
-
 		resp.Body.Close()
-
 		if found {
-
 			log.Printf("[ROS] Successfully extracted %s to %s", targetBinaryName, destPath)
-
 			return nil
-
 		}
-
 	}
-
 	return fmt.Errorf("all download mirrors failed: %w", lastErr)
-
 }
 
 func (m *Manager) downloadAndExtractZip(rawURL, targetBinaryName, destPath string) error {
-
 	tmpZip := destPath + ".dl.zip"
-
 	defer os.Remove(tmpZip)
-
 	if err := m.downloadFile(rawURL, tmpZip); err != nil {
-
 		return err
-
 	}
-
 	zr, err := zip.OpenReader(tmpZip)
-
 	if err != nil {
-
 		return fmt.Errorf("open zip failed: %w", err)
-
 	}
-
 	defer zr.Close()
-
 	for _, f := range zr.File {
-
 		cleanName := strings.ReplaceAll(f.Name, "\\", "/")
-
 		base := path.Base(cleanName)
-
 		if base == targetBinaryName || base == targetBinaryName+".exe" {
-
 			rc, err := f.Open()
-
 			if err != nil {
-
 				return err
-
 			}
-
 			outFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-
 			if err != nil {
-
 				rc.Close()
-
 				return err
-
 			}
-
 			_, copyErr := io.Copy(outFile, rc)
-
 			outFile.Close()
-
 			rc.Close()
-
 			if copyErr != nil {
-
 				_ = os.Remove(destPath)
-
 				return copyErr
-
 			}
-
 			log.Printf("[Upgrade] Successfully extracted %s from zip to %s", base, destPath)
-
 			return nil
-
 		}
-
 	}
-
 	return fmt.Errorf("target binary %s not found in zip archive", targetBinaryName)
-
 }
 
 func (m *Manager) GetConfig() map[string]string {
-
 	m.mu.Lock()
-
 	defer m.mu.Unlock()
-
 	return map[string]string{
-
 		"host": m.config.Host,
-
 		"port": m.config.Port,
-
 		"user": m.config.User,
-
 		"password": m.config.Password,
 	}
-
 }
 
 func (m *Manager) SaveConfig(v any) error {
-
 	m.mu.Lock()
-
 	defer m.mu.Unlock()
-
 	data, err := json.Marshal(v)
-
 	if err != nil {
-
 		return err
-
 	}
-
 	var rawMap map[string]any
 	_ = json.Unmarshal(data, &rawMap)
-
 	var cfg ROSConfig
-
 	if err := json.Unmarshal(data, &cfg); err != nil {
-
 		return err
-
 	}
-
 	if p := strings.TrimSpace(cfg.Port); p != "" {
 		pNum, pErr := strconv.Atoi(p)
 		if pErr != nil || pNum < 0 || pNum > 65535 {
@@ -3394,46 +2419,31 @@ func (m *Manager) SaveConfig(v any) error {
 	} else if m.config.Port == "" || m.config.Port == "22" || m.config.Port == "0" {
 		m.config.Port = "80"
 	}
-
 	if _, hasHost := rawMap["host"]; hasHost {
 		m.config.Host = strings.TrimSpace(cfg.Host)
 	} else if cfg.Host != "" {
 		m.config.Host = strings.TrimSpace(cfg.Host)
 	}
-
 	if cfg.User != "" {
-
 		m.config.User = cfg.User
-
 	}
-
 	if cfg.Password != "" && cfg.Password != "******" {
-
 		m.config.Password = cfg.Password
-
 	}
-
 	if err := m.saveConfigLocked(); err != nil {
 		return err
 	}
 	m.invalidateReadProbeCaches()
 	return nil
-
 }
 
 func (m *Manager) loadConfig() {
-
 	data, err := os.ReadFile(m.configFile)
-
 	if err != nil {
-
 		return
-
 	}
-
 	_ = json.Unmarshal(data, &m.config)
 	m.config = NormalizeROSConfigDefaults(m.config)
-
 }
 
 // NormalizeROSConfigDefaults ensures persisted ros-config.json fields stay normalized and rejects invalid/SSH ports.
@@ -3469,16 +2479,12 @@ func (m *Manager) invalidateReadProbeCaches() {
 }
 
 func (m *Manager) saveConfigLocked() error {
-
 	dir := filepath.Dir(m.configFile)
-
 	_ = os.MkdirAll(dir, 0700)
-
 	data, err := json.MarshalIndent(m.config, "", "  ")
 	if err != nil {
 		return err
 	}
-
 	tmp, err := os.CreateTemp(dir, ".ros-config-*.tmp")
 	if err != nil {
 		return err
@@ -3508,7 +2514,6 @@ func (m *Manager) saveConfigLocked() error {
 		return err
 	}
 	return nil
-
 }
 
 func sanitizeROSPort(port string) string {
@@ -3552,7 +2557,6 @@ func (m *Manager) buildROSURL(apiPath string) (user, pass, reqURL string, err er
 	user = m.config.User
 	pass = m.config.Password
 	m.mu.RUnlock()
-
 	reqURL, err = buildROSURLFrom(host, port, apiPath)
 	return user, pass, reqURL, err
 }
@@ -3571,91 +2575,56 @@ func formatROSHTTPError(status int, detail string) error {
 // QueryROS executes an authenticated GET request against RouterOS REST API.
 
 func (m *Manager) QueryROS(path string) ([]byte, error) {
-
 	user, pass, url, err := m.buildROSURL(path)
 	if err != nil {
 		return nil, err
 	}
-
 	req, err := http.NewRequest(http.MethodGet, url, nil)
-
 	if err != nil {
-
 		return nil, err
-
 	}
-
 	req.SetBasicAuth(user, pass)
-
 	client := m.getHTTPClient()
-
 	resp, err := client.Do(req)
-
 	if err != nil {
-
 		return nil, err
-
 	}
-
 	defer resp.Body.Close()
-
 	if resp.StatusCode >= 400 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return nil, formatROSHTTPError(resp.StatusCode, string(b))
 	}
-
 	return io.ReadAll(resp.Body)
-
 }
 
 // PatchROS executes an authenticated PATCH request against RouterOS REST API.
 
 func (m *Manager) PatchROS(path string, body any) error {
-
 	user, pass, url, err := m.buildROSURL(path)
 	if err != nil {
 		return err
 	}
-
 	data, err := json.Marshal(body)
-
 	if err != nil {
-
 		return err
-
 	}
-
 	req, err := http.NewRequest(http.MethodPatch, url, bytes.NewReader(data))
-
 	if err != nil {
-
 		return err
-
 	}
-
 	req.Header.Set("Content-Type", "application/json")
-
 	req.SetBasicAuth(user, pass)
-
 	client := m.getHTTPClient()
-
 	resp, err := client.Do(req)
-
 	if err != nil {
-
 		return err
-
 	}
-
 	defer resp.Body.Close()
-
 	if resp.StatusCode >= 400 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return formatROSHTTPError(resp.StatusCode, string(b))
 	}
-
 	return nil
-
 }
 
 // PutROS executes an authenticated PUT request against RouterOS REST API.
@@ -3663,166 +2632,94 @@ func (m *Manager) PatchROS(path string, body any) error {
 // In RouterOS REST API, PUT maps directly to the CLI "add" command to create a new item.
 
 func (m *Manager) PutROS(path string, body any) ([]byte, error) {
-
 	user, pass, url, err := m.buildROSURL(path)
 	if err != nil {
 		return nil, err
 	}
-
 	var reader io.Reader
-
 	if body != nil {
-
 		data, err := json.Marshal(body)
-
 		if err != nil {
-
 			return nil, err
-
 		}
-
 		reader = bytes.NewReader(data)
-
 	}
-
 	req, err := http.NewRequest(http.MethodPut, url, reader)
-
 	if err != nil {
-
 		return nil, err
-
 	}
-
 	req.Header.Set("Content-Type", "application/json")
-
 	req.SetBasicAuth(user, pass)
-
 	client := m.getHTTPClient()
-
 	resp, err := client.Do(req)
-
 	if err != nil {
-
 		return nil, err
-
 	}
-
 	defer resp.Body.Close()
-
 	bodyBytes, _ := io.ReadAll(resp.Body)
-
 	if resp.StatusCode >= 400 {
-
 		return nil, formatROSHTTPError(resp.StatusCode, string(bodyBytes))
-
 	}
-
 	return bodyBytes, nil
-
 }
 
 // DeleteROS executes an authenticated DELETE request against RouterOS REST API.
 
 func (m *Manager) DeleteROS(path string) error {
-
 	user, pass, url, err := m.buildROSURL(path)
 	if err != nil {
 		return err
 	}
-
 	req, err := http.NewRequest(http.MethodDelete, url, nil)
-
 	if err != nil {
-
 		return err
-
 	}
-
 	req.SetBasicAuth(user, pass)
-
 	client := m.getHTTPClient()
-
 	resp, err := client.Do(req)
-
 	if err != nil {
-
 		return err
-
 	}
-
 	defer resp.Body.Close()
-
 	if resp.StatusCode >= 400 {
-
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-
 		return formatROSHTTPError(resp.StatusCode, string(b))
-
 	}
-
 	return nil
-
 }
 
 // PostROS executes an authenticated POST command request against RouterOS REST API.
 
 func (m *Manager) PostROS(path string, body any) ([]byte, error) {
-
 	user, pass, url, err := m.buildROSURL(path)
 	if err != nil {
 		return nil, err
 	}
-
 	var reader io.Reader
-
 	if body != nil {
-
 		data, err := json.Marshal(body)
-
 		if err != nil {
-
 			return nil, err
-
 		}
-
 		reader = bytes.NewReader(data)
-
 	}
-
 	req, err := http.NewRequest(http.MethodPost, url, reader)
-
 	if err != nil {
-
 		return nil, err
-
 	}
-
 	req.Header.Set("Content-Type", "application/json")
-
 	req.SetBasicAuth(user, pass)
-
 	client := m.getHTTPClient()
-
 	resp, err := client.Do(req)
-
 	if err != nil {
-
 		return nil, err
-
 	}
-
 	defer resp.Body.Close()
-
 	bodyBytes, _ := io.ReadAll(resp.Body)
-
 	if resp.StatusCode >= 400 {
-
 		return nil, formatROSHTTPError(resp.StatusCode, string(bodyBytes))
-
 	}
-
 	return bodyBytes, nil
-
 }
 
 // GetROS executes an authenticated GET request against RouterOS REST API.
@@ -3830,150 +2727,80 @@ func (m *Manager) PostROS(path string, body any) ([]byte, error) {
 // GetContainerMemoryCurrent returns the live memory-current (in MB) of the CubeX container as reported by RouterOS.
 
 func (m *Manager) GetContainerMemoryCurrent() (float64, error) {
-
 	m.mu.RLock()
-
 	if time.Since(m.lastContainerMemAt) < 5*time.Second && m.lastContainerMem > 0 {
-
 		cached := m.lastContainerMem
-
 		m.mu.RUnlock()
-
 		return cached, nil
-
 	}
-
 	cached := m.lastContainerMem
-
 	m.mu.RUnlock()
-
 	data, err := m.GetROS("/container")
-
 	if err != nil {
-
 		if cached > 0 {
-
 			return cached, nil
-
 		}
-
 		return 0, err
-
 	}
-
 	var containers []map[string]any
-
 	if err := json.Unmarshal(data, &containers); err != nil {
-
 		if cached > 0 {
-
 			return cached, nil
-
 		}
-
 		return 0, err
-
 	}
-
 	for _, c := range containers {
-
 		name, _ := c["name"].(string)
-
 		comment, _ := c["comment"].(string)
-
 		running, _ := c["running"].(string)
-
 		// Match CubeX container or if only 1 running container
-
 		if strings.Contains(strings.ToLower(name), "cubex") || strings.Contains(strings.ToLower(comment), "cubex") || running == "true" || len(containers) == 1 {
-
 			if memVal, ok := c["memory-current"]; ok {
-
 				var bytesVal float64
-
 				switch v := memVal.(type) {
-
 				case string:
-
 					bytesVal, _ = strconv.ParseFloat(v, 64)
-
 				case float64:
-
 					bytesVal = v
-
 				}
-
 				if bytesVal > 0 {
-
 					memMB := bytesVal / (1024 * 1024)
-
 					m.mu.Lock()
-
 					m.lastContainerMem = memMB
-
 					m.lastContainerMemAt = time.Now()
-
 					m.mu.Unlock()
-
 					return memMB, nil
-
 				}
-
 			}
-
 		}
-
 	}
-
 	if cached > 0 {
-
 		return cached, nil
-
 	}
-
 	return 0, fmt.Errorf("container memory-current not found")
-
 }
 
 func (m *Manager) GetROS(path string) ([]byte, error) {
-
 	user, pass, url, err := m.buildROSURL(path)
 	if err != nil {
 		return nil, err
 	}
-
 	req, err := http.NewRequest(http.MethodGet, url, nil)
-
 	if err != nil {
-
 		return nil, err
-
 	}
-
 	req.SetBasicAuth(user, pass)
-
 	client := m.getHTTPClient()
-
 	resp, err := client.Do(req)
-
 	if err != nil {
-
 		return nil, err
-
 	}
-
 	defer resp.Body.Close()
-
 	bodyBytes, _ := io.ReadAll(resp.Body)
-
 	if resp.StatusCode >= 400 {
-
 		return nil, formatROSHTTPError(resp.StatusCode, string(bodyBytes))
-
 	}
-
 	return bodyBytes, nil
-
 }
 
 // GetOutboundIP attempts to discover the local IP of the container/host used to reach RouterOS.
@@ -3982,7 +2809,6 @@ func (m *Manager) GetOutboundIP() string {
 	m.mu.Lock()
 	host := m.config.Host
 	m.mu.Unlock()
-
 	if host != "" {
 		if conn, err := net.DialTimeout("udp", host+":80", 1*time.Second); err == nil {
 			defer conn.Close()
@@ -4002,106 +2828,63 @@ func (m *Manager) GetOutboundIP() string {
 
 type GeoRuleFile struct {
 	Name string `json:"name"`
-
 	Filename string `json:"filename"`
-
 	SizeBytes int64 `json:"size_bytes"`
-
 	SizeStr string `json:"size_str"`
-
 	Category string `json:"category"`
-
 	UpdatedAt string `json:"updated_at"`
-
 	Description string `json:"description"`
-
 	Status string `json:"status"`
-
 	Engine string `json:"engine"` // "Mihomo" | "sing-box" | "双核通用"
-
 	Group string `json:"group"` // 对应策略组
-
 }
 
 type GeoDataStatus struct {
 	TotalRules int `json:"total_rules"`
-
 	Version string `json:"version"`
-
 	LatestVersion string `json:"latest_version"`
-
 	HasUpdate bool `json:"has_update"`
-
 	LastUpdated string `json:"last_updated"`
-
 	GeoIPSize int64 `json:"geoip_size"`
-
 	GeoIPSizeStr string `json:"geoip_size_str"`
-
 	GeoIPUpdated string `json:"geoip_updated"`
-
 	GeoSiteSize int64 `json:"geosite_size"`
-
 	GeoSiteSizeStr string `json:"geosite_size_str"`
-
 	GeoSiteUpdated string `json:"geosite_updated"`
-
 	RulesCount int `json:"rules_count"`
-
 	FilesCount int `json:"files_count"`
-
 	Files []GeoRuleFile `json:"files"`
-
 	RecentLogs []string `json:"recent_logs"`
-
 	IsUpdating bool `json:"is_updating"`
-
 	LastError string `json:"last_error,omitempty"`
-
 	LastSuccess bool `json:"last_success"`
-
 	LastResult *GeoUpdateResult `json:"last_result,omitempty"`
 }
 
 type GeoUpdateResult struct {
 	Success bool `json:"success"`
-
 	TotalRules int `json:"total_rules"`
-
 	Version string `json:"version"`
-
 	FilesUpdated int `json:"files_updated"`
-
 	Logs []string `json:"logs"`
-
 	UpdatedAt string `json:"updated_at"`
-
 	Files []GeoRuleFile `json:"files"`
 }
 
 type RulesMeta struct {
 	TotalRules int `json:"total_rules"`
-
 	Version string `json:"version"`
-
 	UpdatedAt string `json:"updated_at"`
-
 	RecentLogs []string `json:"recent_logs"`
 }
 
 type ruleItemDef struct {
 	Name string
-
 	Filename string
-
 	URL string
-
 	Category string
-
 	Description string
-
 	Engine string
-
 	Group string
 }
 
@@ -4244,27 +3027,16 @@ var allGeoRuleDefs = func() []ruleItemDef {
 }()
 
 func formatBytes(b int64) string {
-
 	const unit = 1024
-
 	if b < unit {
-
 		return fmt.Sprintf("%d B", b)
-
 	}
-
 	div, exp := int64(unit), 0
-
 	for n := b / unit; n >= unit; n /= unit {
-
 		div *= unit
-
 		exp++
-
 	}
-
 	return fmt.Sprintf("%.2f %cB", float64(b)/float64(div), "KMGTPE"[exp])
-
 }
 
 type localGeoSnapshot struct {
@@ -4320,14 +3092,12 @@ func (m *Manager) readLocalGeoSnapshot() localGeoSnapshot {
 		RuleCount:      0,
 		RecentLogs:     make([]string, 0),
 	}
-
 	var newestMod time.Time
 	trackNewest := func(t time.Time) {
 		if t.After(newestMod) {
 			newestMod = t
 		}
 	}
-
 	// 1. Inspect GeoIP files (GeoIP.dat / geoip.metadb / Country.mmdb)
 	var newestGeoIP time.Time
 	for _, name := range []string{"GeoIP.dat", "geoip.metadb", "Country.mmdb"} {
@@ -4343,7 +3113,6 @@ func (m *Manager) readLocalGeoSnapshot() localGeoSnapshot {
 		snap.GeoIPDate = newestGeoIP.Format("2006-01-02")
 		snap.GeoIPUpdated = newestGeoIP.Format("2006-01-02 15:04:05")
 	}
-
 	// 2. Inspect GeoSite files (geosite.dat / GeoSite.dat)
 	var newestGeoSite time.Time
 	for _, name := range []string{"geosite.dat", "GeoSite.dat"} {
@@ -4359,7 +3128,6 @@ func (m *Manager) readLocalGeoSnapshot() localGeoSnapshot {
 		snap.GeoSiteDate = newestGeoSite.Format("2006-01-02")
 		snap.GeoSiteUpdated = newestGeoSite.Format("2006-01-02 15:04:05")
 	}
-
 	// 3. Inspect etc/rules/ directory for actual rule-set files and entries
 	rulesDir := filepath.Join(etcDir, "rules")
 	plainEntries := 0
@@ -4384,7 +3152,6 @@ func (m *Manager) readLocalGeoSnapshot() localGeoSnapshot {
 			}
 		}
 	}
-
 	// 4. Read etc/rules_meta.json if present (authoritative synced count & version)
 	if data, err := os.ReadFile(filepath.Join(etcDir, "rules_meta.json")); err == nil {
 		var meta RulesMeta
@@ -4403,7 +3170,6 @@ func (m *Manager) readLocalGeoSnapshot() localGeoSnapshot {
 			}
 		}
 	}
-
 	// 5. Fallback to actual local file counts / modification dates when rules_meta.json is absent
 	if snap.RuleCount == 0 {
 		if plainEntries > 0 {
@@ -4418,7 +3184,6 @@ func (m *Manager) readLocalGeoSnapshot() localGeoSnapshot {
 	if snap.LastUpdated == "--" && !newestMod.IsZero() {
 		snap.LastUpdated = newestMod.Format("2006-01-02 15:04:05")
 	}
-
 	return snap
 }
 
@@ -4430,10 +3195,8 @@ func (m *Manager) GetGeoDataStatus() *GeoDataStatus {
 	lastErr := m.lastGeoError
 	lastRes := m.lastGeoResult
 	m.mu.Unlock()
-
 	snap := m.readLocalGeoSnapshot()
 	etcDir := snap.EtcDir
-
 	st := &GeoDataStatus{
 		TotalRules:     snap.RuleCount,
 		Version:        snap.Version,
@@ -4455,7 +3218,6 @@ func (m *Manager) GetGeoDataStatus() *GeoDataStatus {
 	if st.GeoSiteSize > 0 {
 		st.GeoSiteSizeStr = formatBytes(st.GeoSiteSize)
 	}
-
 	// Inspect each rule file
 	installedCount := 0
 	for _, def := range allGeoRuleDefs {
@@ -4480,26 +3242,21 @@ func (m *Manager) GetGeoDataStatus() *GeoDataStatus {
 		}
 		st.Files = append(st.Files, rf)
 	}
-
 	st.RulesCount = len(allGeoRuleDefs)
 	st.FilesCount = installedCount
-
 	m.mu.Lock()
 	cachedGeoVer := m.cachedLatestGeoVer
 	cachedGeoRules := m.cachedLatestGeoRules
 	m.mu.Unlock()
-
 	st.LatestVersion = cachedGeoVer
 	if st.LatestVersion == "" {
 		st.LatestVersion = st.Version
 	}
-
 	if cachedGeoVer != "" && cachedGeoVer != "--" && st.Version != "" && st.Version != "--" && cachedGeoVer > st.Version {
 		st.HasUpdate = true
 	} else if cachedGeoRules > 0 && st.TotalRules > 0 && cachedGeoRules != st.TotalRules {
 		st.HasUpdate = true
 	}
-
 	return st
 }
 
@@ -4507,7 +3264,6 @@ func (m *Manager) GetGeoDataStatus() *GeoDataStatus {
 
 func (m *Manager) CheckGeoDataUpdate() (bool, string, int) {
 	totalRules, ruleVer := m.fetch217HeidaiMeta()
-
 	m.mu.Lock()
 	if ruleVer != "" && ruleVer != "--" {
 		m.cachedLatestGeoVer = ruleVer
@@ -4516,7 +3272,6 @@ func (m *Manager) CheckGeoDataUpdate() (bool, string, int) {
 		m.cachedLatestGeoRules = totalRules
 	}
 	m.mu.Unlock()
-
 	st := m.GetGeoDataStatus()
 	hasUpdate := false
 	if ruleVer != "" && ruleVer != "--" && st.Version != "" && st.Version != "--" && ruleVer > st.Version {
@@ -4524,7 +3279,6 @@ func (m *Manager) CheckGeoDataUpdate() (bool, string, int) {
 	} else if totalRules > 0 && st.TotalRules > 0 && totalRules != st.TotalRules {
 		hasUpdate = true
 	}
-
 	return hasUpdate, ruleVer, totalRules
 }
 
@@ -4536,9 +3290,7 @@ func (m *Manager) fetch217HeidaiMeta() (int, string) {
 		"https://gcore.jsdelivr.net/gh/217heidai/adblockfilters@main/rules/adblockmihomo.yaml",
 		"https://raw.githubusercontent.com/217heidai/adblockfilters/main/rules/adblockmihomo.yaml",
 	}
-
 	client := &http.Client{Timeout: 6 * time.Second}
-
 	for _, u := range urls {
 		targetURL := m.optimizeURL(u)
 		req, err := http.NewRequest(http.MethodGet, targetURL, nil)
@@ -4547,7 +3299,6 @@ func (m *Manager) fetch217HeidaiMeta() (int, string) {
 		}
 		req.Header.Set("Range", "bytes=0-2048")
 		req.Header.Set("User-Agent", "CubeX-Gateway/1.5")
-
 		resp, err := client.Do(req)
 		if err != nil {
 			continue
@@ -4557,7 +3308,6 @@ func (m *Manager) fetch217HeidaiMeta() (int, string) {
 		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 			continue
 		}
-
 		content := string(body)
 		totalRules := 0
 		version := ""
@@ -4572,7 +3322,6 @@ func (m *Manager) fetch217HeidaiMeta() (int, string) {
 				version = strings.TrimSpace(strings.TrimPrefix(line, "# Version:"))
 			}
 		}
-
 		if totalRules > 0 {
 			if version == "" {
 				version = time.Now().Format("20060102")
@@ -4580,7 +3329,6 @@ func (m *Manager) fetch217HeidaiMeta() (int, string) {
 			return totalRules, version
 		}
 	}
-
 	snap := m.readLocalGeoSnapshot()
 	return snap.RuleCount, snap.Version
 }
@@ -4636,71 +3384,40 @@ func (m *Manager) executeGeoDataUpdateLocked(ctx context.Context, reloadCoreFn f
 		m.lastGeoResult = finalRes
 		m.mu.Unlock()
 	}()
-
 	res := &GeoUpdateResult{
-
 		Success: false,
-
 		Logs: make([]string, 0),
-
 		Files: make([]GeoRuleFile, 0),
 	}
-
 	etcDir := m.resolveEtcDir()
-
 	rulesDir := filepath.Join(etcDir, "rules")
-
 	_ = os.MkdirAll(rulesDir, 0755)
-
 	// Step 1: Probe 217heidai upstream metadata
-
 	totalRules, ruleVer := m.fetch217HeidaiMeta()
-
 	res.TotalRules = totalRules
-
 	res.Version = ruleVer
-
 	res.Logs = append(res.Logs, fmt.Sprintf("📡 连线 217heidai 权威规则源成功 (版本: %s, 规则总计: %d 条)", ruleVer, totalRules))
-
 	// Step 2: Download queue
-
 	type downloadJob struct {
 		def ruleItemDef
-
 		dest string
 	}
-
 	jobs := make(chan downloadJob, len(allGeoRuleDefs))
-
 	for _, def := range allGeoRuleDefs {
-
 		jobs <- downloadJob{
-
 			def: def,
-
 			dest: filepath.Join(etcDir, def.Filename),
 		}
-
 	}
-
 	close(jobs)
-
 	var wg sync.WaitGroup
-
 	var mu sync.Mutex
-
 	successCount := 0
-
 	workerCount := 5
-
 	for w := 0; w < workerCount; w++ {
-
 		wg.Add(1)
-
 		go func() {
-
 			defer wg.Done()
-
 			for job := range jobs {
 				if ctx.Err() != nil {
 					mu.Lock()
@@ -4708,59 +3425,32 @@ func (m *Manager) executeGeoDataUpdateLocked(ctx context.Context, reloadCoreFn f
 					mu.Unlock()
 					continue
 				}
-
 				tmpPath := job.dest + ".tmp"
-
 				targetURL := m.optimizeURL(job.def.URL)
-
 				if err := m.downloadFileContext(ctx, targetURL, tmpPath); err != nil {
-
 					mu.Lock()
-
 					res.Logs = append(res.Logs, fmt.Sprintf("⚠️ %s 同步失败: %v", job.def.Name, err))
-
 					mu.Unlock()
-
 					_ = os.Remove(tmpPath)
-
 					continue
-
 				}
-
 				_ = os.Rename(tmpPath, job.dest)
-
 				fi, statErr := os.Stat(job.dest)
-
 				sizeStr := ""
-
 				if statErr == nil {
-
 					sizeStr = formatBytes(fi.Size())
-
 				}
-
 				mu.Lock()
-
 				successCount++
-
 				res.Logs = append(res.Logs, fmt.Sprintf("✅ %s (%s) 已同步", job.def.Name, sizeStr))
-
 				mu.Unlock()
-
 			}
-
 		}()
-
 	}
-
 	wg.Wait()
-
 	nowStr := time.Now().Format("2006-01-02 15:04:05")
-
 	res.FilesUpdated = successCount
-
 	res.UpdatedAt = nowStr
-
 	if successCount > 0 {
 		if ruleVer == "" || ruleVer == "--" {
 			ruleVer = time.Now().Format("20060102")
@@ -4775,35 +3465,19 @@ func (m *Manager) executeGeoDataUpdateLocked(ctx context.Context, reloadCoreFn f
 		if metaBytes, err := json.MarshalIndent(meta, "", "  "); err == nil {
 			_ = os.WriteFile(filepath.Join(etcDir, "rules_meta.json"), metaBytes, 0644)
 		}
-
 		res.Success = true
-
 		if reloadCoreFn != nil {
-
 			if err := reloadCoreFn(); err != nil {
-
 				res.Logs = append(res.Logs, fmt.Sprintf("⚠️ 路由内核热重载提示: %v", err))
-
 			} else {
-
 				res.Logs = append(res.Logs, "✨ 路由内核已热重载最新 Geo 数据库与 217heidai 规则体系！")
-
 			}
-
 		}
-
 	} else {
-
 		return res, fmt.Errorf("所有规则数据包下载均未成功，请检查外网连接或代理节点状态")
-
 	}
-
 	// Update live status for response
-
 	st := m.GetGeoDataStatus()
-
 	res.Files = st.Files
-
 	return res, nil
-
 }

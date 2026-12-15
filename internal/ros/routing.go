@@ -64,7 +64,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 	rosConnected, rosVersion := m.checkROSConnection()
 	rosCfg := m.GetConfig()
 	cubexIP := m.GetOutboundIP()
-
 	report := &InspectionReport{
 		Connected:  rosConnected,
 		ROSHost:    rosCfg["host"],
@@ -74,7 +73,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 		AllOK:      true,
 		Items:      make([]CheckItem, 0),
 	}
-
 	if !rosConnected {
 		report.AllOK = false
 		report.Items = append(report.Items, CheckItem{
@@ -87,33 +85,27 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 		})
 		return report, nil
 	}
-
 	// Fetch RouterOS resources
 	var routes []map[string]any
 	if data, err := m.QueryROS("/ip/route"); err == nil {
 		_ = json.Unmarshal(data, &routes)
 	}
-
 	var filters []map[string]any
 	if data, err := m.QueryROS("/ip/firewall/filter"); err == nil {
 		_ = json.Unmarshal(data, &filters)
 	}
-
 	var mangles []map[string]any
 	if data, err := m.QueryROS("/ip/firewall/mangle"); err == nil {
 		_ = json.Unmarshal(data, &mangles)
 	}
-
 	var nats []map[string]any
 	if data, err := m.QueryROS("/ip/firewall/nat"); err == nil {
 		_ = json.Unmarshal(data, &nats)
 	}
-
 	var tables []map[string]any
 	if data, err := m.QueryROS("/routing/table"); err == nil {
 		_ = json.Unmarshal(data, &tables)
 	}
-
 	// 1. Check /routing/table (table cubex, plus legacy micube / table-cubex-8228)
 	tableOK := false
 	var tableVal string
@@ -151,7 +143,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "点击下方「一键自动配置」即可自动创建 /routing/table add name=cubex fib",
 		})
 	}
-
 	// 2. Check /ip/route (default route in table cubex / legacy tables pointing to targetIP)
 	routeOK := false
 	var routeVal string
@@ -185,7 +176,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "点击下方「一键自动配置」自动下发默认分流网关",
 		})
 	}
-
 	// 3. Check /ip/route (Fake-IP route 198.18.0.0/16 pointing to cubexIP and NO stale ECMP conflicts)
 	fakeIPRouteCount := 0
 	fakeIPCorrect := false
@@ -244,7 +234,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "点击下方「一键自动配置」自动创建 Fake-IP 静态回指路由",
 		})
 	}
-
 	// 4. Check FastTrack Compatibility (/ip/firewall/filter action=fasttrack-connection)
 	fastTrackFound := false
 	for _, f := range filters {
@@ -280,7 +269,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "建议在防火墙放行 FastTrack 规则以获取千兆全速硬件吞吐",
 		})
 	}
-
 	// 5. Check Forward Filter Drop Rules and CubeX Accept Rules
 	hasForwardDrop := false
 	hasForwardAcceptCubeX := false
@@ -319,7 +307,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "点击下方「一键自动配置」即可在 Drop 规则之前放行发往 CubeX 的 Forward 流量",
 		})
 	}
-
 	// 6. Check /ip/firewall/address-list (CUBEX_BYPASS, LAN_SUBNET)
 	bypassOK := false
 	lanOK := false
@@ -359,7 +346,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "必须配置 CUBEX_BYPASS 白名单排除 CubeX 容器 IP",
 		})
 	}
-
 	// 7. Check /ip/firewall/mangle (mark-routing new-routing-mark=micube)
 	// 7. Check /ip/firewall/mangle (mark-routing new-routing-mark=micube)
 	mangleOK := false
@@ -394,7 +380,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "已支持同网段任意 IP 作为网关与 DNS",
 		})
 	}
-
 	// 8. Check /ip/firewall/nat (DNS redirect dst-port=53 to MiCubeIP)
 	natOK := false
 	for _, n := range nats {
@@ -428,7 +413,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "已支持同网段任意 IP 作为网关与 DNS",
 		})
 	}
-
 	// 9. Check Anti-Block & MSS Clamping (/ip/firewall/mangle)
 	hasMSSClampCheck := false
 	for _, mg := range mangles {
@@ -458,7 +442,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "点击「一键自动配置」即可自动注入 TCP MSS Clamping 极速转发规则",
 		})
 	}
-
 	// 10. Check Netwatch HA Failover (/tool/netwatch)
 	var nwFound bool
 	var nwStatus string
@@ -498,7 +481,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "点击下方「一键自动配置」即可自动注入 3 秒极速心跳逃生探针",
 		})
 	}
-
 	// 11. Check /ip/settings send-redirects (防同网段二层三角路由 TCP 停顿)
 	sendRedirectsOK := false
 	if sData, err := m.QueryROS("/ip/settings"); err == nil {
@@ -529,7 +511,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "点击下方「一键自动配置」即可自动关闭 ICMP 重定向",
 		})
 	}
-
 	// 12. Check /ipv6/nd (advertise-dns=no 防运营商 IPv6 DNS 劫持与泄露)
 	ipv6NDHasLeakRisk := false
 	ipv6NDConfigured := false
@@ -579,7 +560,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "防泄露状态极佳",
 		})
 	}
-
 	// 13. Check /ipv6/firewall/filter (放行合法 IPv6 互联网流量 + 精准阻断外部 IPv6 53/853 DNS 侧漏)
 	has2000Reject := false
 	hasDNSLeakBlock := false
@@ -631,7 +611,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "可点击下方「一键自动配置」补充 IPv6 53/853 防侧漏规则",
 		})
 	}
-
 	// 13b. Check /ipv6/address for stale/invalid legacy CubeX-managed entries (e.g. missing CubeX-IPv6-Pool)
 	staleV6AddrCount := 0
 	v6PoolSet, v6PoolOK := m.queryROSIPv6PoolSet()
@@ -665,7 +644,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "状态健康",
 		})
 	}
-
 	// 14. Check Container Restart Policy & Memory Limits (restart-policy=on-failure, memory-high=256M)
 	containerRestartOK := true
 	containerMemLimitOK := true
@@ -717,7 +695,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			})
 		}
 	}
-
 	// 14. RouterOS 7.25+ VETH Bridge Port Trusted & DAI Defense
 	vethTrusted := false
 	hasVETHPort := false
@@ -767,7 +744,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "点击一键配置自动将 veth-cubex 标记为 trusted=true / trusted-arp=true",
 		})
 	}
-
 	// 15. Check RouterOS v7 Multi-WAN Routing Rules (/routing/rule) & PCC Mangle Exempt
 	hasRoutingRuleFakeIP := false
 	hasRoutingRuleHost := false
@@ -791,7 +767,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			}
 		}
 	}
-
 	hasManglePCCExempt := false
 	for _, mg := range mangles {
 		chain, _ := mg["chain"].(string)
@@ -806,7 +781,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			}
 		}
 	}
-
 	if (hasRoutingRuleFakeIP && hasRoutingRuleHost) || hasManglePCCExempt {
 		report.Items = append(report.Items, CheckItem{
 			Key:     "multi_wan_pcc",
@@ -826,7 +800,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 			Advice:  "点击下方「一键自动配置」即可自动注入 RouterOS v7 多 WAN 策略路由防劫持规则",
 		})
 	}
-
 	report.Items = append(report.Items, CheckItem{
 		Key:     "legacy_residues",
 		Name:    "历史旧版残留扫描",
@@ -835,7 +808,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 		Details: "RouterOS 系统干净无残留，完全遵循净室自研合规标准。",
 		Advice:  "无需调整",
 	})
-
 	return report, nil
 }
 
@@ -843,7 +815,6 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 func (m *Manager) ApplyRouting(targetIP string) (*ApplyResult, error) {
 	m.routingMu.Lock()
 	defer m.routingMu.Unlock()
-
 	if _, err := m.QueryROS("/system/resource"); err != nil {
 		return nil, fmt.Errorf("无法连接或鉴权 RouterOS REST API: %w", err)
 	}
@@ -857,13 +828,11 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 	if targetIP == "" || net.ParseIP(targetIP) == nil || net.ParseIP(targetIP).To4() == nil {
 		targetIP = m.GetOutboundIP()
 	}
-
 	res := &ApplyResult{
 		Success: true,
 		Actions: make([]string, 0),
 		Errors:  make([]string, 0),
 	}
-
 	// 1. Ensure /routing/table: Standard cubex (fib=true) with automatic migration from legacy micube / table-cubex-8228
 	targetTableName := "cubex"
 	hasCubexTable := false
@@ -901,7 +870,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 	} else {
 		res.Actions = append(res.Actions, "策略路由表 /routing/table cubex 正常就绪")
 	}
-
 	// 2. Ensure /ip/route: dst=0.0.0.0/0 gateway=targetIP routing-table=targetTableName
 	defaultRouteExists := false
 	var existingDefaultRouteID string
@@ -939,7 +907,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 		})
 		res.Actions = append(res.Actions, fmt.Sprintf("已更新现有策略路由网关为 %s", targetIP))
 	}
-
 	// 2a. Atomically clean legacy mangle rules, routes, and tables (micube / table-cubex-8228) BEFORE deleting tables
 	// Deleting /routing/table first causes RouterOS to turn mangle new-routing-mark into orphan "*hex" IDs (e.g. "*400").
 	legacyNames := make([]string, 0, len(legacyTables))
@@ -970,7 +937,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			res.Actions = append(res.Actions, fmt.Sprintf("已平滑完成 RouterOS 策略路由表热迁移（旧 %s 表已无缝升级为标准 cubex）", lt.name))
 		}
 	}
-
 	// 2b. Clean up conflicting / stale Fake-IP routes (198.18.0.0/15) and ensure single valid route to targetIP
 	hasCorrectFakeIPRoute := false
 	hasBlackholeRoute := false
@@ -1026,7 +992,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 		}
 		res.Actions = append(res.Actions, fmt.Sprintf("Fake-IP 回指路由 (198.18.0.0/15 -> %s, check-gateway=ping) 正常就绪", targetIP))
 	}
-
 	// 2b-2. Ensure Blackhole route for Fake-IP (distance=200) to prevent leaking to WAN/Modem on failover
 	if !hasBlackholeRoute {
 		bhPayload := map[string]any{
@@ -1041,7 +1006,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 	} else {
 		res.Actions = append(res.Actions, "Fake-IP 黑洞防外泄兜底路由 (198.18.0.0/15 blackhole distance=200) 正常就绪")
 	}
-
 	// 2b-3. Ensure RouterOS v7 Multi-WAN Routing Rules (/routing/rule) to prevent PCC/NTH multi-WAN hijack
 	if rRuleData, err := m.QueryROS("/routing/rule"); err == nil {
 		var rRules []map[string]any
@@ -1082,13 +1046,11 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			}
 		}
 	}
-
 	// 2c. Ensure /ip/settings: send-redirects=no (消除同网段旁路二层三角路由 TCP 停顿与卡顿重传)
 	_, _ = m.PostROS("/ip/settings/set", map[string]any{
 		"send-redirects": "no",
 	})
 	res.Actions = append(res.Actions, "已确认关闭 RouterOS ICMP 重定向 (/ip/settings send-redirects=no，消除二层三角路由 TCP 停顿)")
-
 	// 3. Ensure /ip/firewall/address-list: MICUBE_BYPASS, LAN_SUBNET
 	existingLists := make(map[string]bool)
 	if data, err := m.QueryROS("/ip/firewall/address-list"); err == nil {
@@ -1098,7 +1060,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			existingLists[fmt.Sprintf("%v_%v", l["list"], l["address"])] = true
 		}
 	}
-
 	// Ensure CUBEX_BYPASS address list and migrate legacy MICUBE_BYPASS
 	if !existingLists[fmt.Sprintf("CUBEX_BYPASS_%s", targetIP)] {
 		_, err := m.PutROS("/ip/firewall/address-list", map[string]any{
@@ -1122,7 +1083,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			}
 		}
 	}
-
 	// Add LAN_SUBNET entries
 	lanSubnets := []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
 	for _, sub := range lanSubnets {
@@ -1135,26 +1095,22 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 		}
 	}
 	res.Actions = append(res.Actions, "已确认防死锁与内网清单 CUBEX_BYPASS / LAN_SUBNET")
-
 	// 4. Query filters for FastTrack and Forward checks
 	var existingFilters []map[string]any
 	if data, err := m.QueryROS("/ip/firewall/filter"); err == nil {
 		_ = json.Unmarshal(data, &existingFilters)
 	}
-
 	// 4b. Ensure FastTrack rule is configured to exclude CubeX AND placed before established accept
 	var fasttrackID string
 	var establishedID string
 	fasttrackIndex := -1
 	establishedIndex := -1
-
 	for idx, f := range existingFilters {
 		action, _ := f["action"].(string)
 		chain, _ := f["chain"].(string)
 		connState, _ := f["connection-state"].(string)
 		comment, _ := f["comment"].(string)
 		id, _ := f[".id"].(string)
-
 		if chain == "forward" {
 			if action == "fasttrack-connection" && id != "" {
 				fasttrackID = id
@@ -1168,7 +1124,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			}
 		}
 	}
-
 	if fasttrackID != "" {
 		patchPayload := map[string]any{
 			"src-address": "",
@@ -1176,7 +1131,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			"comment":     "FastTrack Full Hardware Acceleration",
 		}
 		_ = m.PatchROS("/ip/firewall/filter/"+fasttrackID, patchPayload)
-
 		if establishedID != "" && establishedIndex != -1 && fasttrackIndex > establishedIndex {
 			_, _ = m.PostROS("/ip/firewall/filter/move", map[string]any{
 				"numbers":     fasttrackID,
@@ -1187,20 +1141,17 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			res.Actions = append(res.Actions, "FastTrack 规则已配置旁路由排除白名单且位置正确")
 		}
 	}
-
 	// 4c. Ensure Forward chain accept rules for CubeX before FastTrack and Drop rules
 	var forwardDropID string
 	hasInboundAccept := false
 	hasOutboundAccept := false
 	hasFakeIPAccept := false
-
 	for _, f := range existingFilters {
 		chain, _ := f["chain"].(string)
 		action, _ := f["action"].(string)
 		dstAddr, _ := f["dst-address"].(string)
 		srcAddr, _ := f["src-address"].(string)
 		id, _ := f[".id"].(string)
-
 		if chain == "forward" {
 			if action == "drop" && forwardDropID == "" {
 				forwardDropID = id
@@ -1221,12 +1172,10 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			}
 		}
 	}
-
 	targetPlaceBefore := forwardDropID
 	if fasttrackID != "" {
 		targetPlaceBefore = fasttrackID
 	}
-
 	if targetPlaceBefore != "" {
 		if !hasInboundAccept {
 			_, _ = m.PutROS("/ip/firewall/filter", map[string]any{
@@ -1259,7 +1208,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			res.Actions = append(res.Actions, "已在防火墙 FastTrack/Drop 前优先添加 Fake-IP 极速直通规则")
 		}
 	}
-
 	// 5. Ensure Subnet-Wide Gateway & DNS Freedom (Clean up intrusive global Mangle & DNS Hijacks)
 	var existingMangles []map[string]any
 	if data, err := m.QueryROS("/ip/firewall/mangle"); err == nil {
@@ -1276,7 +1224,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 		}
 		existingMangles = kept
 	}
-
 	// 5-pcc. Ensure Multi-WAN PCC Exemption in Mangle (/ip/firewall/mangle)
 	hasMangleFakeIPAccept := false
 	hasMangleHostAccept := false
@@ -1287,10 +1234,8 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 		comment, _ := mg["comment"].(string)
 		id, _ := mg[".id"].(string)
 		disabled, _ := mg["disabled"].(bool)
-
 		isFakeIPMatch := (chain == "prerouting" && action == "accept" && dstAddr == "198.18.0.0/15") || strings.Contains(comment, "CubeX-PCC-Exempt-FakeIP")
 		isHostMatch := (chain == "prerouting" && action == "accept" && (dstAddr == targetIP || dstAddr == targetIP+"/32")) || strings.Contains(comment, "CubeX-PCC-Exempt-Host")
-
 		if isFakeIPMatch {
 			hasMangleFakeIPAccept = true
 			if disabled && id != "" {
@@ -1330,7 +1275,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			res.Actions = append(res.Actions, fmt.Sprintf("已在 Mangle 链首部注入网关 %s PCC 放行规则", targetIP))
 		}
 	}
-
 		// 5. Ensure RouterOS Native DNS & Subnet-Adaptive DHCP Architecture (网关与DNS留主路由 + 0秒逃生)
 	// 5a. Set RouterOS DNS servers to targetIP with allow remote requests
 	_, _ = m.PostROS("/ip/dns/set", map[string]any{
@@ -1338,7 +1282,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 		"servers":               targetIP,
 	})
 	_, _ = m.PostROS("/ip/dns/cache/flush", map[string]any{})
-
 	// 5b. Subnet-Adaptive DHCP networks check:
 	// 严格遵循零硬编码与用户网段保护原则：
 	// 只有当 DHCP 的 gateway 或 dns-server 被错误地指向了 CubeX 旁路由自身 (targetIP) 时，
@@ -1364,7 +1307,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 					}
 				}
 			}
-
 			for _, dn := range dhcpNets {
 				dnID, _ := dn[".id"].(string)
 				currDNS, _ := dn["dns-server"].(string)
@@ -1373,14 +1315,12 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 				if dnID == "" {
 					continue
 				}
-
 				// 仅当 gateway 或 dns-server 错误指向旁路由自身 targetIP 时才需要自愈重置
 				needFixGW := (currGW == targetIP)
 				needFixDNS := (currDNS == targetIP)
 				if !needFixGW && !needFixDNS {
 					continue
 				}
-
 				// 动态确定当前 DHCP 子网对应的主路由真实 IP
 				var subnetRouterIP string
 				_, dhcpSubnet, parseErr := net.ParseCIDR(dnAddr)
@@ -1407,11 +1347,9 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 						}
 					}
 				}
-
 				if subnetRouterIP == "" {
 					continue
 				}
-
 				patchMap := make(map[string]any)
 				if needFixGW {
 					patchMap["gateway"] = subnetRouterIP
@@ -1419,7 +1357,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 				if needFixDNS {
 					patchMap["dns-server"] = subnetRouterIP
 				}
-
 				if len(patchMap) > 0 {
 					_ = m.PatchROS("/ip/dhcp-server/network/"+dnID, patchMap)
 					res.Actions = append(res.Actions, fmt.Sprintf("已优化 DHCP 网络 (%s)：网关/DNS 自动校准为主路由当前网段接口 (%s)，杜绝关机全网瘫痪", dnAddr, subnetRouterIP))
@@ -1427,7 +1364,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			}
 		}
 	}
-
 	// 5c. Strictly Purge Intrusive DNS Hijack NAT rules to guarantee Main Router Zero Downtime
 	var existingNats []map[string]any
 	if data, err := m.QueryROS("/ip/firewall/nat"); err == nil {
@@ -1443,7 +1379,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 		}
 	}
 	res.Actions = append(res.Actions, "已固化主路由原生安全防线：杜绝强制 DNS 劫持，主路由自身解析永不断网")
-
 	// 5d. Ensure Non-Intrusive DNS Redirect for Accelerated Clients Only (cubex-clients)
 	// 针对电视等终端固件暗中注入备份 DNS (如 TCL 自动注入 223.5.5.5) 的情况，仅对加速清单内终端发往外部的 DNS 进行 redirect 本地重定向
 	hasClientDNSRedirectUDP := false
@@ -1481,7 +1416,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			"comment":          "CubeX-Client-DNS-Redirect",
 		})
 	}
-
 	// 5e. Ensure DoT (853) Blocking for Accelerated Clients (cubex-clients)
 	// 封堵智能电视/手机通过 DoT (223.5.5.5:853 / 8.8.8.8:853) 绕过 DNS 拦截再次获取污染假 IPv6
 	hasBlockDoTTCP := false
@@ -1521,7 +1455,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 		})
 	}
 	res.Actions = append(res.Actions, "已注入 DoT 853 端口秒级拦截规则 (杜绝智能电视通过加密 DNS 绕过)")
-
 	// 6. Anti-Block & Ultra-Low Latency Suite:
 	// 6a. Inject TCP MSS Clamping to prevent fragmentation blackholes (消除 IP 分片黑洞，降低 20% 握手延迟，杜绝 GFW 分片特征重组审计)
 	hasMSSClamping := false
@@ -1549,7 +1482,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 	} else {
 		res.Actions = append(res.Actions, "TCP MSS Clamping 规则已生效 (保持最佳 MTU/MSS 传输性能与抗封锁能力)")
 	}
-
 	// 6b. Purge 2000::/3 Reject & Inject IPv6 DNS Leak Mitigation (放行合法 IPv6 互联网访问，精准拦截外部 IPv6 53/853 DNS 侧漏)
 	if ipv6Filters, err := m.QueryROS("/ipv6/firewall/filter"); err == nil {
 		var v6Rules []map[string]any
@@ -1567,7 +1499,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 				}
 			}
 		}
-
 		// 2. Inject precise IPv6 DNS leak protection (Block UDP 53, TCP 53, TCP 853 forward to public IPv6)
 		hasUDP53Block := false
 		hasTCP53Block := false
@@ -1623,7 +1554,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			res.Actions = append(res.Actions, "已注入 IPv6 防泄露规则 (拦截客户端通过 IPv6 DoT 853 绕过分流)")
 		}
 	}
-
 	// 6b-2. Enforce RouterOS IPv6 Neighbor Discovery (ND) DNS Protection (advertise-dns=no)
 	// 掐死运营商 IPv6 DNS 广播，防止终端设备绕过旁路由 DNS 解析（微创仅关闭 advertise-dns，不改动其他 ND 标记）
 	if ndData, err := m.QueryROS("/ipv6/nd"); err == nil {
@@ -1643,7 +1573,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			}
 		}
 	}
-
 	// 6c. Inject Netwatch HA Auto-Failover Probe (v10.1.1 端到端合成 DNS 哨兵 + ROS v7.4+ 原生 http-get 探测，v7.1-7.3 自动兼容回退)
 	_, rosVer := m.checkROSConnection()
 	wantHTTPGet := SupportsNetwatchHTTPGet(rosVer)
@@ -1674,7 +1603,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 	}
 	upScript := BuildNetwatchUpScript(targetIP, 2026)
 	downScript := BuildNetwatchDownScript(targetIP, 2026, "223.5.5.5,119.29.29.29", 4)
-
 	if !hasValidNetwatch {
 		nwPayload, usedHTTPGet := BuildNetwatchPayload(targetIP, 2026, rosVer, downScript, upScript)
 		if _, err := m.PutROS("/tool/netwatch", nwPayload); err == nil {
@@ -1713,7 +1641,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 		}
 		res.Actions = append(res.Actions, fmt.Sprintf("Netwatch 端到端合成 DNS 哨兵已就绪 (%s:2026 · /api/v1/health/dataplane + health.cubex.local)", targetIP))
 	}
-
 	// 7. Clean up Stale Non-FIB Tables & Inactive NAT rules
 	for _, n := range existingNats {
 		comment, _ := n["comment"].(string)
@@ -1723,7 +1650,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			res.Actions = append(res.Actions, "已清理失效端口映射规则: "+comment)
 		}
 	}
-
 	// 8. Clean up WireGuard Filter Rules, Interfaces, and IP pools from RouterOS
 	for _, f := range existingFilters {
 		comment, _ := f["comment"].(string)
@@ -1758,7 +1684,6 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			}
 		}
 	}
-
 	// 9. Auto-enforce Container restart-policy=on-failure and memory limits (memory-high=256M memory-max=384M)
 	if cData, err := m.QueryROS("/container"); err == nil {
 		var containers []map[string]any
@@ -1786,21 +1711,18 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			}
 		}
 	}
-
 	// 14. Ensure RouterOS 7.25+ VETH Bridge Port Trusted (DAI Ready)
 	if restored, desc := m.EnsureBridgeDAIProtection(targetIP); restored {
 		res.Actions = append(res.Actions, "已自动为 veth-cubex 桥接端口标记 trusted=true 与 trusted-arp=true 信任标志 (ROS 7.25 DAI 防误杀)")
 	} else {
 		res.Actions = append(res.Actions, desc)
 	}
-
 	if len(res.Errors) > 0 {
 		res.Success = false
 		res.Message = fmt.Sprintf("配置完成但存在 %d 项需注意，详见日志", len(res.Errors))
 	} else {
 		res.Message = "RouterOS 防火墙、策略路由与 FastTrack 规则已重新校准并生效。"
 	}
-
 	return res, nil
 }
 
@@ -1825,7 +1747,6 @@ func isLegacyRoutingMangle(mg map[string]any, extraTableNames ...string) bool {
 	mark, _ := mg["new-routing-mark"].(string)
 	srcList, _ := mg["src-address-list"].(string)
 	comment, _ := mg["comment"].(string)
-
 	if mark == "micube" || mark == "table-cubex-8228" || isDanglingROSID(mark) {
 		return true
 	}
@@ -1852,7 +1773,6 @@ func (m *Manager) CleanRoutingRules() (*ApplyResult, error) {
 		Actions: make([]string, 0),
 		Errors:  make([]string, 0),
 	}
-
 	// 1. Remove Mangle rule with comment "CubeX Policy Routing" or legacy/dangling marks
 	if data, err := m.QueryROS("/ip/firewall/mangle"); err == nil {
 		var mangles []map[string]any
@@ -1867,7 +1787,6 @@ func (m *Manager) CleanRoutingRules() (*ApplyResult, error) {
 			}
 		}
 	}
-
 	// 2. Remove DNS redirect rules with comment "CubeX DNS UDP Hijack" / "CubeX DNS TCP Hijack"
 	if data, err := m.QueryROS("/ip/firewall/nat"); err == nil {
 		var nats []map[string]any
@@ -1882,7 +1801,6 @@ func (m *Manager) CleanRoutingRules() (*ApplyResult, error) {
 			}
 		}
 	}
-
 	// 3. Remove /routing/rule entries with comment containing "CubeX"
 	if data, err := m.QueryROS("/routing/rule"); err == nil {
 		var rules []map[string]any
@@ -1897,7 +1815,6 @@ func (m *Manager) CleanRoutingRules() (*ApplyResult, error) {
 			}
 		}
 	}
-
 	res.Message = "🌾 已成功清理 Mangle 分流与 DNS 劫持规则！当前处于经典纯旁路由模式，同号段任意网关与 DNS 下发完全自由连通！"
 	return res, nil
 }
@@ -1907,14 +1824,12 @@ func (m *Manager) CleanRoutingRules() (*ApplyResult, error) {
 func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 	m.routingMu.Lock()
 	defer m.routingMu.Unlock()
-
 	m.mu.RLock()
 	rosHost := strings.TrimSpace(m.config.Host)
 	m.mu.RUnlock()
 	if rosHost == "" {
 		return nil, fmt.Errorf("RouterOS 主路由未配置，无法执行旁路策略撤回")
 	}
-
 	if targetIP == "" || net.ParseIP(targetIP) == nil || net.ParseIP(targetIP).To4() == nil {
 		targetIP = m.GetOutboundIP()
 	}
@@ -1922,14 +1837,11 @@ func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 	if backupDNS == "" {
 		backupDNS = "223.5.5.5"
 	}
-
 	// Verify REST API connectivity before withdrawing rules
 	if _, err := m.QueryROS("/system/resource"); err != nil {
 		return nil, fmt.Errorf("无法连接 RouterOS REST API (%s): %w", rosHost, err)
 	}
-
 	logs := make([]string, 0, 12)
-
 	// 1. Remove Netwatch probes first so down/up scripts do not trigger mid-withdrawal
 	if data, err := m.QueryROS("/tool/netwatch"); err == nil {
 		var nwList []map[string]any
@@ -1949,7 +1861,6 @@ func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 			logs = append(logs, fmt.Sprintf("✓ [RouterOS] 已卸载 %d 条 CubeX Netwatch 毫秒逃生探针", removedNW))
 		}
 	}
-
 	// 2. Remove CubeX / Fake-IP routes before removing routing tables
 	if data, err := m.QueryROS("/ip/route"); err == nil {
 		var routes []map[string]any
@@ -1964,13 +1875,11 @@ func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 			dst := fmt.Sprintf("%v", r["dst-address"])
 			gw := fmt.Sprintf("%v", r["gateway"])
 			comm, _ := r["comment"].(string)
-
 			isCubexTable := table == "cubex" || table == "micube" || table == "table-cubex-8228"
 			isCubexComment := strings.Contains(comm, "CubeX") || strings.Contains(comm, "MiCube")
 			isFakeIPRoute := (table == "" || table == "main") &&
 				(dst == "198.18.0.0/15" || dst == "198.18.0.0/16" || dst == "198.19.0.0/16") &&
 				(isCubexComment || targetIP == "" || matchROSGateway(gw, targetIP))
-
 			if isCubexTable || isCubexComment || isFakeIPRoute {
 				if m.DeleteROS("/ip/route/"+id) == nil {
 					removedRoutes++
@@ -1981,7 +1890,6 @@ func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 			logs = append(logs, fmt.Sprintf("✓ [RouterOS] 已撤回 %d 条 CubeX 策略路由与 198.18.0.0/15 Fake-IP 回指/黑洞路由", removedRoutes))
 		}
 	}
-
 	// 2b. Remove CubeX / legacy / dangling Mangle rules BEFORE deleting /routing/table
 	// so RouterOS never converts active marks into orphan "*hex" references.
 	if data, err := m.QueryROS("/ip/firewall/mangle"); err == nil {
@@ -2002,7 +1910,6 @@ func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 			logs = append(logs, fmt.Sprintf("✓ [RouterOS] 已清理 %d 条 CubeX Mangle 放行与策略打标规则", removedMangle))
 		}
 	}
-
 	// 3. Remove /routing/table entries (cubex / micube / table-cubex-8228)
 	if data, err := m.QueryROS("/routing/table"); err == nil {
 		var tables []map[string]any
@@ -2017,7 +1924,6 @@ func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 			}
 		}
 	}
-
 	// 4. Remove /routing/rule Multi-WAN protection rules
 	if data, err := m.QueryROS("/routing/rule"); err == nil {
 		var rules []map[string]any
@@ -2038,9 +1944,7 @@ func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 			logs = append(logs, fmt.Sprintf("✓ [RouterOS] 已清理 %d 条 Multi-WAN 策略路由保护规则 (/routing/rule)", removedRules))
 		}
 	}
-
 	// 5. Remove CubeX NAT and Filter rules (preserving native FastTrack)
-
 	if data, err := m.QueryROS("/ip/firewall/nat"); err == nil {
 		var nats []map[string]any
 		_ = json.Unmarshal(data, &nats)
@@ -2058,7 +1962,6 @@ func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 			logs = append(logs, fmt.Sprintf("✓ [RouterOS] 已清理 %d 条 CubeX NAT / DNS 重定向规则", removedNAT))
 		}
 	}
-
 	if data, err := m.QueryROS("/ip/firewall/filter"); err == nil {
 		var filters []map[string]any
 		_ = json.Unmarshal(data, &filters)
@@ -2077,7 +1980,6 @@ func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 			logs = append(logs, fmt.Sprintf("✓ [RouterOS] 已清理 %d 条 CubeX 防火墙 Forward / DoT 拦截规则", removedFilter))
 		}
 	}
-
 	// 6. Remove CubeX address-list entries
 	if data, err := m.QueryROS("/ip/firewall/address-list"); err == nil {
 		var lists []map[string]any
@@ -2102,7 +2004,6 @@ func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 			logs = append(logs, fmt.Sprintf("✓ [RouterOS] 已清理 %d 条 CUBEX_BYPASS / LAN_SUBNET / cubex-clients 地址清单", removedAddr))
 		}
 	}
-
 	// 7. Remove IPv6 firewall filter & mangle rules created by CubeX, plus any legacy CubeX-managed IPv6 address/dhcp-client entries
 	for _, v6Path := range []string{"/ipv6/firewall/filter", "/ipv6/firewall/mangle"} {
 		if data, err := m.QueryROS(v6Path); err == nil {
@@ -2131,7 +2032,6 @@ func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 			logs = append(logs, fmt.Sprintf("✓ [RouterOS] 已清理 %d 条 CubeX 托管的 /ipv6/dhcp-client 条目（不影响用户自建 IPv6）", removedV6DC))
 		}
 	}
-
 	// 8. Restore RouterOS DNS servers & flush cache
 	restoreDNS := true
 	if dnsData, err := m.QueryROS("/ip/dns"); err == nil {
@@ -2148,7 +2048,6 @@ func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 		_, _ = m.PostROS("/ip/dns/cache/flush", map[string]any{})
 		logs = append(logs, fmt.Sprintf("✓ [RouterOS] 已恢复主路由 DNS 上游为 %s 并刷新 DNS 缓存", backupDNS))
 	}
-
 	// 9. Restore any DHCP network entries that still point to targetIP
 	if targetIP != "" {
 		if dhcpData, err := m.QueryROS("/ip/dhcp-server/network"); err == nil {
@@ -2159,7 +2058,6 @@ func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 				if addrData, aErr := m.QueryROS("/ip/address"); aErr == nil {
 					_ = json.Unmarshal(addrData, &rosAddrs)
 				}
-
 				for _, dn := range dhcpNets {
 					dnID, _ := dn[".id"].(string)
 					currDNS, _ := dn["dns-server"].(string)
@@ -2198,17 +2096,14 @@ func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 			}
 		}
 	}
-
 	if purged := m.PurgeStaleFakeIPConnections(); purged > 0 {
 		logs = append(logs, fmt.Sprintf("✓ [RouterOS] 已清理 %d 条残留 Fake-IP 连接跟踪会话", purged))
 	}
-
 	if len(logs) == 0 {
 		logs = append(logs, "✓ [RouterOS] 巡检完成，主路由当前无待撤回的 CubeX 旁路策略与路由规则")
 	} else {
 		logs = append(logs, "[RouterOS] 旁路策略、路由表与 DNS 已对称撤回完毕，主路由恢复原生直连状态")
 	}
-
 	return logs, nil
 }
 
@@ -2288,24 +2183,20 @@ func (m *Manager) PurgeStaleFakeIPConnections() int {
 func (m *Manager) CleanAndReapplyRouting(targetIP string) (*ApplyResult, error) {
 	m.routingMu.Lock()
 	defer m.routingMu.Unlock()
-
 	if _, err := m.QueryROS("/system/resource"); err != nil {
 		return nil, fmt.Errorf("无法连接或鉴权 RouterOS REST API，已中止清理以防策略半残留: %w", err)
 	}
-
 	if targetIP == "" || net.ParseIP(targetIP) == nil || net.ParseIP(targetIP).To4() == nil {
 		targetIP = m.GetOutboundIP()
 	}
 	if targetIP == "" || net.ParseIP(targetIP) == nil || net.ParseIP(targetIP).To4() == nil {
 		targetIP = m.GetOutboundIP()
 	}
-
 	res := &ApplyResult{
 		Success: true,
 		Actions: make([]string, 0),
 		Errors:  make([]string, 0),
 	}
-
 	// 1. Clean Mangle rules (any with micube / table-cubex-8228 / dangling *hex mark or CubeX/MiCube)
 	if data, err := m.QueryROS("/ip/firewall/mangle"); err == nil {
 		var mangles []map[string]any
@@ -2320,7 +2211,6 @@ func (m *Manager) CleanAndReapplyRouting(targetIP string) (*ApplyResult, error) 
 			}
 		}
 	}
-
 	// 2. Clean DNS nat hijack rules (keep healthy active CubeX rules pointing to targetIP to prevent DNS teardown race)
 	if data, err := m.QueryROS("/ip/firewall/nat"); err == nil {
 		var nats []map[string]any
@@ -2342,12 +2232,10 @@ func (m *Manager) CleanAndReapplyRouting(targetIP string) (*ApplyResult, error) 
 			}
 		}
 	}
-
 	// 3. Clean conflicting / stale Fake-IP routes
 	if purgedRoutes := m.PurgeConflictingFakeIPRoutes(targetIP); purgedRoutes > 0 {
 		res.Actions = append(res.Actions, fmt.Sprintf("已自动清理 %d 条失效/冲突 Fake-IP 回指路由 (确保 100%% 指向当前容器)", purgedRoutes))
 	}
-
 	// 3b. Clean stale Fake-IP connections in RouterOS connection tracking table (prevent missing fakeip record loop)
 	if data, err := m.QueryROS("/ip/firewall/connection"); err == nil {
 		var conns []map[string]any
@@ -2366,7 +2254,6 @@ func (m *Manager) CleanAndReapplyRouting(targetIP string) (*ApplyResult, error) 
 			res.Actions = append(res.Actions, fmt.Sprintf("已清理 RouterOS 连接跟踪表中 %d 条残留 Fake-IP 僵尸连接", purged))
 		}
 	}
-
 	// 3c. Clean legacy invalid/orphan CubeX IPv6 address & non-bound DHCPv6 client entries
 	if removedV6Addr, removedV6DC, keptBoundDC := m.cleanupLegacyCubexIPv6(false); removedV6Addr > 0 || removedV6DC > 0 || keptBoundDC > 0 {
 		if removedV6Addr > 0 {
@@ -2379,7 +2266,6 @@ func (m *Manager) CleanAndReapplyRouting(targetIP string) (*ApplyResult, error) 
 			res.Actions = append(res.Actions, fmt.Sprintf("检测到 %d 条历史 CubeX DHCPv6 客户端处于正常 bound 态，已保留不中断现有 IPv6", keptBoundDC))
 		}
 	}
-
 	// 4. Now perform full pristine reconfiguration
 	applyRes, err := m.applyRoutingLocked(targetIP)
 	if err != nil {
@@ -2391,7 +2277,6 @@ func (m *Manager) CleanAndReapplyRouting(targetIP string) (*ApplyResult, error) 
 			res.Errors = append(res.Errors, applyRes.Errors...)
 		}
 	}
-
 	if len(res.Errors) > 0 {
 		res.Success = false
 		res.Message = "⚠️ RouterOS 防火墙全量配置部分项目完成，存在部分提示。"
@@ -2399,7 +2284,6 @@ func (m *Manager) CleanAndReapplyRouting(targetIP string) (*ApplyResult, error) 
 		res.Success = true
 		res.Message = "RouterOS 防火墙已深度清理并重新校准，局域网设备可正常分流。"
 	}
-
 	return res, nil
 }
 
@@ -2411,57 +2295,44 @@ func (m *Manager) GenerateWinBoxScript(targetIP string) string {
 	if targetIP == "" {
 		targetIP = m.GetOutboundIP()
 	}
-
 	var sb strings.Builder
 	sb.WriteString("# ==============================================================================\n")
 	sb.WriteString("# CubeX RouterOS v7 防火墙、策略路由、FastTrack兼容性与严格防 DNS 泄露脚本\n")
 	sb.WriteString(fmt.Sprintf("# 旁路由目标 IP: %s\n", targetIP))
 	sb.WriteString("# ==============================================================================\n\n")
-
 	sb.WriteString("# 0. 关闭 ICMP 重定向 (彻底消除同网段二层三角路由导致的 TCP 停顿与丢包)\n")
 	sb.WriteString("/ip/settings/set send-redirects=no\n\n")
-
 	sb.WriteString("# 1. 清理旧版冲突与残留 Fake-IP 路由并注入 RFC 2544 完整网段 (198.18.0.0/15)\n")
 	sb.WriteString(fmt.Sprintf("/ip/route remove [find (dst-address=\"198.18.0.0/16\" or dst-address=\"198.18.0.0/15\") and gateway!=\"%s\" and comment!=\"CubeX-FakeIP-Blackhole\"]\n", targetIP))
 	sb.WriteString(fmt.Sprintf("/ip/route add dst-address=198.18.0.0/15 gateway=%s check-gateway=ping distance=1 comment=\"CubeX-FakeIP-Backtrack\"\n", targetIP))
 	sb.WriteString("# 1b. 注入 Fake-IP 黑洞防外泄兜底路由 (distance=200，当旁路由容器启闭或心跳失联时，绝对杜绝 Fake-IP 逃逸至光猫/外网导致 SSL 证书报错)\n")
 	sb.WriteString(":if ([:len [/ip route find dst-address=\"198.18.0.0/15\" and comment=\"CubeX-FakeIP-Blackhole\"]] = 0) do={ /ip route add dst-address=198.18.0.0/15 blackhole distance=200 comment=\"CubeX-FakeIP-Blackhole\" }\n\n")
-
 	sb.WriteString("# 2. 创建专用策略路由表 (FIB 转发)\n")
 	sb.WriteString("/routing/table add name=cubex fib\n\n")
-
 	sb.WriteString("# 3. 添加默认出国网关路由至 cubex 路由表\n")
 	sb.WriteString(fmt.Sprintf("/ip/route add dst-address=0.0.0.0/0 gateway=%s routing-table=cubex comment=\"CubeX Gateway Route\"\n\n", targetIP))
-
 	sb.WriteString("# 4. 配置内网与旁路防死锁地址列表 (极为关键，杜绝自发循环死锁)\n")
 	sb.WriteString(fmt.Sprintf("/ip/firewall/address-list add list=CUBEX_BYPASS address=%s comment=\"CubeX Self Outbound Bypass\"\n", targetIP))
 	sb.WriteString("/ip/firewall/address-list add list=LAN_SUBNET address=10.0.0.0/8 comment=\"Local LAN Subnet\"\n")
 	sb.WriteString("/ip/firewall/address-list add list=LAN_SUBNET address=172.16.0.0/12 comment=\"Local LAN Subnet\"\n")
 	sb.WriteString("/ip/firewall/address-list add list=LAN_SUBNET address=192.168.0.0/16 comment=\"Local LAN Subnet\"\n\n")
-
 	sb.WriteString("# 5. 调整 FastTrack 硬件加速规则排除旁路由 (防止 TCP 握手异常与断流)\n")
 	sb.WriteString("/ip/firewall/filter set [find action=fasttrack-connection] !src-address !dst-address comment=\"FastTrack Full Hardware Acceleration\"\n\n")
-
 	sb.WriteString("# 6. 在防火墙 Forward 丢弃规则前放行发往 CubeX 的跨端口转发流量\n")
 	sb.WriteString(fmt.Sprintf("/ip/firewall/filter add chain=forward action=accept dst-address=%s place-before=[find action=drop and chain=forward] comment=\"CubeX Inbound Forward Accept\"\n", targetIP))
 	sb.WriteString(fmt.Sprintf("/ip/firewall/filter add chain=forward action=accept src-address=%s place-before=[find action=drop and chain=forward] comment=\"CubeX Outbound Forward Accept\"\n", targetIP))
 	sb.WriteString("/ip/firewall/filter add chain=forward action=accept dst-address=198.18.0.0/15 place-before=[find action=drop and chain=forward] comment=\"CubeX Fake-IP Forward Accept\"\n\n")
-
 	sb.WriteString("# 7. Mangle 策略分流打标 (终端出国流量标记至 cubex 路由表)\n")
 	sb.WriteString("/ip/firewall/mangle add chain=prerouting src-address-list=!CUBEX_BYPASS dst-address-list=!LAN_SUBNET dst-address-type=!local action=mark-routing new-routing-mark=cubex passthrough=yes comment=\"CubeX Policy Routing\"\n\n")
-
 	sb.WriteString("# 8. 严格防 DNS 泄露与原生 DNS 联动架构 (DNS 指向 CubeX 极速解析，绝不破坏物理主网)\n")
 	sb.WriteString(fmt.Sprintf("/ip/dns/set allow-remote-requests=yes servers=%s\n", targetIP))
 	sb.WriteString("/ip/dns/cache/flush\n\n")
-
 	sb.WriteString("# 8b. 防恶意/私有 DoT 侧漏阻断 (阻断外发 TCP/UDP 853，防止终端绕过 Fake-IP 进行直连明文/私有探测)\n")
 	sb.WriteString("/ip/firewall/filter remove [find comment~\"CubeX Block DoT\"]\n")
 	sb.WriteString("/ip/firewall/filter add chain=forward src-address-list=!CUBEX_BYPASS protocol=tcp dst-port=853 action=reject reject-with=tcp-reset comment=\"CubeX Block DoT TCP\"\n")
 	sb.WriteString("/ip/firewall/filter add chain=forward src-address-list=!CUBEX_BYPASS protocol=udp dst-port=853 action=reject reject-with=icmp-network-unreachable comment=\"CubeX Block DoT UDP\"\n\n")
-
 	sb.WriteString("# 9. 注入抗封锁与极限延迟优化: TCP MSS Clamping (消除 IP 分片黑洞，握手延迟降低 20%，杜绝 GFW 分片重组探测)\n")
 	sb.WriteString("/ip/firewall/mangle add chain=forward protocol=tcp tcp-flags=syn tcp-mss=1401-65535 action=change-mss new-mss=clamp-to-pmtu comment=\"CubeX Anti-Block TCP MSS Clamping\"\n\n")
-
 	sb.WriteString("# 10. IPv6 防 DNS 泄露加固（零侵入：不强开全局 IPv6、不改动原有地址池，自动清理历史失效 CubeX IPv6 地址条目）\n")
 	sb.WriteString("/ipv6 address remove [find (comment=\"CubeX LAN IPv6\" or from-pool=\"CubeX-IPv6-Pool\") and invalid=yes]\n")
 	sb.WriteString("/ipv6 nd set [find default=yes] advertise-dns=no\n")
@@ -2471,17 +2342,14 @@ func (m *Manager) GenerateWinBoxScript(targetIP string) string {
 	sb.WriteString("/ipv6 firewall filter add chain=forward protocol=udp dst-port=53 action=reject reject-with=icmp-admin-prohibited comment=\"CubeX Block Rogue IPv6 DNS UDP\"\n")
 	sb.WriteString("/ipv6 firewall filter add chain=forward protocol=tcp dst-port=53 action=reject reject-with=tcp-reset comment=\"CubeX Block Rogue IPv6 DNS TCP\"\n")
 	sb.WriteString("/ipv6 firewall filter add chain=forward protocol=tcp dst-port=853 action=reject reject-with=tcp-reset comment=\"CubeX Block Rogue IPv6 DoT 853\"\n\n")
-
 	sb.WriteString("# 11. 注入 Netwatch 端到端合成 DNS 真活性哨兵 (ROS v7.4+ 优先 http-get 直探 /api/v1/health/dataplane，旧版自动回退)\n")
 	sb.WriteString("/tool/netwatch remove [find comment~\"CubeX\"]\n")
 	downScriptEsc := escapeROSQuotedString(BuildNetwatchDownScript(targetIP, 2026, "223.5.5.5,119.29.29.29", 4))
 	upScriptEsc := escapeROSQuotedString(BuildNetwatchUpScript(targetIP, 2026))
 	sb.WriteString(fmt.Sprintf(":do { /tool/netwatch add host=%s port=2026 type=http-get http-status-min=200 http-status-max=299 interval=3s timeout=1500ms comment=\"CubeX-HA-Failover\" down-script=\"%s\" up-script=\"%s\" } on-error={ /tool/netwatch add host=%s port=2026 type=tcp-conn interval=2s timeout=1s comment=\"CubeX-HA-Failover\" down-script=\"%s\" up-script=\"%s\" }\n\n", targetIP, downScriptEsc, upScriptEsc, targetIP, downScriptEsc, upScriptEsc))
-
 	sb.WriteString(":put \"==========================================================\"\n")
 	sb.WriteString(":put \"✅ CubeX RouterOS 防火墙与策略路由已全自动配置完毕！\"\n")
 	sb.WriteString(":put \"==========================================================\"\n")
-
 	return sb.String()
 }
 
@@ -2624,7 +2492,6 @@ func isActiveGlobalIPv6Address(a map[string]any) bool {
 // When removeAll is true (RemoveBypass), all CubeX-managed entries are removed cleanly while leaving user-owned entries intact.
 func (m *Manager) cleanupLegacyCubexIPv6(removeAll bool) (removedAddrs, removedClients, keptBoundClients int) {
 	poolSet, poolQueryOK := m.queryROSIPv6PoolSet()
-
 	if addrData, err := m.QueryROS("/ipv6/address"); err == nil {
 		var addrList []map[string]any
 		if json.Unmarshal(addrData, &addrList) == nil {
@@ -2641,7 +2508,6 @@ func (m *Manager) cleanupLegacyCubexIPv6(removeAll bool) (removedAddrs, removedC
 			}
 		}
 	}
-
 	if dcData, err := m.QueryROS("/ipv6/dhcp-client"); err == nil {
 		var dcList []map[string]any
 		if json.Unmarshal(dcData, &dcList) == nil {
@@ -2667,7 +2533,6 @@ func (m *Manager) cleanupLegacyCubexIPv6(removeAll bool) (removedAddrs, removedC
 			}
 		}
 	}
-
 	return removedAddrs, removedClients, keptBoundClients
 }
 
@@ -2679,7 +2544,6 @@ func (m *Manager) SetupIPv6DualStack(_ string) (*ApplyResult, error) {
 		Actions: make([]string, 0),
 		Errors:  make([]string, 0),
 	}
-
 	// 0. Clean any stale/invalid legacy CubeX-managed IPv6 address or non-bound DHCPv6 client first
 	removedAddrs, removedClients, keptBoundClients := m.cleanupLegacyCubexIPv6(false)
 	if removedAddrs > 0 {
@@ -2691,14 +2555,12 @@ func (m *Manager) SetupIPv6DualStack(_ string) (*ApplyResult, error) {
 	if keptBoundClients > 0 {
 		res.Actions = append(res.Actions, fmt.Sprintf("检测到 %d 条历史 CubeX DHCPv6 客户端正在正常分配前缀 (bound)，已保留以免中断现有 IPv6", keptBoundClients))
 	}
-
 	// 1. Respect RouterOS global IPv6 switch — never force-enable IPv6 when host has disabled it
 	if m.isROSIPv6GloballyDisabled() {
 		res.Actions = append(res.Actions, "检测到主路由当前未开启 IPv6 (disable-ipv6=yes)，已保留原状，不强开全局 IPv6 也不注入地址池")
 		res.Message = "✅ 主路由未启用 IPv6，已保留原状并完成历史失效项检查"
 		return res, nil
 	}
-
 	// 2. Read-only topology inspection (never create /ipv6/dhcp-client or /ipv6/address)
 	hasGlobalLANAddr := false
 	if addrData, err := m.QueryROS("/ipv6/address"); err == nil {
@@ -2721,7 +2583,6 @@ func (m *Manager) SetupIPv6DualStack(_ string) (*ApplyResult, error) {
 	default:
 		res.Actions = append(res.Actions, "主路由暂未获取到可用 IPv6 前缀池，已跳过地址分配，仅启用防 IPv6 DNS 泄露保护")
 	}
-
 	// 3. Lock /ipv6/nd: advertise-dns=no (minimal patch, never touch hop-limit or other-configuration)
 	if ndData, err := m.QueryROS("/ipv6/nd"); err == nil {
 		var ndList []map[string]any
@@ -2753,7 +2614,6 @@ func (m *Manager) SetupIPv6DualStack(_ string) (*ApplyResult, error) {
 			}
 		}
 	}
-
 	// 4. IPv6 防 DNS 侧漏加固: 清理历史 2000::/3 全局阻断并确保拦截客户端外发 53/853 DNS
 	if fData, err := m.QueryROS("/ipv6/firewall/filter"); err == nil {
 		var fList []map[string]any
@@ -2772,13 +2632,11 @@ func (m *Manager) SetupIPv6DualStack(_ string) (*ApplyResult, error) {
 					}
 				}
 			}
-
 			if deletedOld {
 				if refData, refErr := m.QueryROS("/ipv6/firewall/filter"); refErr == nil {
 					_ = json.Unmarshal(refData, &fList)
 				}
 			}
-
 			hasUDP53Block := false
 			hasTCP53Block := false
 			hasDoTBlock := false
@@ -2850,7 +2708,6 @@ func (m *Manager) SetupIPv6DualStack(_ string) (*ApplyResult, error) {
 			}
 		}
 	}
-
 	if len(res.Errors) > 0 {
 		res.Success = false
 		res.Message = "⚠️ RouterOS IPv6 防 DNS 泄露加固完成，部分项目有提示"
@@ -3111,7 +2968,6 @@ func (m *Manager) EnsureBridgeDAIProtection(targetIP string) (bool, string) {
 	if targetIP == "" || net.ParseIP(targetIP) == nil || net.ParseIP(targetIP).To4() == nil {
 		targetIP = m.GetOutboundIP()
 	}
-
 	pData, err := m.QueryROS("/interface/bridge/port")
 	if err != nil {
 		return false, "failed to query /interface/bridge/port"
@@ -3120,7 +2976,6 @@ func (m *Manager) EnsureBridgeDAIProtection(targetIP string) (bool, string) {
 	if err := json.Unmarshal(pData, &ports); err != nil {
 		return false, "failed to parse /interface/bridge/port"
 	}
-
 	restored := false
 	for _, p := range ports {
 		iface, _ := p["interface"].(string)
@@ -3140,7 +2995,6 @@ func (m *Manager) EnsureBridgeDAIProtection(targetIP string) (bool, string) {
 			}
 		}
 	}
-
 	return restored, "ROS 7.25 DAI 防护就绪 · veth 端口自动信任完毕"
 }
 

@@ -62,17 +62,13 @@ type connDelta struct {
 // MonthlyLedger 纯 Go 轻量、极简、无 CGO 依赖的当月代理出站累计流量账本
 type MonthlyLedger struct {
 	dataDir string
-
 	uplink   atomic.Uint64
 	downlink atomic.Uint64
-
 	monthMu   sync.RWMutex
 	currMonth string
 	lastReset int64
-
 	connMu    sync.Mutex
 	connBytes map[string]connDelta
-
 	timeNow  func() time.Time
 	stopCh   chan struct{}
 	done     chan struct{}
@@ -94,19 +90,15 @@ func NewMonthlyLedger(workDir string) *MonthlyLedger {
 		connBytes: make(map[string]connDelta, 256),
 		stopCh:    make(chan struct{}),
 	}
-
 	n := l.now()
 	l.currMonth = fmt.Sprintf("%04d-%02d", n.Year(), int(n.Month()))
 	l.lastReset = n.Unix()
-
 	if workDir != "" {
 		l.dataDir = config.ResolveStorageLayout(workDir).DataDir
 		l.loadFromDisk(filepath.Join(workDir, "data"))
 	}
-
 	// 启动后台 1 分钟低频跨月巡检与 5 分钟定时刷盘协程
 	go l.backgroundWorker()
-
 	return l
 }
 
@@ -132,16 +124,13 @@ func (l *MonthlyLedger) loadFromDisk(legacyDir string) {
 	if rec.YearMonth == "" {
 		return
 	}
-
 	now := l.now()
 	l.monthMu.Lock()
 	defer l.monthMu.Unlock()
-
 	l.currMonth = rec.YearMonth
 	l.lastReset = rec.LastReset
 	l.uplink.Store(rec.Uplink)
 	l.downlink.Store(rec.Downlink)
-
 	// 动态检测是否停机跨月（跨入每月 1 日 00:00:00），若跨月自动清零并归档
 	l.checkMonthRolloverLocked(now)
 }
@@ -154,12 +143,10 @@ func (l *MonthlyLedger) checkMonthRolloverLocked(now time.Time) bool {
 	if l.currMonth == currentMonthStr {
 		return false
 	}
-
 	// 发生自然月轮转 (每月 1 日 00:00:00 起新账期)
 	oldMonth := l.currMonth
 	oldUp := l.uplink.Load()
 	oldDown := l.downlink.Load()
-
 	// 1. 自动归档旧月历史记录至 data/traffic_history_YYYY-MM.json，保障账目可追溯
 	if l.dataDir != "" && oldMonth != "" && (oldUp > 0 || oldDown > 0) {
 		historyRec := MonthlyRecord{
@@ -175,18 +162,15 @@ func (l *MonthlyLedger) checkMonthRolloverLocked(now time.Time) bool {
 			_ = schema.WriteFileAtomicSecure(histFile, histData)
 		}
 	}
-
 	// 2. 原生重置当月账本计数器为 0
 	l.currMonth = currentMonthStr
 	l.lastReset = now.Unix()
 	l.uplink.Store(0)
 	l.downlink.Store(0)
-
 	// 3. 重置连接差值映射，防止老月份连接的差值跨月误加
 	l.connMu.Lock()
 	l.connBytes = make(map[string]connDelta, 256)
 	l.connMu.Unlock()
-
 	// 4. 立即将新月份初态 (0 流量) 原子持久化到 traffic_monthly.json
 	_ = l.saveToDiskLocked()
 	return true
@@ -214,30 +198,24 @@ func (l *MonthlyLedger) ProcessConnections(conns []ConnectionMeta) {
 	if len(conns) == 0 {
 		return
 	}
-
 	// 跨月平滑重置检查 (每月 1 日 00:00:00 自动清零)
 	now := l.now()
 	l.monthMu.Lock()
 	l.checkMonthRolloverLocked(now)
 	l.monthMu.Unlock()
-
 	var batchUp uint64
 	var batchDown uint64
-
 	l.connMu.Lock()
 	activeSet := make(map[string]struct{}, len(conns))
-
 	for _, c := range conns {
 		if c.ID == "" {
 			continue
 		}
 		activeSet[c.ID] = struct{}{}
-
 		// 剥离 DIRECT 和 REJECT 出站
 		if !isProxyChain(c.Chains) {
 			continue
 		}
-
 		prev, exists := l.connBytes[c.ID]
 		if !exists {
 			// 新连接：首次计入当前的 upload 与 download
@@ -259,7 +237,6 @@ func (l *MonthlyLedger) ProcessConnections(conns []ConnectionMeta) {
 			l.connBytes[c.ID] = connDelta{lastUp: c.Upload, lastDown: c.Download}
 		}
 	}
-
 	// 清理已关闭连接，防止活跃映射泄漏
 	for id := range l.connBytes {
 		if _, stillAlive := activeSet[id]; !stillAlive {
@@ -267,7 +244,6 @@ func (l *MonthlyLedger) ProcessConnections(conns []ConnectionMeta) {
 		}
 	}
 	l.connMu.Unlock()
-
 	// 原子无锁累加当月上行与下行流量
 	if batchUp > 0 {
 		l.uplink.Add(batchUp)
@@ -286,9 +262,7 @@ func (l *MonthlyLedger) GetMonthlySummary() MonthlySummary {
 	up := l.uplink.Load()
 	down := l.downlink.Load()
 	l.monthMu.Unlock()
-
 	total := up + down
-
 	return MonthlySummary{
 		YearMonth:     m,
 		Uplink:        up,
@@ -315,7 +289,6 @@ func (l *MonthlyLedger) saveToDiskLocked() error {
 	}
 	up := l.uplink.Load()
 	down := l.downlink.Load()
-
 	rec := MonthlyRecord{
 		YearMonth: l.currMonth,
 		Uplink:    up,
@@ -324,12 +297,10 @@ func (l *MonthlyLedger) saveToDiskLocked() error {
 		LastReset: l.lastReset,
 		UpdatedAt: l.now().Unix(),
 	}
-
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err
 	}
-
 	return schema.WriteFileAtomicSecure(filepath.Join(l.dataDir, "traffic_monthly.json"), data)
 }
 
@@ -339,7 +310,6 @@ func (l *MonthlyLedger) backgroundWorker() {
 	ticker := time.NewTicker(1 * time.Minute)
 	defer ticker.Stop()
 	flushTicks := 0
-
 	for {
 		select {
 		case <-ticker.C:

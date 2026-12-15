@@ -70,15 +70,12 @@ func BuildAtomicNftScript(spec FastPathSpec) string {
 	if spec.BypassMark == 0 {
 		spec.BypassMark = 0x1ed4
 	}
-
 	lanV4 := SanitizeCIDRs(defaultLANSubnets(spec.CustomLANSubnets), false)
 	cnV4 := SanitizeCIDRs(spec.CNIPv4CIDRs, false)
-
 	cnElemBlock := ""
 	if len(cnV4) > 0 {
 		cnElemBlock = "elements = { " + strings.Join(cnV4, ", ") + " }"
 	}
-
 	ipv6GuardRule := ""
 	if spec.BlockIPv6AAAA {
 		// 放行 IPv6 链路本地 (fe80::/10) 与唯一本地 (fc00::/7) 流量，阻断公网 IPv6 直连绕过代理与 IPv6 DoT 逃逸
@@ -86,7 +83,6 @@ func BuildAtomicNftScript(spec FastPathSpec) string {
         ip6 daddr { fe80::/10, fc00::/7, ::1/128, ff00::/8 } return
         meta l4proto { tcp, udp } th dport { 53, 853 } meta nfproto ipv6 reject`
 	}
-
 	return fmt.Sprintf(`table inet cubex_symbiotic
 delete table inet cubex_symbiotic
 

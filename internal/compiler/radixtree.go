@@ -34,13 +34,11 @@ func (t *CompactDomainTrie) Insert(domain string, isSuffix bool, target string) 
 	if domain == "" {
 		return false
 	}
-
 	parts := strings.Split(domain, ".")
 	// Reverse parts for suffix matching (e.g. ["google", "com"] -> ["com", "google"])
 	for i, j := 0, len(parts)-1; i < j; i, j = i+1, j-1 {
 		parts[i], parts[j] = parts[j], parts[i]
 	}
-
 	curr := t.root
 	for _, part := range parts {
 		// If an existing ancestor node is already a suffix with the exact same target,
@@ -48,7 +46,6 @@ func (t *CompactDomainTrie) Insert(domain string, isSuffix bool, target string) 
 		if curr.isSuffix && curr.target == target {
 			return false
 		}
-
 		child, exists := curr.children[part]
 		if !exists {
 			child = &CompactDomainNode{
@@ -58,12 +55,10 @@ func (t *CompactDomainTrie) Insert(domain string, isSuffix bool, target string) 
 		}
 		curr = child
 	}
-
 	// If current node is already marked as a suffix with identical target, return false
 	if curr.isSuffix && curr.target == target {
 		return false
 	}
-
 	// If we are now inserting a SUFFIX, any existing children with the same target become redundant
 	// and should be pruned to shrink memory.
 	if isSuffix {
@@ -74,7 +69,6 @@ func (t *CompactDomainTrie) Insert(domain string, isSuffix bool, target string) 
 	} else if !curr.isSuffix {
 		curr.target = target
 	}
-
 	return true
 }
 
@@ -121,33 +115,27 @@ func (t *CompactCIDRTree) InsertCIDR(cidrStr, target string) bool {
 	if ip4 == nil {
 		return true // Skip IPv6 bitwise tree for now, keep as-is
 	}
-
 	ones, bits := ipnet.Mask.Size()
 	if bits != 32 {
 		return true // IPv4-mapped IPv6 CIDR (bits=128): skip radix pruning and keep rule intact
 	}
-
 	curr := t.root
 	for i := 0; i < ones; i++ {
 		// If ancestor already covers this range with the same target, this CIDR is redundant
 		if curr.isCover && curr.target == target {
 			return false
 		}
-
 		byteIdx := i / 8
 		bitIdx := 7 - (i % 8)
 		bit := (ip4[byteIdx] >> bitIdx) & 1
-
 		if curr.children[bit] == nil {
 			curr.children[bit] = &CIDRNode{}
 		}
 		curr = curr.children[bit]
 	}
-
 	if curr.isCover && curr.target == target {
 		return false
 	}
-
 	curr.isCover = true
 	curr.target = target
 	// Prune any sub-CIDRs underneath with identical target
@@ -157,7 +145,6 @@ func (t *CompactCIDRTree) InsertCIDR(cidrStr, target string) bool {
 	if curr.children[1] != nil && curr.children[1].target == target {
 		curr.children[1] = nil
 	}
-
 	return true
 }
 
@@ -175,45 +162,38 @@ func OptimizeMihomoRules(rules []string) ([]string, RuleOptimizationStats) {
 	domainTrie := NewCompactDomainTrie()
 	cidrTrie := NewCompactCIDRTree()
 	seenExact := make(map[string]bool)
-
 	var optimized []string
 	stats := RuleOptimizationStats{
 		OriginalCount: len(rules),
 	}
-
 	for _, line := range rules {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-
 		// Fast exact duplicate suppression
 		if seenExact[trimmed] {
 			stats.PrunedCount++
 			continue
 		}
-
 		parts := strings.Split(trimmed, ",")
 		if len(parts) < 2 {
 			optimized = append(optimized, trimmed)
 			seenExact[trimmed] = true
 			continue
 		}
-
 		// Extended options such as no-resolve change matching semantics.
 		if len(parts) != 3 {
 			seenExact[trimmed] = true
 			optimized = append(optimized, trimmed)
 			continue
 		}
-
 		ruleType := strings.ToUpper(strings.TrimSpace(parts[0]))
 		ruleVal := strings.TrimSpace(parts[1])
 		target := ""
 		if len(parts) >= 3 {
 			target = strings.TrimSpace(parts[2])
 		}
-
 		switch ruleType {
 		case "DOMAIN-SUFFIX":
 			if !domainTrie.Insert(ruleVal, true, target) {
@@ -233,16 +213,13 @@ func OptimizeMihomoRules(rules []string) ([]string, RuleOptimizationStats) {
 				}
 			}
 		}
-
 		seenExact[trimmed] = true
 		optimized = append(optimized, trimmed)
 	}
-
 	stats.OptimizedCount = len(optimized)
 	if stats.OriginalCount > 0 {
 		stats.CompressionPct = float64(stats.PrunedCount) / float64(stats.OriginalCount) * 100.0
 	}
-
 	return optimized, stats
 }
 
@@ -250,12 +227,10 @@ func OptimizeMihomoRules(rules []string) ([]string, RuleOptimizationStats) {
 func OptimizeSingboxRules(rules []map[string]any) ([]map[string]any, RuleOptimizationStats) {
 	domainTrie := NewCompactDomainTrie()
 	cidrTrie := NewCompactCIDRTree()
-
 	var optimized []map[string]any
 	stats := RuleOptimizationStats{
 		OriginalCount: len(rules),
 	}
-
 	for _, rule := range rules {
 		outbound, _ := rule["outbound"].(string)
 		// Only a single unconditional match field plus outbound is safe to compare globally.
@@ -300,11 +275,9 @@ func OptimizeSingboxRules(rules []map[string]any) ([]map[string]any, RuleOptimiz
 			optimized = append(optimized, map[string]any{field: kept, "outbound": outbound})
 		}
 	}
-
 	stats.OptimizedCount = len(optimized)
 	if stats.OriginalCount > 0 {
 		stats.CompressionPct = float64(stats.PrunedCount) / float64(stats.OriginalCount) * 100.0
 	}
-
 	return optimized, stats
 }

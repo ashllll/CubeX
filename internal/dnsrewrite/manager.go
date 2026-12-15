@@ -68,12 +68,10 @@ func NewManager(workDir string) *Manager {
 	dir := config.ResolveStorageLayout(workDir).DataDir
 	_ = os.MkdirAll(dir, 0755)
 	p := filepath.Join(dir, "dns_rewrite.json")
-
 	m := &Manager{
 		filePath: p,
 		cfg:      DefaultConfig(),
 	}
-
 	m.loadLocked()
 	return m
 }
@@ -169,11 +167,9 @@ func (m *Manager) AddRule(domain string, rType schema.DNSRewriteType, target, co
 	domain = strings.TrimSpace(strings.ToLower(domain))
 	target = strings.TrimSpace(target)
 	comment = strings.TrimSpace(comment)
-
 	if domain == "" || target == "" {
 		return nil, fmt.Errorf("domain and target cannot be empty")
 	}
-
 	// Auto detect type if not explicitly set
 	if rType == "" {
 		if net.ParseIP(target) != nil {
@@ -182,17 +178,14 @@ func (m *Manager) AddRule(domain string, rType schema.DNSRewriteType, target, co
 			rType = schema.DNSRewriteTypeCNAME
 		}
 	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	// Check duplicates
 	for _, r := range m.cfg.Rules {
 		if strings.EqualFold(r.Domain, domain) {
 			return nil, fmt.Errorf("rewrite rule for domain %s already exists", domain)
 		}
 	}
-
 	newRule := schema.DNSRewriteRule{
 		ID:        fmt.Sprintf("rw_%d", time.Now().UnixNano()),
 		Domain:    domain,
@@ -202,7 +195,6 @@ func (m *Manager) AddRule(domain string, rType schema.DNSRewriteType, target, co
 		Enabled:   true,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
-
 	m.cfg.Rules = append(m.cfg.Rules, newRule)
 	if err := m.saveLocked(); err != nil {
 		return nil, err
@@ -215,11 +207,9 @@ func (m *Manager) UpdateRule(id, domain string, rType schema.DNSRewriteType, tar
 	domain = strings.TrimSpace(strings.ToLower(domain))
 	target = strings.TrimSpace(target)
 	comment = strings.TrimSpace(comment)
-
 	if domain == "" || target == "" {
 		return fmt.Errorf("domain and target cannot be empty")
 	}
-
 	if rType == "" {
 		if net.ParseIP(target) != nil {
 			rType = schema.DNSRewriteTypeA
@@ -227,10 +217,8 @@ func (m *Manager) UpdateRule(id, domain string, rType schema.DNSRewriteType, tar
 			rType = schema.DNSRewriteTypeCNAME
 		}
 	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	found := false
 	for i := range m.cfg.Rules {
 		if m.cfg.Rules[i].ID == id {
@@ -249,11 +237,9 @@ func (m *Manager) UpdateRule(id, domain string, rType schema.DNSRewriteType, tar
 			break
 		}
 	}
-
 	if !found {
 		return fmt.Errorf("rule %s not found", id)
 	}
-
 	return m.saveLocked()
 }
 
@@ -261,7 +247,6 @@ func (m *Manager) UpdateRule(id, domain string, rType schema.DNSRewriteType, tar
 func (m *Manager) DeleteRule(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	idx := -1
 	for i, r := range m.cfg.Rules {
 		if r.ID == id {
@@ -272,7 +257,6 @@ func (m *Manager) DeleteRule(id string) error {
 	if idx == -1 {
 		return fmt.Errorf("rule %s not found", id)
 	}
-
 	m.cfg.Rules = append(m.cfg.Rules[:idx], m.cfg.Rules[idx+1:]...)
 	return m.saveLocked()
 }
@@ -281,7 +265,6 @@ func (m *Manager) DeleteRule(id string) error {
 func (m *Manager) ToggleRule(id string, enabled bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	found := false
 	for i := range m.cfg.Rules {
 		if m.cfg.Rules[i].ID == id {
@@ -300,7 +283,6 @@ func (m *Manager) ToggleRule(id string, enabled bool) error {
 func (m *Manager) ResetDefaults() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	m.cfg = DefaultConfig()
 	return m.saveLocked()
 }

@@ -59,23 +59,19 @@ func (r *Registry) ProbeAll(ctx context.Context, perProviderTimeout time.Duratio
 	if perProviderTimeout <= 0 {
 		perProviderTimeout = 5 * time.Second
 	}
-
 	r.mu.RLock()
 	list := make([]UpstreamProvider, 0, len(r.providers))
 	for _, p := range r.providers {
 		list = append(list, p)
 	}
 	r.mu.RUnlock()
-
 	report := &ProbeMatrixReport{
 		GeneratedAt: time.Now(),
 		Dimensions:  make(map[Dimension][]*VersionStatus, 4),
 		Errors:      make(map[string]string),
 	}
-
 	var resMu sync.Mutex
 	var wg sync.WaitGroup
-
 	for _, prov := range list {
 		wg.Add(1)
 		go func(p UpstreamProvider) {
@@ -86,10 +82,8 @@ func (r *Registry) ProbeAll(ctx context.Context, perProviderTimeout time.Duratio
 			case <-ctx.Done():
 				return
 			}
-
 			pCtx, cancel := context.WithTimeout(ctx, perProviderTimeout)
 			defer cancel()
-
 			status, err := p.Probe(pCtx)
 			resMu.Lock()
 			defer resMu.Unlock()
@@ -108,7 +102,6 @@ func (r *Registry) ProbeAll(ctx context.Context, perProviderTimeout time.Duratio
 		}(prov)
 	}
 	wg.Wait()
-
 	// Sort deterministic output for UI and test assertions
 	for dim := range report.Dimensions {
 		items := report.Dimensions[dim]
@@ -116,7 +109,6 @@ func (r *Registry) ProbeAll(ctx context.Context, perProviderTimeout time.Duratio
 			return items[i].ProviderID < items[j].ProviderID
 		})
 	}
-
 	return report
 }
 
@@ -126,13 +118,11 @@ func (r *Registry) UpgradeByID(ctx context.Context, providerID string) (*Upgrade
 		return nil, fmt.Errorf("another component upgrade is already in progress")
 	}
 	defer r.upgradeMu.Unlock()
-
 	r.mu.RLock()
 	prov, ok := r.providers[providerID]
 	r.mu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("upstream provider %q not registered", providerID)
 	}
-
 	return prov.Upgrade(ctx, r.installer)
 }

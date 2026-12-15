@@ -28,12 +28,10 @@ func configureAdaptiveMemoryLimit() int64 {
 		log.Printf("[Supervisor] Using preconfigured GOMEMLIMIT=%s (active=%d MiB)\n", envLimit, cur/(1024*1024))
 		return cur
 	}
-
 	// Base fallback: 24MiB default ceiling for cubexd control plane
 	limit := int64(24 * 1024 * 1024)
 	gcPercent := 40
 	totalMb := perf.DetectTotalRAMMb()
-
 	if totalMb <= 256 {
 		limit = 12 * 1024 * 1024 // 256M container: 12MiB
 		gcPercent = 20
@@ -47,7 +45,6 @@ func configureAdaptiveMemoryLimit() int64 {
 		limit = 24 * 1024 * 1024 // 2GB+ host: 24MiB keeps control plane minimal
 		gcPercent = 30
 	}
-
 	debug.SetMemoryLimit(limit)
 	debug.SetGCPercent(gcPercent)
 	log.Printf("[Supervisor] Adaptive GOMEMLIMIT configured: %d MiB (GCPercent=%d, DetectedRAM=%dMB)\n", limit/(1024*1024), gcPercent, totalMb)
@@ -56,18 +53,15 @@ func configureAdaptiveMemoryLimit() int64 {
 
 // safeRecover provides panic interception and stack tracing for all asynchronous goroutines.
 
-
 func bindWithFallback(initialAddr string) (net.Listener, string, error) {
 	ln, err := net.Listen("tcp", initialAddr)
 	if err == nil {
 		return ln, initialAddr, nil
 	}
-
 	errStr := strings.ToLower(err.Error())
 	if !strings.Contains(errStr, "address already in use") && !strings.Contains(errStr, "only one usage of each socket address") && !strings.Contains(errStr, "bind") {
 		return nil, initialAddr, err
 	}
-
 	// 重启瞬态退避窗口：等待旧进程释放套接字（最长 2s），避免 supervise-daemon / systemd 快速拉起时误判占用并漂移端口
 	for attempt := 0; attempt < 8; attempt++ {
 		time.Sleep(250 * time.Millisecond)
@@ -77,7 +71,6 @@ func bindWithFallback(initialAddr string) (net.Listener, string, error) {
 			err = retryErr
 		}
 	}
-
 	host, portStr, splitErr := net.SplitHostPort(initialAddr)
 	if splitErr != nil {
 		if strings.HasPrefix(initialAddr, ":") {
@@ -90,7 +83,6 @@ func bindWithFallback(initialAddr string) (net.Listener, string, error) {
 	if parseErr != nil {
 		return nil, initialAddr, err
 	}
-
 	log.Printf("⚠️ [端口占用自愈] 默认服务端口 %s 已被宿主其它应用占用，启动智能空闲端口探查...\n", initialAddr)
 	for nextPort := basePort + 1; nextPort <= basePort+10; nextPort++ {
 		candidateAddr := fmt.Sprintf(":%d", nextPort)
@@ -103,11 +95,8 @@ func bindWithFallback(initialAddr string) (net.Listener, string, error) {
 			return candidateLn, candidateAddr, nil
 		}
 	}
-
 	return nil, initialAddr, fmt.Errorf("端口 %s 及其后 10 个端口均已被占用: %w", initialAddr, err)
 }
-
-
 
 func configureDefaultTimezone() {
 	tz := strings.TrimSpace(os.Getenv("TZ"))
@@ -128,13 +117,16 @@ func main() {
 	configureDefaultTimezone()
 	startTime = time.Now()
 	configureAdaptiveMemoryLimit()
-
 	listenAddr := flag.String("listen", ":2026", "Listen address (e.g. :2026 or 0.0.0.0:2026)")
 	workDir := flag.String("dir", "", "Working directory (defaults to current dir, /app, or /opt/cubex)")
 	runMode := flag.String("mode", "", "Runtime mode: daemon (default) or deployer (standalone web deployment wizard)")
 	handoff := flag.Bool("handoff", false, "Receive a supervised Linux controller handoff")
 	flag.Parse()
-	if *handoff && (os.Getenv("CUBEX_HANDOFF_UNIT") == "" || os.Getenv("CUBEX_INHERIT_MIHOMO_PID") == "") {
+	inheritPID := os.Getenv("CUBEX_INHERIT_CORE_PID")
+	if inheritPID == "" {
+		inheritPID = os.Getenv("CUBEX_INHERIT_MIHOMO_PID")
+	}
+	if *handoff && (os.Getenv("CUBEX_HANDOFF_UNIT") == "" || inheritPID == "") {
 		log.Fatal("Missing supervised handoff context")
 	}
 	if unit := os.Getenv("CUBEX_HANDOFF_UNIT"); unit != "" {
@@ -142,13 +134,11 @@ func main() {
 			log.Fatal(err)
 		}
 	}
-
 	if envPort := os.Getenv("CUBEX_PORT"); envPort != "" && *listenAddr == ":2026" {
 		*listenAddr = ":" + envPort
 	} else if envPort := os.Getenv("PORT"); envPort != "" && *listenAddr == ":2026" {
 		*listenAddr = ":" + envPort
 	}
-
 	dir := *workDir
 	if dir == "" {
 		if runtime.GOOS == "windows" {
@@ -157,7 +147,6 @@ func main() {
 			dir = config.ResolveDefaultWorkDir()
 		}
 	}
-
 	mode := strings.ToLower(strings.TrimSpace(*runMode))
 	if mode == "" {
 		mode = strings.ToLower(strings.TrimSpace(os.Getenv("CUBEX_MODE")))
@@ -168,14 +157,14 @@ func main() {
 		}
 		return
 	}
-
 	var listener net.Listener
 	var corePID int
-	if raw, ok := os.LookupEnv("CUBEX_INHERIT_MIHOMO_PID"); ok {
+	if raw := inheritPID; raw != "" {
+		os.Unsetenv("CUBEX_INHERIT_CORE_PID")
 		os.Unsetenv("CUBEX_INHERIT_MIHOMO_PID")
 		pid, err := strconv.Atoi(raw)
 		if runtime.GOOS != "linux" || err != nil || pid <= 1 {
-			log.Fatal("Invalid Linux Mihomo handoff")
+			log.Fatal("Invalid Linux core handoff")
 		}
 		corePID = pid
 		listener, err = inheritedListener(os.NewFile(3, "panel"), *listenAddr)
@@ -187,7 +176,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("Fatal server initialization error: %v", err)
 	}
-
 	if err := srv.Run(*listenAddr, listener, *handoff); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("Server exited with error: %v", err)
 	}

@@ -111,13 +111,11 @@ func RunDoctorAutoFix(ctx context.Context, hostIP string, controlPort int, workD
 	deps := defaultAutoFixDeps()
 	layout := config.ResolveStorageLayout(workDir)
 	backupDir := filepath.Join(layout.DataDir, "backups", "doctor")
-
 	beforeDoc := RunDoctorCardWithWorkDir(ctx, hostIP, controlPort, "198.18.0.0/15", workDir)
 	beforeMap := make(map[string]CheckItemStatus, len(beforeDoc.Checks))
 	for _, c := range beforeDoc.Checks {
 		beforeMap[c.ID] = c
 	}
-
 	targets := req.CheckIDs
 	if len(targets) == 0 {
 		// 未指定时自动修复当前未通过的全部白名单项
@@ -127,13 +125,11 @@ func RunDoctorAutoFix(ctx context.Context, hostIP string, controlPort int, workD
 			}
 		}
 	}
-
 	report := &DoctorAutoFixReport{
 		OK:        true,
 		BackupDir: backupDir,
 		Results:   make([]DoctorAutoFixItemResult, 0, len(targets)),
 	}
-
 	for _, rawID := range targets {
 		id := strings.TrimSpace(rawID)
 		if id == "" {
@@ -159,7 +155,6 @@ func RunDoctorAutoFix(ctx context.Context, hostIP string, controlPort int, workD
 		}
 		report.Results = append(report.Results, res)
 	}
-
 	// 修复后自动连跑三灯复检与体检卡闭环验证
 	report.TransparentForwardAfter = CheckTransparentForwarding(ctx)
 	afterDoc := RunDoctorCardWithWorkDir(ctx, hostIP, controlPort, "198.18.0.0/15", workDir)
@@ -262,7 +257,6 @@ func executeAutoFixItem(ctx context.Context, deps autoFixDeps, id, hostIP, backu
 		}
 		return res
 	}
-
 	switch id {
 	case "host_ip_forward":
 		return autoFixIPForward(ctx, deps, backupDir, res)
@@ -328,7 +322,6 @@ func autoFixRPFilter(ctx context.Context, deps autoFixDeps, backupDir string, re
 	if iface != "" {
 		manual = append(manual, fmt.Sprintf("sysctl -w net.ipv4.conf.%s.rp_filter=2", iface))
 	}
-
 	kvs := make(map[string]string, len(targets))
 	applied := 0
 	var lastErr error
@@ -377,7 +370,6 @@ func autoFixNatMasquerade(ctx context.Context, deps autoFixDeps, backupDir strin
 		res.Message = "当前未发现无条件全局 MASQUERADE 冲突规则，无需修改。"
 		return res
 	}
-
 	// 变更前先备份 iptables nat 表快照
 	if rawSave, sErr := deps.runCmd(ctx, "iptables-save", "-t", "nat"); sErr == nil && strings.TrimSpace(rawSave) != "" {
 		_ = os.MkdirAll(backupDir, 0700)
@@ -386,7 +378,6 @@ func autoFixNatMasquerade(ctx context.Context, deps autoFixDeps, backupDir strin
 			res.BackupPath = dest
 		}
 	}
-
 	removed := 0
 	var manual []string
 	for _, ruleLine := range conflicts {
@@ -433,13 +424,10 @@ func autoFixResolvLoop(ctx context.Context, deps autoFixDeps, hostIP, backupDir 
 	if safeGW == "" || safeGW == hostIP || strings.HasPrefix(safeGW, "127.") {
 		safeGW = "223.5.5.5"
 	}
-
 	backupResolv := backupFileIfPresent(deps.resolvConfPath, backupDir, "resolv.conf")
 	backupSiblingOnceIfPresent(deps.resolvConfPath)
 	res.BackupPath = backupResolv
-
 	var fixedStacks []string
-
 	// 1. dhcpcd 栈：追加 nohook resolv.conf
 	if raw, err := os.ReadFile(deps.dhcpcdConfPath); err == nil {
 		text := string(raw)
@@ -453,7 +441,6 @@ func autoFixResolvLoop(ctx context.Context, deps autoFixDeps, hostIP, backupDir 
 			}
 		}
 	}
-
 	// 2. dhclient 栈（仅在配置文件或 dhclient 二进制+配置目录实际存在时处理，绝不在无 dhclient 的最小化 Debian 上盲写报错）
 	dhclientDirExists := false
 	if st, err := os.Stat(filepath.Dir(deps.dhclientConfPath)); err == nil && st.IsDir() {
@@ -476,7 +463,6 @@ func autoFixResolvLoop(ctx context.Context, deps autoFixDeps, hostIP, backupDir 
 			fixedStacks = append(fixedStacks, "dhclient")
 		}
 	}
-
 	// 3. systemd-resolved 栈（仅当服务活跃时写入独立 DNS drop-in）
 	if deps.resolvedDNSDropIn != "" {
 		if _, err := deps.runCmd(ctx, "systemctl", "is-active", "--quiet", "systemd-resolved"); err == nil {
@@ -490,7 +476,6 @@ func autoFixResolvLoop(ctx context.Context, deps autoFixDeps, hostIP, backupDir 
 			}
 		}
 	}
-
 	// 4. NetworkManager 栈（存在活跃连接时锁定独立上游并开启 ignore-auto-dns）
 	if nmOut, err := deps.runCmd(ctx, "systemctl", "is-active", "--quiet", "NetworkManager"); err == nil {
 		_ = nmOut
@@ -511,7 +496,6 @@ func autoFixResolvLoop(ctx context.Context, deps autoFixDeps, hostIP, backupDir 
 			}
 		}
 	}
-
 	// 5. 非符号链接 /etc/resolv.conf 写入安全独立上游（绝不使用 chattr +i）
 	if info, lErr := os.Lstat(deps.resolvConfPath); lErr == nil && (info.Mode()&os.ModeSymlink) != 0 {
 		if len(fixedStacks) > 0 {
@@ -520,7 +504,6 @@ func autoFixResolvLoop(ctx context.Context, deps autoFixDeps, hostIP, backupDir 
 			return res
 		}
 	}
-
 	var sb strings.Builder
 	sb.WriteString("# cubex-managed resolv.conf (do not use chattr +i)\n")
 	if safeGW != "223.5.5.5" {
@@ -528,7 +511,6 @@ func autoFixResolvLoop(ctx context.Context, deps autoFixDeps, hostIP, backupDir 
 	}
 	sb.WriteString("nameserver 223.5.5.5\n")
 	sb.WriteString("nameserver 119.29.29.29\n")
-
 	if err := config.WriteFileAtomic(deps.resolvConfPath, []byte(sb.String()), 0644); err != nil {
 		if len(fixedStacks) > 0 {
 			res.Status = "fixed"
@@ -591,7 +573,6 @@ func autoFixPort53Listener(ctx context.Context, deps autoFixDeps, hostIP, backup
 		res.ManualCommands = []string{"ss -lntup 'sport = :53' || netstat -lntup | grep ':53 '"}
 		return res
 	}
-
 	hasSystemdResolved := false
 	var otherBlockers []string
 	for _, line := range strings.Split(out, "\n") {
@@ -608,7 +589,6 @@ func autoFixPort53Listener(ctx context.Context, deps autoFixDeps, hostIP, backup
 		}
 		otherBlockers = append(otherBlockers, strings.TrimSpace(line))
 	}
-
 	if len(otherBlockers) > 0 {
 		res.Status = "manual_required"
 		res.Message = "检测到 :53 端口被非 systemd-resolved 服务（如 dnsmasq 或其他自建 DNS）占用，安全策略拒绝盲目终止进程，请按需人工调整。"
@@ -623,11 +603,9 @@ func autoFixPort53Listener(ctx context.Context, deps autoFixDeps, hostIP, backup
 		res.Message = "未检测到 systemd-resolved 占坑 :53 端口，无需操作。"
 		return res
 	}
-
 	// 1. 备份当前 /etc/resolv.conf 与现有 drop-in
 	res.BackupPath = backupFileIfPresent(deps.resolvConfPath, backupDir, "resolv.conf-before-resolved")
 	_ = backupFileIfPresent(deps.resolvedDropIn, backupDir, "99-cubex-resolved")
-
 	// 2. 独立写入 /etc/systemd/resolved.conf.d/99-cubex.conf，不修改系统原文件，uninstall --purge 同步清理
 	dropInContent := "# cubex-managed: disable systemd-resolved local stub on 127.0.0.53:53\n[Resolve]\nDNSStubListener=no\n"
 	if err := os.MkdirAll(filepath.Dir(deps.resolvedDropIn), 0755); err != nil {
@@ -647,7 +625,6 @@ func autoFixPort53Listener(ctx context.Context, deps autoFixDeps, hostIP, backup
 		}
 		return res
 	}
-
 	// 3. 防宿主机断网关键保护：如果 /etc/resolv.conf 指向 127.0.0.53 或 stub-resolv.conf，同步切换至真实上游
 	needSwitchResolv := false
 	if linkTarget, lErr := os.Readlink(deps.resolvConfPath); lErr == nil && strings.Contains(linkTarget, "stub-resolv.conf") {
@@ -657,7 +634,6 @@ func autoFixPort53Listener(ctx context.Context, deps autoFixDeps, hostIP, backup
 			needSwitchResolv = true
 		}
 	}
-
 	if needSwitchResolv {
 		switchedToReal := false
 		if realRaw, rErr := os.ReadFile(deps.systemdResolvReal); rErr == nil && hasNonLoopbackNameserver(string(realRaw), hostIP) {
@@ -678,7 +654,6 @@ func autoFixPort53Listener(ctx context.Context, deps autoFixDeps, hostIP, backup
 			_ = config.WriteFileAtomic(deps.resolvConfPath, []byte(sb.String()), 0644)
 		}
 	}
-
 	// 4. 重载 systemd-resolved 释放 127.0.0.53:53
 	if _, rErr := deps.runCmd(ctx, "systemctl", "restart", "systemd-resolved"); rErr != nil {
 		res.Status = "manual_required"
@@ -686,7 +661,6 @@ func autoFixPort53Listener(ctx context.Context, deps autoFixDeps, hostIP, backup
 		res.ManualCommands = []string{"systemctl restart systemd-resolved"}
 		return res
 	}
-
 	res.Status = "fixed"
 	res.Message = "已写入 /etc/systemd/resolved.conf.d/99-cubex.conf 关闭本地 53 端口占坑，安全切换 /etc/resolv.conf 上游并重启 systemd-resolved（宿主机 DNS 零中断）。"
 	return res

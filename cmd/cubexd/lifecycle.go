@@ -26,7 +26,6 @@ import (
 func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 	mux := http.NewServeMux()
 	s.RegisterRoutes(mux)
-
 	inherited := ln != nil
 	actualAddr := listenAddr
 	if !inherited {
@@ -41,7 +40,6 @@ func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 		bootIR = schema.NewDefaultIR()
 	}
 	log.Printf("🌌 CubeX Daemon [%s] listening on %s (Engine: %s, Tuning: %s)\n", version, actualAddr, bootIR.Meta.ActiveEngine, bootIR.Network.TunInterface)
-
 	// 初始化 LTS 守护进程全生命周期合龙状态机
 	dataDir := s.dataDir()
 	activeIRPath := filepath.Join(dataDir, "config.ir.json")
@@ -53,7 +51,6 @@ func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 		telemetry.GetGlobalSSEBroadcaster(),
 		15*time.Second,
 	)
-
 	// 安全启用内核快速直通（若非特权容器则平滑降级）
 	if !inherited {
 		ltsSupervisor.EnableKernelFastPathSafely(context.Background(), dataplane.FastPathSpec{
@@ -62,7 +59,6 @@ func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 			BlockIPv6AAAA: !bootIR.Network.IPv6,
 		})
 	}
-
 	handler := recoveryMiddleware(gzipMiddleware(corsMiddleware(authMiddleware(s.authMgr, mux))))
 	httpServer := &http.Server{
 		Handler:           handler,
@@ -71,7 +67,6 @@ func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 	}
 	s.registerHTTPServer(httpServer)
 	var httpServer80 *http.Server
-
 	// Host-safe port hygiene: NEVER opportunistically bind host :80 by default.
 	// On fnOS (trim_nginx), Synology DSM, Unraid, and OpenWrt hosts running in host-network mode,
 	// seizing :80 breaks the host management UI (e.g. fnOS :5666/:5667 nginx startup failure).
@@ -96,11 +91,9 @@ func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 			log.Printf("ℹ️ [Web Direct] Port 80 is reserved or occupied by host (%v), continuing on %s\n", err80, actualAddr)
 		}
 	}
-
 	s.standby.Store(handoff)
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-
 	SafeGo("SignalSupervisor", func() {
 		sig := <-sigCh
 		if s.standby.Load() {
@@ -114,11 +107,9 @@ func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 		}
 		_ = httpServer.Shutdown(httpShutdownCtx)
 		httpCancel()
-
 		s.Close()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
-
 		ltsSupervisor.DeterministicShutdown(
 			shutdownCtx,
 			func(ctx context.Context) error {
@@ -141,13 +132,11 @@ func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 		log.Println("✅ LTS 守护进程已安全优雅停机。")
 		os.Exit(0)
 	})
-
 	stopCtx, stopCancel := context.WithCancel(context.Background())
 	SafeGo("StopCtxMonitor", func() {
 		<-s.stopCh
 		stopCancel()
 	})
-
 	SafeGo("DataplaneHealthLoop", func() {
 		s.startDataplaneHealthLoop(stopCtx)
 	})
@@ -164,58 +153,7 @@ func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 	return nil
 }
 
-
-func (s *Server) handleSystemPanic(w http.ResponseWriter, r *http.Request) {
-
-	if r.Method != http.MethodPost {
-
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-
-		return
-
-	}
-
-	var req struct {
-		Action string `json:"action"` // "bypass" or "restore"
-
-	}
-
-	_ = json.NewDecoder(r.Body).Decode(&req)
-
-	if req.Action == "restore" {
-
-		_ = s.netCtrl.ApplyNFTables()
-
-		_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
-
-		sendJSON(w, map[string]any{
-
-			"status": "restored",
-
-			"message": "已恢复极光网关双核智能加速",
-
-			"bypassed": false,
-		})
-
-		return
-
-	}
-
-	_ = s.netCtrl.EmergencyBypass()
-
-	sendJSON(w, map[string]any{
-
-		"status": "bypassed",
-
-		"message": "已触发 1 秒一键急救：已清空转发规则，恢复纯物理直连逃生！",
-
-		"bypassed": true,
-	})
-
-}
-
 // purgeConntrackForDirectBypass cleans up stale Fake-IP connections and conntrack entries
-
 
 func (s *Server) purgeConntrackForDirectBypass() {
 	SafeGo("PurgeConntrackBypass", func() {
@@ -223,14 +161,12 @@ func (s *Server) purgeConntrackForDirectBypass() {
 		// 1. Linux 内核连接跟踪表定向刷洗 198.18.0.0/15 (仅清退已重定向的 Fake-IP 僵尸流，保护本地管理端口)
 		_ = exec.Command("conntrack", "-D", "-d", "198.18.0.0/15").Run()
 		_ = exec.Command("conntrack", "-D", "-s", "198.18.0.0/15").Run()
-
 		// 2. RouterOS 策略路由与 Conntrack 僵尸连接清算
 		if s.rosMgr != nil && s.rosMgr.IsConnected() {
 			_ = s.rosMgr.PurgeStaleFakeIPConnections()
 		}
 	})
 }
-
 
 func (s *Server) syncKernelFastPath(ir *schema.ConfigIR) {
 	if s == nil || runtime.GOOS != "linux" {
@@ -250,48 +186,30 @@ func (s *Server) syncKernelFastPath(ir *schema.ConfigIR) {
 }
 
 func (s *Server) handleReloadConfig(w http.ResponseWriter, r *http.Request) {
-
 	if r.Method != http.MethodPost {
-
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-
 		return
-
 	}
-
 	ir := s.engMgr.GetIR()
-
 	schema.SyncAllStrategyGroups(ir)
 	s.syncDevicePoliciesToIR(ir)
-
 	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
 		return
 	}
 	s.syncKernelFastPath(ir)
-
 	res, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
-
 	if err != nil {
-
 		sendJSON(w, map[string]any{"status": "error", "error": err.Error(), "result": res})
-
 		return
-
 	}
-
 	s.purgeConntrackForDirectBypass()
-
 	sendJSON(w, map[string]any{
-
-		"status": "ok",
-
+		"status":  "ok",
 		"message": "分流策略与配置已成功同步重载",
-
-		"result": res,
+		"result":  res,
 	})
-
 }
 
 func (s *Server) handleHostHotRestart(w http.ResponseWriter, r *http.Request) {
@@ -329,35 +247,6 @@ func (s *Server) handleHostHotRestart(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-
-func (s *Server) handleSystemPoweroff(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	// 1. Pre-flight active failover on RouterOS before poweroff
-	if s.rosMgr != nil {
-		_ = s.rosMgr.TriggerPreShutdownFailover()
-	}
-	// 2. Gracefully stop engine
-	if s.engMgr != nil {
-		s.engMgr.Stop()
-	}
-	sendJSON(w, map[string]any{
-		"ok":      true,
-		"status":  "powering_off",
-		"message": "CubeX 已主动执行逃生切流，系统正在安全关机...",
-	})
-	SafeGo("Poweroff", func() {
-		time.Sleep(600 * time.Millisecond)
-		_ = exec.Command("poweroff").Run()
-		_ = exec.Command("shutdown", "-h", "now").Run()
-		_ = exec.Command("systemctl", "poweroff").Run()
-		os.Exit(0)
-	})
-}
-
-
 func (s *Server) handleSystemReboot(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -385,39 +274,23 @@ func (s *Server) handleSystemReboot(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-
 func (s *Server) handleEngineSwitch(w http.ResponseWriter, r *http.Request) {
-
 	if r.Method != http.MethodPost {
-
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-
 		return
-
 	}
-
 	var req struct {
 		Engine string `json:"engine"`
 	}
-
 	_ = json.NewDecoder(r.Body).Decode(&req)
-
 	target := schema.NormalizeEngineType(schema.EngineType(req.Engine))
-
 	if target == "" {
-
 		if s.engMgr.GetActiveEngine() == schema.EngineMihomo {
-
 			target = schema.EngineSingbox
-
 		} else {
-
 			target = schema.EngineMihomo
-
 		}
-
 	}
-
 	var result *engine.SwitchResult
 	var err error
 	if s.coordinator != nil {
@@ -425,20 +298,17 @@ func (s *Server) handleEngineSwitch(w http.ResponseWriter, r *http.Request) {
 	} else {
 		result, err = s.engMgr.SwitchEngine(target)
 	}
-
 	if err != nil {
 		errSummary := summarizeTimelineErr(err)
 		telemetry.GetGlobalFlightRecorder().Record(telemetry.CatEngineSwitch, "CRIT", fmt.Sprintf("双核热切换至 %s 失败: %s", target, errSummary), 0)
 		sendJSON(w, map[string]any{"status": "error", "success": false, "error": errSummary, "raw_error": err.Error(), "result": result})
 		return
 	}
-
 	cost := int64(0)
 	if result != nil {
 		cost = result.TotalCostMs
 	}
 	telemetry.GetGlobalFlightRecorder().Record(telemetry.CatEngineSwitch, "INFO", fmt.Sprintf("内核已平滑切换至 %s（耗时 %dms），上网未中断", target, cost), cost)
-
 	if s.rosMgr != nil {
 		SafeGo("SwitchEngineROSPurge", func() {
 			time.Sleep(150 * time.Millisecond)
@@ -447,7 +317,6 @@ func (s *Server) handleEngineSwitch(w http.ResponseWriter, r *http.Request) {
 			}
 		})
 	}
-
 	if s.hostMgr != nil {
 		SafeGo("SwitchEngineHostSync", func() {
 			time.Sleep(200 * time.Millisecond)
@@ -458,40 +327,29 @@ func (s *Server) handleEngineSwitch(w http.ResponseWriter, r *http.Request) {
 			}
 		})
 	}
-
 	SafeGo("SwitchEngineGC", func() {
 		time.Sleep(250 * time.Millisecond)
 		s.syncKernelFastPath(nil)
 		runtime.GC()
 		debug.FreeOSMemory()
 	})
-
 	sendJSON(w, map[string]any{"status": "switched", "success": true, "result": result})
-
 }
 
-
 func (s *Server) handleEngineMode(w http.ResponseWriter, r *http.Request) {
-
 	if r.Method != http.MethodPost {
-
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-
 		return
-
 	}
-
 	var req struct {
 		Mode        string `json:"mode"`
 		ConfirmMode string `json:"confirm_mode"`
 		TTLSeconds  int    `json:"ttl_seconds"`
 	}
-
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request payload: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	switch mode {
 	case string(schema.ModeRule), string(schema.ModeGlobal), string(schema.ModeDirect):
@@ -499,14 +357,12 @@ func (s *Server) handleEngineMode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unsupported proxy mode (allowed: rule, global, direct)", http.StatusBadRequest)
 		return
 	}
-
 	ir := s.engMgr.GetIR()
 	if ir == nil {
 		http.Error(w, "IR not initialized", http.StatusInternalServerError)
 		return
 	}
 	prevIRJSON := s.snapshotCurrentIRJSON()
-
 	ir.Meta.ProxyMode = schema.ProxyMode(mode)
 	if ir.Meta.ProxyMode == schema.ModeDirect {
 		ir.Meta.ProxyPaused = true
@@ -519,7 +375,6 @@ func (s *Server) handleEngineMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.syncKernelFastPath(ir)
-
 	active := s.engMgr.GetActiveEngine()
 	if active != "" {
 		if _, err := s.engMgr.SwitchEngine(active); err != nil {
@@ -527,7 +382,6 @@ func (s *Server) handleEngineMode(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-
 	cc := s.armCommitConfirm(r, req.ConfirmMode, "代理模式切换 ("+mode+")", "ir_only", "", prevIRJSON, req.TTLSeconds)
 	resp := map[string]any{"status": "ok", "mode": ir.Meta.ProxyMode, "proxy_paused": ir.Meta.ProxyPaused}
 	if cc != nil {
@@ -535,7 +389,6 @@ func (s *Server) handleEngineMode(w http.ResponseWriter, r *http.Request) {
 		resp["commit_confirm"] = cc
 	}
 	sendJSON(w, resp)
-
 }
 
 // handleEnginePause switches CubeX into or out of safe direct passthrough pause mode:
@@ -546,25 +399,21 @@ func (s *Server) handleEnginePause(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	var req struct {
 		Paused *bool `json:"paused"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 	}
-
 	ir := s.engMgr.GetIR()
 	if ir == nil {
 		http.Error(w, "IR not initialized", http.StatusInternalServerError)
 		return
 	}
-
 	targetPaused := !ir.Meta.ProxyPaused
 	if req.Paused != nil {
 		targetPaused = *req.Paused
 	}
-
 	if targetPaused {
 		if !ir.Meta.ProxyPaused && ir.Meta.ProxyMode != "" && ir.Meta.ProxyMode != schema.ModeDirect {
 			ir.Meta.PrePauseMode = ir.Meta.ProxyMode
@@ -582,13 +431,11 @@ func (s *Server) handleEnginePause(w http.ResponseWriter, r *http.Request) {
 		ir.Meta.ProxyPaused = false
 		ir.Meta.ProxyMode = restoreMode
 	}
-
 	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
 		http.Error(w, "failed to persist pause state: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	s.syncKernelFastPath(ir)
-
 	active := s.engMgr.GetActiveEngine()
 	if active != "" {
 		if _, err := s.engMgr.SwitchEngine(active); err != nil {
@@ -603,7 +450,6 @@ func (s *Server) handleEnginePause(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-
 	if s.logBuffer != nil {
 		if ir.Meta.ProxyPaused {
 			s.logBuffer.Add("INFO", "ENGINE", "已切换至安全直通暂停模式（保持 :53 DNS 与 :2026 控制台在线，已关闭 Fake-IP 返回真实公网 IP）")
@@ -611,7 +457,6 @@ func (s *Server) handleEnginePause(w http.ResponseWriter, r *http.Request) {
 			s.logBuffer.Add("INFO", "ENGINE", fmt.Sprintf("已恢复代理分流运行（当前模式: %s）", ir.Meta.ProxyMode))
 		}
 	}
-
 	sendJSON(w, map[string]any{
 		"ok":             true,
 		"status":         "ok",
@@ -621,30 +466,11 @@ func (s *Server) handleEnginePause(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-
-func (s *Server) handleSystemHeal(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	report, err := s.TriggerSelfHeal()
-	if err != nil {
-		sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
-		return
-	}
-	sendJSON(w, map[string]any{
-		"status":  "ok",
-		"message": "全栈网络自愈加固已成功执行完毕！",
-		"report":  report,
-	})
-}
-
 // ──────────────────────────────────────────────
 
 // Host Base Probing & Firewall Linkage Handlers
 
 // ──────────────────────────────────────────────
-
 
 func shouldListenPort80(listenAddr string) bool {
 	if listenAddr == ":80" || listenAddr == "0.0.0.0:80" {
@@ -697,4 +523,3 @@ func summarizeTimelineErr(err error) string {
 	}
 	return prefix
 }
-

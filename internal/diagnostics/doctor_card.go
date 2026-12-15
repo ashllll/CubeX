@@ -61,7 +61,6 @@ func RunDoctorCardWithWorkDir(ctx context.Context, hostIP string, controlPort in
 	if fakeIPSubnet == "" {
 		fakeIPSubnet = "198.18.0.0/15"
 	}
-
 	checks := make([]CheckItemStatus, 0, 14)
 	tunCheck := checkTunDevice()
 	checks = append(checks, tunCheck)
@@ -87,7 +86,6 @@ func RunDoctorCardWithWorkDir(ctx context.Context, hostIP string, controlPort in
 			checks[i].AutoFixable = true
 		}
 	}
-
 	return &DoctorCardReport{
 		GeneratedAt:  time.Now(),
 		DetectedArch: runtime.GOARCH,
@@ -175,7 +173,6 @@ func checkNetAdminCapability(ctx context.Context) CheckItemStatus {
 	}
 	cCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-
 	out, err := exec.CommandContext(cCtx, "ip", "rule", "list").CombinedOutput()
 	if err != nil {
 		item.Passed = false
@@ -330,7 +327,6 @@ func checkPersistMountWithStore(storeDir, etcDir, dataDir, mountInfo string, inD
 			item.Detail = fmt.Sprintf("v10 单目录持久化卷 (%s) 已独立挂载且读写正常", normStore)
 			return item
 		}
-
 		normEtc := filepath.ToSlash(filepath.Clean(etcDir))
 		normData := filepath.ToSlash(filepath.Clean(dataDir))
 		missing := make([]string, 0, 2)
@@ -405,7 +401,6 @@ func probeHTTPTargets(ctx context.Context, targets []string, proxyAddr string) C
 		}
 		proxyURL = u
 	}
-
 	var lastErr string
 	for _, target := range targets {
 		res.Target = target
@@ -447,7 +442,6 @@ func probeHTTPTargets(ctx context.Context, targets []string, proxyAddr string) C
 		_ = resp.Body.Close()
 		tr.CloseIdleConnections()
 		cancel()
-
 		res.LatencyMs = elapsed
 		res.HTTPStatus = resp.StatusCode
 		if resp.StatusCode >= 200 && resp.StatusCode < 400 {
@@ -563,7 +557,6 @@ func checkDomesticVsProxyConnectivityWithWorkDir(ctx context.Context, workDir st
 	irInfo := readDoctorIRSummary(workDir)
 	pCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 	defer cancel()
-
 	var domRes, prxRes ConnectivityProbeResult
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -571,7 +564,6 @@ func checkDomesticVsProxyConnectivityWithWorkDir(ctx context.Context, workDir st
 		defer wg.Done()
 		domRes = domesticConnectivityProber(pCtx)
 	}()
-
 	if irInfo.Known && irInfo.NonDirectProxies == 0 {
 		wg.Wait()
 		item.Passed = false
@@ -583,7 +575,6 @@ func checkDomesticVsProxyConnectivityWithWorkDir(ctx context.Context, workDir st
 		item.Remediation = "请先在【订阅与节点】导入订阅或添加自建节点，再重新执行体检以验证真实国际分流出口。"
 		return item
 	}
-
 	if irInfo.Known && checkForeignGroupIsDirect(pCtx, irInfo.ClashAPIPort) {
 		wg.Wait()
 		item.Passed = false
@@ -595,7 +586,6 @@ func checkDomesticVsProxyConnectivityWithWorkDir(ctx context.Context, workDir st
 		item.Remediation = "排查顺序：① 前往【应用分流】将『国外流量』切换为有效地区组或节点；② 若刚导入节点请点击「全员测速」确认节点可用。"
 		return item
 	}
-
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -606,7 +596,6 @@ func checkDomesticVsProxyConnectivityWithWorkDir(ctx context.Context, workDir st
 		}
 	}()
 	wg.Wait()
-
 	switch {
 	case domRes.Reachable && prxRes.Reachable:
 		item.Passed = true
@@ -716,12 +705,10 @@ func checkHostRPFilter(ctx context.Context) CheckItemStatus {
 		item.Detail = fmt.Sprintf("未解析到有效的 conf.all.rp_filter 值 (%q)，跳过检查", allRaw)
 		return item
 	}
-
 	defaultIface := ""
 	if routeOut, rErr := readDefaultRouteFunc(ctx); rErr == nil {
 		defaultIface = parseDefaultRouteIface(routeOut)
 	}
-
 	ifaceVal := 0
 	hasIfaceVal := false
 	if defaultIface != "" {
@@ -732,12 +719,10 @@ func checkHostRPFilter(ctx context.Context) CheckItemStatus {
 			}
 		}
 	}
-
 	effective := allVal
 	if hasIfaceVal && ifaceVal > effective {
 		effective = ifaceVal
 	}
-
 	if effective == 1 {
 		item.Passed = false
 		if hasIfaceVal {
@@ -752,7 +737,6 @@ func checkHostRPFilter(ctx context.Context) CheckItemStatus {
 		}
 		return item
 	}
-
 	item.Passed = true
 	modeLabel := "宽松模式"
 	if effective == 0 {
@@ -844,12 +828,10 @@ func findUnconditionalGlobalMasqueradeRules(output string) []string {
 		if len(tokens) < 4 || tokens[0] != "-A" || tokens[1] != "POSTROUTING" {
 			continue
 		}
-
 		isMasquerade := false
 		hasScopedOutIface := false
 		hasScopedSrc := false
 		hasScopedDst := false
-
 		for i := 2; i < len(tokens); i++ {
 			tok := tokens[i]
 			negated := i > 2 && tokens[i-1] == "!"
@@ -889,7 +871,6 @@ func findUnconditionalGlobalMasqueradeRules(output string) []string {
 				}
 			}
 		}
-
 		if isMasquerade && !hasScopedOutIface && !hasScopedSrc && !hasScopedDst {
 			matched = append(matched, line)
 		}
@@ -954,7 +935,6 @@ func CheckTransparentForwarding(ctx context.Context) TransparentForwardStatus {
 		natMs = checkHostNatPostroutingMasquerade(ctx)
 	}()
 	wg.Wait()
-
 	checks := []CheckItemStatus{ipFwd, rpFlt, natMs}
 	st := TransparentForwardStatus{
 		OK:     true,
@@ -1207,7 +1187,6 @@ func (r *DoctorCardReport) GenerateDesensitizedCard(version string, activeCore s
 	b.WriteString(fmt.Sprintf("| **网关控制端口** | `:%d` |\n", safe.ControlPort))
 	b.WriteString(fmt.Sprintf("| **Fake-IP 回指子网** | `%s` |\n", safe.FakeIPSubnet))
 	b.WriteString(fmt.Sprintf("| **基础环境就绪状态** | `%t` |\n\n", safe.AllReady))
-
 	b.WriteString("#### 详细健康自检项清单\n\n")
 	for _, c := range safe.Checks {
 		statusMark := "[PASS]"
@@ -1223,7 +1202,6 @@ func (r *DoctorCardReport) GenerateDesensitizedCard(version string, activeCore s
 			b.WriteString(fmt.Sprintf("  - *建议自愈方案*:\n```bash\n%s\n```\n", c.Remediation))
 		}
 	}
-
 	b.WriteString(fmt.Sprintf("\n> *诊断生成时间: %s (已完成 100%% 脱敏审计，自动屏蔽订阅链接、私人节点与内网敏感信息)*\n", safe.GeneratedAt.Format(time.RFC3339)))
 	return b.String()
 }

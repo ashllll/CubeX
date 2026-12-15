@@ -1,0 +1,23 @@
+[Unit]
+Description=Read failed units from active systemd user managers
+
+[Service]
+Type=oneshot
+Group=rp5-netdoctor
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/rp5-netdoctor/user_inventory.py
+TimeoutStartSec=20
+RuntimeDirectory=rp5-netdoctor-users
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+UMask=0027
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+InaccessiblePaths=-/root -/home -/etc/rp5-netdoctor -/etc/scope-recall-watchdog -/var/lib/private
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+MemoryMax=96M

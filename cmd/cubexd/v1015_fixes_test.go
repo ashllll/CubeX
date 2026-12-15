@@ -206,9 +206,9 @@ func TestV1015_SubDiagnosticsPersistenceAndRollbackLifecycle(t *testing.T) {
 	}
 
 	// 1. Add initial v1 subscription (3 nodes)
-	addBody, _ := json.Marshal(map[string]string{"name": "AlphaSub", "url": subSrv.URL})
+	addBody, _ := json.Marshal(map[string]any{"items": []map[string]string{{"name": "AlphaSub", "url": subSrv.URL}}})
 	addRec := httptest.NewRecorder()
-	srv.handleSubAdd(addRec, httptest.NewRequest(http.MethodPost, "/api/v1/config/subscriptions/add", bytes.NewReader(addBody)))
+	srv.handleSubBatchAdd(addRec, httptest.NewRequest(http.MethodPost, "/api/v1/config/subscriptions/batch-add", bytes.NewReader(addBody)))
 	if len(engMgr.GetIR().Subscriptions) != 1 || engMgr.GetIR().Subscriptions[0].NodeCount != 3 {
 		t.Fatalf("unexpected initial sub state: %+v", engMgr.GetIR().Subscriptions)
 	}

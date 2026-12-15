@@ -37,7 +37,6 @@ func (d *PassiveStallDetector) ObserveSecond(activeProxyConns int, proxyUpBps in
 		}
 		return false
 	}
-
 	// 一旦恢复正常下行流量，立即清零异常计数
 	d.stallTicks.Store(0)
 	return false

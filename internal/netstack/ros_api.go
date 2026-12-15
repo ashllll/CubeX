@@ -63,13 +63,11 @@ func (r *RosClient) Ping() (bool, string, error) {
 		return false, "", err
 	}
 	req.SetBasicAuth(r.cfg.Username, r.cfg.Password)
-
 	resp, err := r.httpClient.Do(req)
 	if err != nil {
 		return false, "", err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode == http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		return true, string(body), nil
@@ -84,7 +82,6 @@ func (r *RosClient) GenerateWinBoxScript() string {
 	if ip == "" {
 		ip = "127.0.0.1"
 	}
-
 	return fmt.Sprintf(`# ════════════════════════════════════════════════════════════════════
 # 🌌 CubeX 官方 RouterOS v7 高可用策略路由与 Netwatch 0秒逃生脚本
 # ════════════════════════════════════════════════════════════════════

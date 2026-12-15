@@ -59,7 +59,6 @@ func decideMBBStrategy(totalRAMMiB, availRAMMiB int64) mbbStrategy {
 		}
 		return def
 	}
-
 	if totalRAMMiB <= 256 {
 		return mbbStrategy{
 			Parallel:      false,
@@ -166,7 +165,6 @@ func (m *Manager) reapDrainingSlot(targetSlot string) {
 		dr.timer = nil
 	}
 	m.mbbMu.Unlock()
-
 	log.Printf("♻️ [MBB] 回收排空槽位 slot-%s (%s, PID=%d, tun=%s)", dr.slot, dr.engine, pidOf(dr.proc), dr.tunIface)
 	stopSpecificProcess(dr.proc, dr.done, dr.binName, HotSwitchGracePeriod)
 	if runtime.GOOS == "linux" && dr.tunIface != "" {
@@ -227,7 +225,6 @@ func applyMBBFakeIPRoutes(newEngine, oldEngine schema.EngineType, newTun string,
 	}
 	conntrackExecMu.Lock()
 	defer conntrackExecMu.Unlock()
-
 	_ = exec.Command("ip", "link", "set", "dev", newTun, "up").Run()
 	newPool := fakeIPPoolForEngine(newEngine)
 	if keepOldPoolDraining && oldEngine != "" && oldEngine != newEngine {
@@ -270,7 +267,6 @@ func (m *Manager) switchEngineMBBLocked(
 		strategy.DrainDuration = 0
 		strategy.Reason = "Mihomo 同核热重载使用微缓冲串行接力，规避 cache.db 文件锁竞争"
 	}
-
 	// 决定目标槽位（与当前活跃槽位交替），并清理连续重入 (A->B->A) 遗留的排空进程
 	targetSlotName := m.nextSlotName()
 	if !strategy.Parallel {
@@ -279,7 +275,6 @@ func (m *Manager) switchEngineMBBLocked(
 		m.reapDrainingSlot(targetSlotName)
 	}
 	slotOpts := compiler.DefaultSlotOptions(targetSlotName)
-
 	var configFileName, slotConfigName, binName string
 	if target == schema.EngineMihomo {
 		configFileName = "config.yaml"
@@ -290,7 +285,6 @@ func (m *Manager) switchEngineMBBLocked(
 		slotConfigName = fmt.Sprintf("config.slot-%s.json", targetSlotName)
 		binName = "sing-box"
 	}
-
 	abortLiveSafe := func(errMsg string, cause error) (*SwitchResult, error) {
 		if fromEngine != "" && m.currentProc != nil && m.coreReady.Load() {
 			m.setLifecycleState(LifecycleRunning, fmt.Sprintf("新槽预热拦截，保持 %s 零中断运行", fromEngine))
@@ -304,7 +298,6 @@ func (m *Manager) switchEngineMBBLocked(
 		m.lastResult = res
 		return res, cause
 	}
-
 	// Step 2: 瞬态编译槽位配置（不污染 config.ir.json）
 	m.setLifecycleState(LifecycleRendering, fmt.Sprintf("Make-Before-Break 编译 %s (slot-%s)", target, targetSlotName))
 	tCompStart := time.Now()
@@ -319,7 +312,6 @@ func (m *Manager) switchEngineMBBLocked(
 		return abortLiveSafe("slot compile error: "+compErr.Error(), compErr)
 	}
 	dCompile := time.Since(tCompStart).Milliseconds()
-
 	slotConfigPath := filepath.Join(etcDir, slotConfigName)
 	if err := schema.WriteFileAtomicSecure(slotConfigPath, configData); err != nil {
 		return abortLiveSafe("failed to write slot config: "+err.Error(), err)
@@ -327,12 +319,10 @@ func (m *Manager) switchEngineMBBLocked(
 	// 同步写入标准路径供排查与 LKG 备份，但不干扰正在运行的旧槽文件
 	canonicalPath := filepath.Join(etcDir, configFileName)
 	_ = schema.WriteFileAtomicSecure(canonicalPath, configData)
-
 	binPath := m.findBinary(binName)
 	if tunOK, tunReason := CheckTunDevice(); !tunOK {
 		return abortLiveSafe(tunReason, fmt.Errorf("%s", tunReason))
 	}
-
 	// Step 2.5: Dry-run 预检
 	m.setLifecycleState(LifecycleValidating, fmt.Sprintf("校验 %s slot-%s 配置语法", target, targetSlotName))
 	if execPath := resolveExecutablePath(binPath); execPath != "" {
@@ -351,18 +341,15 @@ func (m *Manager) switchEngineMBBLocked(
 			m.dryRunCache.Store(cacheKey, true)
 		}
 	}
-
 	// 若内存退避为非并行模式（<=256MB 或余量不足）：开启 :53 微缓冲，快速停旧核（不清 conntrack！）
 	var oldProc *os.Process
 	var oldDone chan struct{}
 	var oldSlotName, oldTunIface string
 	var dStop int64
-
 	m.mbbMu.Lock()
 	oldSlotName = m.activeSlot
 	oldTunIface = m.activeTunIface
 	m.mbbMu.Unlock()
-
 	hasLiveOldCore := fromEngine != "" && m.currentProc != nil
 	if !strategy.Parallel && hasLiveOldCore {
 		tStop := time.Now()
@@ -380,7 +367,6 @@ func (m *Manager) switchEngineMBBLocked(
 		oldProc = m.currentProc
 		oldDone = m.procDone
 	}
-
 	// 跨核切换前清理目标核陈旧缓存，并为 Mihomo 挂载 /run/cubex/cache tmpfs 软链
 	if target == schema.EngineMihomo {
 		prepareMihomoTmpfsCacheDB(etcDir)
@@ -390,7 +376,6 @@ func (m *Manager) switchEngineMBBLocked(
 			m.log("INFO", "ENGINE", fmt.Sprintf("🧹 跨核切换前已清理目标内核陈旧 Fake-IP 缓存 (%s): %s", target, strings.Join(removed, ", ")))
 		}
 	}
-
 	// Step 3: 启动新槽位核心（并行期旧核继续 100% 承载流量），使用独立进程级诊断采集规避旧槽日志串扰
 	m.setLifecycleState(LifecycleStarting, fmt.Sprintf("并行预热 %s (%s)", target, slotOpts.TunInterface))
 	tStart := time.Now()
@@ -407,7 +392,6 @@ func (m *Manager) switchEngineMBBLocked(
 		m.waitEngineProcess(target, cmd, pipeWG, newDone)
 	})
 	dStart := time.Since(tStart).Milliseconds()
-
 	// Step 4: 新槽三维探针校验（Clash API /version + 内部 MixedPort + 内部 DNS 探针）
 	tProbe := time.Now()
 	slotClashURL := fmt.Sprintf("http://127.0.0.1:%d", slotOpts.ClashAPIPort)
@@ -418,7 +402,6 @@ func (m *Manager) switchEngineMBBLocked(
 	if m.ir != nil {
 		clashSecret = m.ir.Network.ClashSecret
 	}
-
 	healthy := m.probeCoreHealthForWithPorts(newProc, newDone, target, slotClashURL, clashSecret, slotOpts.MixedPort, 6000*time.Millisecond)
 	if healthy {
 		// 补做内部 DNS 实测探针（最多 800ms）
@@ -436,7 +419,6 @@ func (m *Manager) switchEngineMBBLocked(
 		}
 	}
 	dProbe := time.Since(tProbe).Milliseconds()
-
 	if !healthy {
 		detail := TranslateCoreErrorToChinese(newProcDiag.summarize())
 		if detail == "" {
@@ -450,18 +432,17 @@ func (m *Manager) switchEngineMBBLocked(
 		}
 		return abortLiveSafe(errMsg, fmt.Errorf("%s", errMsg))
 	}
-
 	// Step 5: 原子切流！新核已完全就绪，毫秒级切换路由与 :53/:7890/:9090 前置上游指针
 	ipv6Enabled := m.ir != nil && m.ir.Network.IPv6
 	keepOldDraining := strategy.Parallel && hasLiveOldCore && oldProc != nil
 	applyMBBFakeIPRoutes(target, fromEngine, slotOpts.TunInterface, keepOldDraining, ipv6Enabled)
 	m.frontDisp.SetUpstreams(slotDNSAddr, slotMixedAddr, slotClashAddr)
 	m.frontDisp.SetFallbackBuffering(false)
-
 	// 切换主控指针到新槽
-	m.currentProc = newProc
+	m.setCurrentProc(newProc)
 	m.procDone = newDone
 	m.activeEngine = target
+	m.clearLastCoreError()
 	if m.ir != nil && m.ir.Network.ClashAPIPort > 0 {
 		m.clashAPI = config.ResolveClashAPIBase(m.ir.Network.ClashAPIPort)
 	}
@@ -469,7 +450,6 @@ func (m *Manager) switchEngineMBBLocked(
 	m.activeSlot = targetSlotName
 	m.activeTunIface = slotOpts.TunInterface
 	m.mbbMu.Unlock()
-
 	// 将旧核转入排空期（25s / 8s），不强杀、不清 conntrack，到期后优雅停机并把整个 /15 归口至新槽
 	if keepOldDraining {
 		gen := m.drainGen.Add(1)
@@ -499,7 +479,6 @@ func (m *Manager) switchEngineMBBLocked(
 	} else {
 		m.log("INFO", "ENGINE", fmt.Sprintf("⚡ [Make-Before-Break] %s (%s) 切流就绪 (%s)", target, slotOpts.TunInterface, strategy.Reason))
 	}
-
 	// Step 6: 异步恢复策略组选择与持久化 LKG
 	snapCopy := make(map[string]string, len(snapshot))
 	for k, v := range snapshot {
@@ -512,7 +491,6 @@ func (m *Manager) switchEngineMBBLocked(
 		count := m.restoreClashStateWithMeta(slotClashURL, clashSecret, snapCopy)
 		log.Printf("✨ [MBB] Asynchronous proxy state reconciliation completed (%d groups)", count)
 	})
-
 	res.RestoredGroups = len(snapshot)
 	res.StopCostMs = dStop
 	res.StartupCostMs = dStart
@@ -534,10 +512,8 @@ func (m *Manager) switchEngineMBBLocked(
 	res.LifecycleState = LifecycleRunning
 	m.lastResult = res
 	m.reclaimOSMemory()
-
 	log.Printf("⏱️ [MBB Timing] Snapshot:%dms Compile:%dms Stop:%dms Start:%dms Probe:%dms -> Total:%dms (slot-%s, %s)",
 		dSnapshot, dCompile, dStop, dStart, dProbe, res.ElapsedMs, targetSlotName, strategy.Reason)
-
 	select {
 	case m.statusCh <- target:
 	default:
@@ -556,7 +532,6 @@ func (m *Manager) finishDrainingSlot(gen uint64) {
 	m.draining = nil
 	activeTun := m.activeTunIface
 	m.mbbMu.Unlock()
-
 	log.Printf("🧹 [MBB] 排空窗口结束，优雅回收旧槽 slot-%s (%s, PID=%d)", dr.slot, dr.engine, pidOf(dr.proc))
 	stopSpecificProcess(dr.proc, dr.done, dr.binName, HotSwitchGracePeriod)
 	if runtime.GOOS == "linux" {

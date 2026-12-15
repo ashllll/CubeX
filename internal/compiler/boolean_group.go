@@ -22,7 +22,6 @@ func FilterNodesByBooleanKeywords(nodes []schema.ProxyNode, mode string, keyword
 	if mode == "" {
 		mode = "all"
 	}
-
 	// Clean keywords
 	cleanedKws := make([]string, 0, len(keywords))
 	for _, kw := range keywords {
@@ -31,7 +30,6 @@ func FilterNodesByBooleanKeywords(nodes []schema.ProxyNode, mode string, keyword
 			cleanedKws = append(cleanedKws, k)
 		}
 	}
-
 	if mode == "all" || len(cleanedKws) == 0 {
 		res := make([]string, 0, len(nodes))
 		for _, n := range nodes {
@@ -42,7 +40,6 @@ func FilterNodesByBooleanKeywords(nodes []schema.ProxyNode, mode string, keyword
 		}
 		return res
 	}
-
 	matched := make([]string, 0, len(nodes))
 	for _, n := range nodes {
 		name := strings.TrimSpace(n.Name)
@@ -50,7 +47,6 @@ func FilterNodesByBooleanKeywords(nodes []schema.ProxyNode, mode string, keyword
 			continue
 		}
 		nameLower := strings.ToLower(name)
-
 		if mode == "and" {
 			// Must match all keywords
 			allMatch := true
@@ -83,7 +79,6 @@ func PreviewBooleanFilter(nodes []schema.ProxyNode, mode string, keywords []stri
 	for _, name := range matchedNames {
 		matchedMap[name] = true
 	}
-
 	excluded := make([]string, 0, len(nodes))
 	for _, n := range nodes {
 		name := strings.TrimSpace(n.Name)
@@ -94,7 +89,6 @@ func PreviewBooleanFilter(nodes []schema.ProxyNode, mode string, keywords []stri
 			excluded = append(excluded, name)
 		}
 	}
-
 	return FilterPreviewResult{
 		Mode:          mode,
 		Keywords:      keywords,

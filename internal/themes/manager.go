@@ -52,7 +52,6 @@ func NewManagerFromWorkDir(workDir string) (*Manager, error) {
 func NewManager(baseDir, wallpapersDir string) (*Manager, error) {
 	baseDir = strings.TrimSpace(baseDir)
 	wallpapersDir = strings.TrimSpace(wallpapersDir)
-
 	if baseDir == "" {
 		baseDir = filepath.Join(config.ResolveStorageLayout("").DataDir, "themes")
 	}
@@ -64,10 +63,8 @@ func NewManager(baseDir, wallpapersDir string) (*Manager, error) {
 			wallpapersDir = filepath.Join(cleanBase, "wallpapers")
 		}
 	}
-
 	_ = os.MkdirAll(baseDir, 0755)
 	_ = os.MkdirAll(wallpapersDir, 0755)
-
 	m := &Manager{
 		baseDir:       baseDir,
 		wallpapersDir: wallpapersDir,
@@ -76,7 +73,6 @@ func NewManager(baseDir, wallpapersDir string) (*Manager, error) {
 		playbackMode:  "auto",
 		cachedThemes:  make(map[string]ThemeMeta),
 	}
-
 	m.loadConfig()
 	m.rescanThemesLocked()
 	return m, nil
@@ -130,7 +126,6 @@ func (m *Manager) saveConfigLocked() error {
 
 func (m *Manager) rescanThemesLocked() {
 	themes := make(map[string]ThemeMeta)
-
 	// 1. Built-in default Twilight Crystal theme (vector canvas, zero bandwidth)
 	themes[DefaultThemeID] = ThemeMeta{
 		ID:          DefaultThemeID,
@@ -147,7 +142,6 @@ func (m *Manager) rescanThemesLocked() {
 		},
 		IsBuiltin: true,
 	}
-
 	// 2. Seamless v9.9.4 Legacy Wallpapers compatibility (derived from workDir/data/wallpapers)
 	if hasLegacyWallpapers(m.wallpapersDir) {
 		themes[LegacyThemeID] = ThemeMeta{
@@ -172,7 +166,6 @@ func (m *Manager) rescanThemesLocked() {
 			IsBuiltin: true,
 		}
 	}
-
 	// 3. Scan installed themes in baseDir
 	entries, err := os.ReadDir(m.baseDir)
 	if err == nil {
@@ -196,9 +189,7 @@ func (m *Manager) rescanThemesLocked() {
 			themes[meta.ID] = meta
 		}
 	}
-
 	m.cachedThemes = themes
-
 	// If current activeID no longer exists, safely fallback to DefaultThemeID
 	if _, ok := themes[m.activeID]; !ok {
 		m.activeID = DefaultThemeID
@@ -227,14 +218,12 @@ func hasLegacyWallpapers(dir string) bool {
 func (m *Manager) ListThemes() ThemesResponse {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
 	var list []ThemeMeta
 	// Put active or default first
 	for id, t := range m.cachedThemes {
 		t.IsActive = (id == m.activeID)
 		list = append(list, t)
 	}
-
 	return ThemesResponse{
 		ActiveThemeID: m.activeID,
 		PlaybackMode:  m.playbackMode,
@@ -246,11 +235,9 @@ func (m *Manager) ListThemes() ThemesResponse {
 func (m *Manager) ActivateTheme(id, playbackMode string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	if _, ok := m.cachedThemes[id]; !ok {
 		return fmt.Errorf("theme not found: %s", id)
 	}
-
 	m.activeID = id
 	if playbackMode != "" {
 		switch playbackMode {
@@ -260,7 +247,6 @@ func (m *Manager) ActivateTheme(id, playbackMode string) error {
 			return fmt.Errorf("invalid playback mode: %s (must be auto, always, or poster)", playbackMode)
 		}
 	}
-
 	return m.saveConfigLocked()
 }
 
@@ -269,37 +255,30 @@ func (m *Manager) GetThemeAsset(id, filename string) (string, error) {
 	if !validIDRegex.MatchString(id) {
 		return "", errors.New("invalid theme id")
 	}
-
 	cleanFile := filepath.Base(filename)
 	if cleanFile != filename || !validFileRegex.MatchString(cleanFile) {
 		return "", errors.New("invalid asset filename")
 	}
-
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
 	var fullPath string
 	if id == LegacyThemeID {
 		fullPath = filepath.Join(m.wallpapersDir, cleanFile)
 	} else {
 		fullPath = filepath.Join(m.baseDir, id, cleanFile)
 	}
-
 	cleanTarget := filepath.Clean(fullPath)
 	expectedRoot := m.baseDir
 	if id == LegacyThemeID {
 		expectedRoot = m.wallpapersDir
 	}
-
 	if !strings.HasPrefix(cleanTarget, filepath.Clean(expectedRoot)) {
 		return "", errors.New("access denied: path traversal detected")
 	}
-
 	info, err := os.Stat(cleanTarget)
 	if err != nil || info.IsDir() {
 		return "", os.ErrNotExist
 	}
-
 	return cleanTarget, nil
 }
 
@@ -308,7 +287,6 @@ func (m *Manager) ImportTheme(r io.Reader, size int64) (*ThemeMeta, error) {
 	if size > MaxPackageSizeBytes {
 		return nil, fmt.Errorf("package exceeds maximum size limit (35 MB): got %d bytes", size)
 	}
-
 	// 1. Stage zip to a temp file
 	tmpZip, err := os.CreateTemp("", "cbx_theme_pkg_*.zip")
 	if err != nil {
@@ -318,7 +296,6 @@ func (m *Manager) ImportTheme(r io.Reader, size int64) (*ThemeMeta, error) {
 		_ = tmpZip.Close()
 		_ = os.Remove(tmpZip.Name())
 	}()
-
 	written, err := io.Copy(tmpZip, r)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read package stream: %w", err)
@@ -326,21 +303,18 @@ func (m *Manager) ImportTheme(r io.Reader, size int64) (*ThemeMeta, error) {
 	if written > MaxPackageSizeBytes {
 		return nil, fmt.Errorf("stream exceeds maximum size limit (35 MB): got %d bytes", written)
 	}
-
 	// 2. Open Zip archive
 	zr, err := zip.OpenReader(tmpZip.Name())
 	if err != nil {
 		return nil, fmt.Errorf("invalid zip archive: %w", err)
 	}
 	defer zr.Close()
-
 	// 3. Extract to staging directory with ZipSlip & Extension Whitelist checks
 	stagingDir, err := os.MkdirTemp("", "cbx_theme_unpack_*")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create staging dir: %w", err)
 	}
 	defer os.RemoveAll(stagingDir)
-
 	allowedExts := map[string]bool{
 		".json": true,
 		".mp4":  true,
@@ -350,7 +324,6 @@ func (m *Manager) ImportTheme(r io.Reader, size int64) (*ThemeMeta, error) {
 		".jpg":  true,
 		".jpeg": true,
 	}
-
 	for _, f := range zr.File {
 		// Strict ZipSlip check
 		cleanName := filepath.Clean(f.Name)
@@ -358,31 +331,25 @@ func (m *Manager) ImportTheme(r io.Reader, size int64) (*ThemeMeta, error) {
 		if !strings.HasPrefix(targetPath, filepath.Clean(stagingDir)+string(os.PathSeparator)) && targetPath != stagingDir {
 			return nil, fmt.Errorf("security violation: ZipSlip attack detected in file '%s'", f.Name)
 		}
-
 		if f.FileInfo().IsDir() {
 			_ = os.MkdirAll(targetPath, 0755)
 			continue
 		}
-
 		// Whitelist check
 		ext := strings.ToLower(filepath.Ext(cleanName))
 		if !allowedExts[ext] {
 			return nil, fmt.Errorf("unauthorized file type in theme package: '%s'", cleanName)
 		}
-
 		_ = os.MkdirAll(filepath.Dir(targetPath), 0755)
-
 		outFile, err := os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
 		if err != nil {
 			return nil, fmt.Errorf("failed to write extracted file: %w", err)
 		}
-
 		rc, err := f.Open()
 		if err != nil {
 			outFile.Close()
 			return nil, fmt.Errorf("failed to read zip member '%s': %w", f.Name, err)
 		}
-
 		_, copyErr := io.Copy(outFile, rc)
 		rc.Close()
 		outFile.Close()
@@ -390,26 +357,22 @@ func (m *Manager) ImportTheme(r io.Reader, size int64) (*ThemeMeta, error) {
 			return nil, fmt.Errorf("failed to extract file '%s': %w", f.Name, copyErr)
 		}
 	}
-
 	// 4. Validate theme.json
 	themeJSONPath := filepath.Join(stagingDir, "theme.json")
 	data, err := os.ReadFile(themeJSONPath)
 	if err != nil {
 		return nil, errors.New("missing theme.json in theme package")
 	}
-
 	var meta ThemeMeta
 	if err := json.Unmarshal(data, &meta); err != nil {
 		return nil, fmt.Errorf("invalid theme.json syntax: %w", err)
 	}
-
 	if meta.ID == "" || !validIDRegex.MatchString(meta.ID) {
 		return nil, fmt.Errorf("invalid theme ID in theme.json: '%s'", meta.ID)
 	}
 	if meta.ID == DefaultThemeID || meta.ID == LegacyThemeID {
 		return nil, fmt.Errorf("cannot overwrite built-in reserved theme ID: '%s'", meta.ID)
 	}
-
 	// 5. CSS Token Double-Ended Whitelist & Injection Defense
 	for k, v := range meta.Tokens {
 		if !tokenKeyRegex.MatchString(k) {
@@ -428,14 +391,12 @@ func (m *Manager) ImportTheme(r io.Reader, size int64) (*ThemeMeta, error) {
 			return nil, fmt.Errorf("CSS token value not a valid color in '%s': '%s'", k, v)
 		}
 	}
-
 	// 6. Atomic Install: os.Rename into baseDir/meta.ID
 	destDir := filepath.Join(m.baseDir, meta.ID)
 	_ = os.RemoveAll(destDir)
 	if err := os.Rename(stagingDir, destDir); err != nil {
 		return nil, fmt.Errorf("failed to finalize theme installation: %w", err)
 	}
-
 	// 7. Update in-memory registry & auto-activate
 	m.mu.Lock()
 	meta.IsBuiltin = false
@@ -444,7 +405,6 @@ func (m *Manager) ImportTheme(r io.Reader, size int64) (*ThemeMeta, error) {
 	m.activeID = meta.ID
 	_ = m.saveConfigLocked()
 	m.mu.Unlock()
-
 	return &meta, nil
 }
 
@@ -453,21 +413,16 @@ func (m *Manager) DeleteTheme(id string) error {
 	if id == DefaultThemeID || id == LegacyThemeID {
 		return errors.New("cannot delete built-in protected theme")
 	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	targetDir := filepath.Join(m.baseDir, id)
 	if err := os.RemoveAll(targetDir); err != nil {
 		return fmt.Errorf("failed to remove theme directory: %w", err)
 	}
-
 	delete(m.cachedThemes, id)
-
 	if m.activeID == id {
 		m.activeID = DefaultThemeID
 		_ = m.saveConfigLocked()
 	}
-
 	return nil
 }

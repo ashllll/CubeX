@@ -22,7 +22,6 @@ func DetectTotalRAMMb() int64 {
 			totalMb = mb
 		}
 	}
-
 	// 1. cgroups v2 memory.max
 	if data, err := os.ReadFile("/sys/fs/cgroup/memory.max"); err == nil {
 		str := strings.TrimSpace(string(data))
@@ -32,7 +31,6 @@ func DetectTotalRAMMb() int64 {
 			}
 		}
 	}
-
 	// 2. cgroups v1 memory.limit_in_bytes
 	if data, err := os.ReadFile("/sys/fs/cgroup/memory/memory.limit_in_bytes"); err == nil {
 		str := strings.TrimSpace(string(data))
@@ -42,7 +40,6 @@ func DetectTotalRAMMb() int64 {
 			}
 		}
 	}
-
 	// 3. /proc/meminfo MemTotal
 	if data, err := os.ReadFile("/proc/meminfo"); err == nil {
 		for _, line := range strings.Split(string(data), "\n") {
@@ -57,7 +54,6 @@ func DetectTotalRAMMb() int64 {
 			}
 		}
 	}
-
 	if totalMb <= 0 {
 		return 1024
 	}
@@ -77,7 +73,6 @@ func DetectAvailableRAMMb() int64 {
 			availMb = mb
 		}
 	}
-
 	// 1. cgroups v2: memory.max - memory.current
 	if maxRaw, err := os.ReadFile("/sys/fs/cgroup/memory.max"); err == nil {
 		maxStr := strings.TrimSpace(string(maxRaw))
@@ -91,7 +86,6 @@ func DetectAvailableRAMMb() int64 {
 			}
 		}
 	}
-
 	// 2. cgroups v1: memory.limit_in_bytes - memory.usage_in_bytes
 	if limRaw, err := os.ReadFile("/sys/fs/cgroup/memory/memory.limit_in_bytes"); err == nil {
 		if limBytes, e1 := strconv.ParseInt(strings.TrimSpace(string(limRaw)), 10, 64); e1 == nil && limBytes > 0 && limBytes < (1<<60) {
@@ -102,7 +96,6 @@ func DetectAvailableRAMMb() int64 {
 			}
 		}
 	}
-
 	// 3. /proc/meminfo MemAvailable
 	if data, err := os.ReadFile("/proc/meminfo"); err == nil {
 		for _, line := range strings.Split(string(data), "\n") {
@@ -117,7 +110,6 @@ func DetectAvailableRAMMb() int64 {
 			}
 		}
 	}
-
 	if availMb <= 0 {
 		total := DetectTotalRAMMb()
 		if total > 0 {
@@ -189,7 +181,6 @@ func NewMemoryGuard(limitMiB int, isWebUIActive func() bool) *MemoryGuard {
 			debug.SetMemoryLimit(limitBytes)
 		}
 	}
-
 	return &MemoryGuard{
 		limitBytes:        limitBytes,
 		isWebUIActiveFunc: isWebUIActive,
@@ -218,7 +209,6 @@ func (mg *MemoryGuard) StartIdleScavenger(ctx context.Context, interval time.Dur
 	if interval <= 0 {
 		interval = 3 * time.Minute
 	}
-
 	// 冷启动 15s 后触发一次温和归还，释放初始化期临时堆页
 	warmupDelay := 15 * time.Second
 	if interval < warmupDelay {
@@ -232,10 +222,8 @@ func (mg *MemoryGuard) StartIdleScavenger(ctx context.Context, interval time.Dur
 			mg.ScavengeNow()
 		}
 	}
-
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-
 	for {
 		select {
 		case <-ctx.Done():

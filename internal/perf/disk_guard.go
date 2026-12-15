@@ -30,7 +30,6 @@ func CleanupOrphanTempFiles(maxAge time.Duration, dirs ...string) int {
 			continue
 		}
 		seen[d] = struct{}{}
-
 		entries, err := os.ReadDir(d)
 		if err != nil {
 			continue
@@ -67,13 +66,11 @@ func GuardManagedLogsAndDisk(diskCheckDir string, logPaths []string, maxFileByte
 	if minFreeMB <= 0 {
 		minFreeMB = DefaultMinDiskFreeMB
 	}
-
 	availMB := int64(-1)
 	if strings.TrimSpace(diskCheckDir) != "" {
 		availMB = DetectDiskFreeMB(diskCheckDir)
 	}
 	lowDisk := availMB >= 0 && availMB < minFreeMB
-
 	var truncated []string
 	seen := make(map[string]struct{}, len(logPaths))
 	for _, rawPath := range logPaths {
@@ -85,7 +82,6 @@ func GuardManagedLogsAndDisk(diskCheckDir string, logPaths []string, maxFileByte
 			continue
 		}
 		seen[p] = struct{}{}
-
 		info, err := os.Stat(p)
 		if err != nil || info.IsDir() {
 			continue

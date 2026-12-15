@@ -119,14 +119,11 @@ func (s *SnapshotStore) SaveIfChanged(subMeta schema.Subscription, oldNodes []sc
 	if err != nil {
 		return false, err
 	}
-
 	digest := computeValidNodesDigest(oldNodes)
 	copiedNodes := make([]schema.ProxyNode, len(oldNodes))
 	copy(copiedNodes, oldNodes)
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	existing, err := s.loadLocked(path)
 	if err != nil {
 		existing = nil
@@ -134,7 +131,6 @@ func (s *SnapshotStore) SaveIfChanged(subMeta schema.Subscription, oldNodes []sc
 	if len(existing) > 0 && existing[0].NodesDigest == digest && existing[0].SubURL == subMeta.URL {
 		return false, nil
 	}
-
 	now := time.Now()
 	if reason == "" {
 		reason = "更新前自动备份"
@@ -155,7 +151,6 @@ func (s *SnapshotStore) SaveIfChanged(subMeta schema.Subscription, oldNodes []sc
 		Reason:      reason,
 		Nodes:       copiedNodes,
 	}
-
 	next := make([]SubSnapshot, 0, MaxSnapshotsPerSub)
 	next = append(next, snap)
 	for _, old := range existing {
@@ -181,7 +176,6 @@ func (s *SnapshotStore) ListSummaries(subID string) ([]SnapshotSummary, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	snaps, err := s.loadLocked(path)
 	if err != nil {
 		return nil, err
@@ -207,7 +201,6 @@ func (s *SnapshotStore) ListAllCounts() map[string]int {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return counts
@@ -235,7 +228,6 @@ func (s *SnapshotStore) GetSnapshot(subID, snapshotID string) (*SubSnapshot, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	snaps, err := s.loadLocked(path)
 	if err != nil {
 		return nil, err
@@ -267,7 +259,6 @@ func (s *SnapshotStore) DeleteSubSnapshots(subID string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
 	}

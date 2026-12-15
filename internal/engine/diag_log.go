@@ -56,10 +56,8 @@ func (l *boundedDiagLogger) WriteLine(level, module, msg string) {
 		return
 	}
 	line := fmt.Sprintf("%s [%s] [%s] %s\n", time.Now().Format(time.RFC3339), level, module, clean)
-
 	l.mu.Lock()
 	defer l.mu.Unlock()
-
 	_ = os.MkdirAll(filepath.Dir(l.path), 0700)
 	if st, err := os.Stat(l.path); err == nil && st.Size()+int64(len(line)) > l.maxBytes {
 		backup := l.path + ".1"
@@ -69,7 +67,6 @@ func (l *boundedDiagLogger) WriteLine(level, module, msg string) {
 			config.EnforceRuntimeTmpfsQuota(l.quotaDir, l.quotaMaxBytes)
 		}
 	}
-
 	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return

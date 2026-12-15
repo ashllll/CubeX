@@ -150,16 +150,13 @@ func (o *Orchestrator) Bootstrap() BootstrapInfo {
 	layout := config.ResolveStorageLayout(o.workDir)
 	sbVer, mhVer := config.MetaCoreVersions(filepath.Join(o.workDir, "meta.json"))
 	topo := netenv.DetectHostTopology("", "")
-
 	var existing *config.InstallManifest
 	if m, err := config.LoadInstallManifest(layout.ManifestPath); err == nil {
 		existing = m
 	}
-
 	o.mu.RLock()
 	activeJob := cloneJobSnapshot(o.currentJob)
 	o.mu.RUnlock()
-
 	fp := netenv.DetectRouterFingerprint(topo.GatewayIP, true)
 	return BootstrapInfo{
 		Version: o.version,
@@ -197,12 +194,10 @@ func (o *Orchestrator) RunPreflight(ctx context.Context, spec TargetSpec) (*Pref
 		return nil, fmt.Errorf("%w: %s -> %s", ErrInvalidTransition, o.phase, PhasePreflight)
 	}
 	o.mu.Unlock()
-
 	drv, err := o.registry.Get(spec.Platform)
 	if err != nil {
 		return nil, err
 	}
-
 	report, err := drv.Preflight(ctx, spec)
 	if err != nil {
 		return nil, err
@@ -222,7 +217,6 @@ func (o *Orchestrator) RunPreflight(ctx context.Context, spec TargetSpec) (*Pref
 	report.BlockerCount = blockers
 	report.WarningCount = warnings
 	report.Ready = blockers == 0
-
 	o.mu.Lock()
 	o.phase = PhasePreflight
 	o.lastReport = report
@@ -239,7 +233,6 @@ func (o *Orchestrator) BuildPlan(ctx context.Context, spec TargetSpec) (*DeployP
 	}
 	preflight := o.lastReport
 	o.mu.RUnlock()
-
 	if preflight == nil || preflight.Platform != spec.Platform {
 		var err error
 		preflight, err = o.RunPreflight(ctx, spec)
@@ -250,12 +243,10 @@ func (o *Orchestrator) BuildPlan(ctx context.Context, spec TargetSpec) (*DeployP
 	if !preflight.Ready || preflight.BlockerCount > 0 {
 		return nil, ErrPreflightBlocked
 	}
-
 	drv, err := o.registry.Get(spec.Platform)
 	if err != nil {
 		return nil, err
 	}
-
 	plan, err := drv.BuildPlan(ctx, spec, preflight)
 	if err != nil {
 		return nil, err
@@ -270,7 +261,6 @@ func (o *Orchestrator) BuildPlan(ctx context.Context, spec TargetSpec) (*DeployP
 		plan.StorageMode = config.StorageModeSingleStore
 	}
 	plan.Target = spec.Redacted()
-
 	o.mu.Lock()
 	if !CanTransition(o.phase, PhasePlanned) {
 		o.mu.Unlock()
@@ -288,7 +278,6 @@ func (o *Orchestrator) StartJob(spec TargetSpec, plan *DeployPlan) (*JobSnapshot
 	if err != nil {
 		return nil, err
 	}
-
 	o.mu.Lock()
 	if !o.phase.IsTerminal() {
 		o.mu.Unlock()
@@ -305,7 +294,6 @@ func (o *Orchestrator) StartJob(spec TargetSpec, plan *DeployPlan) (*JobSnapshot
 		o.mu.Unlock()
 		return nil, fmt.Errorf("%w: %s -> %s", ErrInvalidTransition, o.phase, PhaseProvisioning)
 	}
-
 	now := time.Now().UTC()
 	steps := make([]StepState, 0, len(plan.Actions))
 	for _, act := range plan.Actions {
@@ -316,7 +304,6 @@ func (o *Orchestrator) StartJob(spec TargetSpec, plan *DeployPlan) (*JobSnapshot
 			Status: StepPending,
 		})
 	}
-
 	job := &JobSnapshot{
 		JobID:       newShortID("job"),
 		PlanID:      plan.PlanID,
@@ -328,27 +315,22 @@ func (o *Orchestrator) StartJob(spec TargetSpec, plan *DeployPlan) (*JobSnapshot
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
-
 	jobCtx, cancel := context.WithCancel(context.Background())
 	o.phase = PhaseProvisioning
 	o.currentJob = job
 	o.cancelFn = cancel
 	snap := cloneJobSnapshot(job)
 	o.mu.Unlock()
-
 	o.events.RegisterSecrets(spec.Secrets()...)
 	o.saveCheckpoint(snap)
-
 	sink := &jobEventSink{
 		orch:  o,
 		jobID: job.JobID,
 	}
 	sink.OnPhase(PhaseProvisioning, fmt.Sprintf("开始执行 %s 底座编排作业 (%s)", spec.Platform, job.JobID))
-
 	netutil.SafeGo("deployer-job-"+job.JobID, func() {
 		o.runJobLifecycle(jobCtx, drv, spec, plan, sink, job.JobID)
 	})
-
 	return snap, nil
 }
 
@@ -360,7 +342,6 @@ func (o *Orchestrator) runJobLifecycle(ctx context.Context, drv Driver, spec Tar
 			o.failJob(jobID, errMsg)
 		}
 	}()
-
 	receipt, execErr := drv.Execute(ctx, spec, plan, sink)
 	if receipt != nil {
 		o.mu.Lock()
@@ -375,12 +356,10 @@ func (o *Orchestrator) runJobLifecycle(ctx context.Context, drv Driver, spec Tar
 		o.failJob(jobID, execErr.Error())
 		return
 	}
-
 	// 进入三灯闭环验收阶段
 	if err := o.transitionActiveJob(jobID, PhaseVerifying, 85); err == nil {
 		sink.OnPhase(PhaseVerifying, "编排下发完成，正在执行三灯闭环验收...")
 	}
-
 	verifyReport, verifyErr := drv.Verify(ctx, spec, sink)
 	if verifyReport != nil {
 		o.mu.Lock()
@@ -401,11 +380,9 @@ func (o *Orchestrator) runJobLifecycle(ctx context.Context, drv Driver, spec Tar
 		o.failJob(jobID, verifyErr.Error())
 		return
 	}
-
 	if spec.LocalMode {
 		o.writeLocalInstallManifest(spec)
 	}
-
 	o.mu.Lock()
 	var finalSnap *JobSnapshot
 	if o.currentJob != nil && o.currentJob.JobID == jobID {
@@ -418,7 +395,6 @@ func (o *Orchestrator) runJobLifecycle(ctx context.Context, drv Driver, spec Tar
 		o.saveCheckpoint(finalSnap)
 	}
 	o.mu.Unlock()
-
 	if finalSnap != nil {
 		o.events.Publish(Event{
 			JobID:       jobID,
@@ -448,13 +424,11 @@ func (o *Orchestrator) StartRollback(jobID string, spec TargetSpec) (*JobSnapsho
 	if spec.Platform == "" {
 		spec.Platform = platform
 	}
-
 	drv, err := o.registry.Get(platform)
 	if err != nil {
 		o.mu.Unlock()
 		return nil, err
 	}
-
 	rbCtx, cancel := context.WithCancel(context.Background())
 	o.phase = PhaseRollingBack
 	o.currentJob.Phase = PhaseRollingBack
@@ -463,16 +437,13 @@ func (o *Orchestrator) StartRollback(jobID string, spec TargetSpec) (*JobSnapsho
 	o.cancelFn = cancel
 	snap := cloneJobSnapshot(o.currentJob)
 	o.mu.Unlock()
-
 	o.events.RegisterSecrets(spec.Secrets()...)
 	o.saveCheckpoint(snap)
-
 	sink := &jobEventSink{
 		orch:  o,
 		jobID: targetJobID,
 	}
 	sink.OnPhase(PhaseRollingBack, "正在对称撤回已下发的变更与路由规则...")
-
 	netutil.SafeGo("deployer-rollback-"+targetJobID, func() {
 		defer func() {
 			o.events.ClearSecrets()
@@ -480,12 +451,10 @@ func (o *Orchestrator) StartRollback(jobID string, spec TargetSpec) (*JobSnapsho
 				o.failJob(targetJobID, fmt.Sprintf("rollback panic recovered: %v", r))
 			}
 		}()
-
 		if rbErr := drv.Rollback(rbCtx, spec, receipt, sink); rbErr != nil {
 			o.failJob(targetJobID, fmt.Sprintf("回滚未完全成功: %v", rbErr))
 			return
 		}
-
 		o.mu.Lock()
 		var doneSnap *JobSnapshot
 		if o.currentJob != nil && o.currentJob.JobID == targetJobID {
@@ -503,7 +472,6 @@ func (o *Orchestrator) StartRollback(jobID string, spec TargetSpec) (*JobSnapsho
 			o.saveCheckpoint(doneSnap)
 		}
 		o.mu.Unlock()
-
 		if doneSnap != nil {
 			o.events.Publish(Event{
 				JobID:   targetJobID,
@@ -514,7 +482,6 @@ func (o *Orchestrator) StartRollback(jobID string, spec TargetSpec) (*JobSnapsho
 			})
 		}
 	})
-
 	return snap, nil
 }
 
@@ -561,7 +528,6 @@ func (o *Orchestrator) failJob(jobID, reason string) {
 		o.saveCheckpoint(snap)
 	}
 	o.mu.Unlock()
-
 	if snap != nil {
 		o.events.Publish(Event{
 			JobID:   jobID,
@@ -679,7 +645,6 @@ func (s *jobEventSink) OnStepStart(stepID, title string) {
 		s.orch.currentJob.UpdatedAt = now
 	}
 	s.orch.mu.Unlock()
-
 	s.orch.events.Publish(Event{
 		JobID:      s.jobID,
 		Type:       EventStep,
@@ -725,7 +690,6 @@ func (s *jobEventSink) finishStep(stepID string, status StepStatus, message stri
 		s.orch.currentJob.UpdatedAt = now
 	}
 	s.orch.mu.Unlock()
-
 	lvl := "info"
 	if status == StepFailed {
 		lvl = "error"
@@ -765,7 +729,6 @@ func (s *jobEventSink) SetProgress(pct int) {
 		s.orch.currentJob.UpdatedAt = time.Now().UTC()
 	}
 	s.orch.mu.Unlock()
-
 	s.orch.events.Publish(Event{
 		JobID:       s.jobID,
 		Type:        EventProgress,

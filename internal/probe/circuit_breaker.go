@@ -32,7 +32,6 @@ type NodeCircuitTracker struct {
 	ConsecutiveFails atomic.Int32 // 连续失败计数
 	QuarantineUntil  atomic.Int64 // 隔离截止毫秒时间戳
 	LastTripMilli    atomic.Int64 // 最近一次熔断时间
-
 	mu              sync.Mutex
 	head            int
 	count           int
@@ -55,14 +54,12 @@ type PassiveCircuitBreaker struct {
 	quarantineDur time.Duration // 兼容旧 RecordFailure 默认隔离时长
 	onTrip        func(nodeName string, reason string)
 	onRecover     func(nodeName string)
-
 	// v10.1.1 真实握手错误流被动熔断参数与风控护栏
 	handshakeWindow   time.Duration // 默认 6s
 	handshakeMinFails int           // 默认 4 次
 	handshakeMinHosts int           // 默认 2 个不同目标域名
 	backoffLadder     []time.Duration
 	localNetCheck     func() bool // 本机断网豁免快检 (<300ms)
-
 	stormMu            sync.Mutex
 	globalTripHistory  [8]int64
 	globalTripHead     int
@@ -137,21 +134,17 @@ func (cb *PassiveCircuitBreaker) RecordHandshakeFailure(nodeName, targetHost, re
 		return false, 0
 	}
 	now := time.Now().UnixMilli()
-
 	// Guard #4: 30s global anti-ping-pong storm cooldown
 	if now < cb.stormCooldownUntil.Load() {
 		return false, 0
 	}
-
 	t := cb.getOrCreateTracker(nodeName)
 	t.mu.Lock()
-
 	// Reset exponential backoff ladder if node stayed healthy >= 10 minutes after recovery
 	if t.recoveredAtMill > 0 && now-t.recoveredAtMill >= int64((10*time.Minute)/time.Millisecond) {
 		t.backoffStep = 0
 		t.recoveredAtMill = 0
 	}
-
 	t.ring[t.head] = NodeHealthSample{
 		TimestampMilli: now,
 		IsFailure:      true,
@@ -162,12 +155,10 @@ func (cb *PassiveCircuitBreaker) RecordHandshakeFailure(nodeName, targetHost, re
 		t.count++
 	}
 	t.ConsecutiveFails.Add(1)
-
 	if CircuitState(t.State.Load()) == StateOpen && now < t.QuarantineUntil.Load() {
 		t.mu.Unlock()
 		return false, 0
 	}
-
 	// Guard #1: 6s sliding window requiring >= 4 failures AND >= 2 distinct target hosts
 	cutoff := now - cb.handshakeWindow.Milliseconds()
 	winFails := 0
@@ -182,13 +173,11 @@ func (cb *PassiveCircuitBreaker) RecordHandshakeFailure(nodeName, targetHost, re
 			distinctTargets[s.TargetHost] = struct{}{}
 		}
 	}
-
 	if winFails < cb.handshakeMinFails || len(distinctTargets) < cb.handshakeMinHosts {
 		t.mu.Unlock()
 		return false, 0
 	}
 	t.mu.Unlock()
-
 	// Guard #2: Local broadband outage exemption (check outside tracker lock)
 	cb.mu.RLock()
 	netCheck := cb.localNetCheck
@@ -196,7 +185,6 @@ func (cb *PassiveCircuitBreaker) RecordHandshakeFailure(nodeName, targetHost, re
 	if netCheck != nil && !netCheck() {
 		return false, 0
 	}
-
 	// Guard #4 (record global trip & trip storm gate if >= 3 emergency trips within 30s)
 	cb.stormMu.Lock()
 	if now < cb.stormCooldownUntil.Load() {
@@ -219,7 +207,6 @@ func (cb *PassiveCircuitBreaker) RecordHandshakeFailure(nodeName, targetHost, re
 		cb.stormCooldownUntil.Store(now + 30_000)
 	}
 	cb.stormMu.Unlock()
-
 	// Guard #3: Exponential backoff quarantine (60s -> 180s -> 600s -> 1800s)
 	t.mu.Lock()
 	if CircuitState(t.State.Load()) == StateOpen && now < t.QuarantineUntil.Load() {
@@ -242,7 +229,6 @@ func (cb *PassiveCircuitBreaker) RecordHandshakeFailure(nodeName, targetHost, re
 	t.head = 0
 	t.tripCount++
 	t.mu.Unlock()
-
 	if cb.onTrip != nil {
 		go cb.onTrip(nodeName, reason)
 	}
@@ -256,13 +242,11 @@ func (cb *PassiveCircuitBreaker) getOrCreateTracker(nodeName string) *NodeCircui
 	if ok {
 		return t
 	}
-
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
 	if t, ok = cb.trackers[nodeName]; ok {
 		return t
 	}
-
 	// 硬上限防护：防止恶意或超大订阅导致 map 无限膨胀 (最多追踪 128 个活跃节点)
 	if len(cb.trackers) >= 128 {
 		// 清理最老或已闭合的 tracker
@@ -273,7 +257,6 @@ func (cb *PassiveCircuitBreaker) getOrCreateTracker(nodeName string) *NodeCircui
 			}
 		}
 	}
-
 	t = &NodeCircuitTracker{
 		NodeName: nodeName,
 	}
@@ -290,10 +273,8 @@ func (cb *PassiveCircuitBreaker) RecordFailure(nodeName string, reason string) b
 	}
 	t := cb.getOrCreateTracker(nodeName)
 	now := time.Now().UnixMilli()
-
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
 	// 记录到环形数组
 	t.ring[t.head] = NodeHealthSample{
 		TimestampMilli: now,
@@ -303,14 +284,11 @@ func (cb *PassiveCircuitBreaker) RecordFailure(nodeName string, reason string) b
 	if t.count < len(t.ring) {
 		t.count++
 	}
-
 	fails := t.ConsecutiveFails.Add(1)
-
 	// 若已处于熔断状态，直接返回
 	if CircuitState(t.State.Load()) == StateOpen {
 		return false
 	}
-
 	// 判定是否达到熔断阈值 (连续 >= 5 次失败，或环形窗口内过去 10 秒失败密集)
 	if fails >= cb.failThreshold {
 		t.State.Store(int32(StateOpen))
@@ -318,13 +296,11 @@ func (cb *PassiveCircuitBreaker) RecordFailure(nodeName string, reason string) b
 		t.QuarantineUntil.Store(quarantineUntil)
 		t.LastTripMilli.Store(now)
 		t.tripCount++
-
 		if cb.onTrip != nil {
 			go cb.onTrip(nodeName, reason)
 		}
 		return true
 	}
-
 	return false
 }
 
@@ -339,11 +315,9 @@ func (cb *PassiveCircuitBreaker) RecordSuccess(nodeName string, downBytes int64)
 	if !ok {
 		return
 	}
-
 	now := time.Now().UnixMilli()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
 	t.ring[t.head] = NodeHealthSample{
 		TimestampMilli: now,
 		IsFailure:      false,
@@ -353,10 +327,8 @@ func (cb *PassiveCircuitBreaker) RecordSuccess(nodeName string, downBytes int64)
 	if t.count < len(t.ring) {
 		t.count++
 	}
-
 	// 成功恢复，连续失败计数清零
 	t.ConsecutiveFails.Store(0)
-
 	// 若处于半开试探状态，收到下行即认定节点恢复
 	if CircuitState(t.State.Load()) == StateHalfOpen {
 		t.State.Store(int32(StateClosed))
@@ -376,26 +348,21 @@ func (cb *PassiveCircuitBreaker) IsNodeQuarantined(nodeName string) bool {
 	if !ok {
 		return false
 	}
-
 	state := CircuitState(t.State.Load())
 	if state == StateClosed {
 		return false
 	}
-
 	now := time.Now().UnixMilli()
 	quarantineUntil := t.QuarantineUntil.Load()
-
 	// 隔离期未满，继续阻断
 	if state == StateOpen && now < quarantineUntil {
 		return true
 	}
-
 	// 隔离期满，自动推进至 Half-Open 状态
 	if state == StateOpen && now >= quarantineUntil {
 		t.State.Store(int32(StateHalfOpen))
 		return false // 允许试探请求通过
 	}
-
 	return false
 }
 
@@ -407,7 +374,6 @@ func (cb *PassiveCircuitBreaker) ResetNode(nodeName string) {
 	if !ok {
 		return
 	}
-
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.State.Store(int32(StateClosed))
@@ -419,7 +385,6 @@ func (cb *PassiveCircuitBreaker) ResetNode(nodeName string) {
 func (cb *PassiveCircuitBreaker) GetQuarantinedNodes() map[string]int64 {
 	cb.mu.RLock()
 	defer cb.mu.RUnlock()
-
 	now := time.Now().UnixMilli()
 	res := make(map[string]int64, len(cb.trackers))
 	for name, t := range cb.trackers {

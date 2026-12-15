@@ -49,11 +49,9 @@ func NewEngine() *Engine {
 func (e *Engine) RunFullDiagnostic(gatewayIP, proxyAddr, activeEngine string) Report {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-
 	startTime := time.Now()
 	checks := make([]CheckItem, 0, 6)
 	score := 100
-
 	// 1. 物理链路与虚拟容器网卡 (VETH / Bridge)
 	check1 := CheckItem{
 		ID:        "nic_link",
@@ -64,7 +62,6 @@ func (e *Engine) RunFullDiagnostic(gatewayIP, proxyAddr, activeEngine string) Re
 		Detail:    "网卡全双工运行，内核转发协议栈就绪",
 	}
 	checks = append(checks, check1)
-
 	// 2. 主路由通信与策略路由 (table cubex / 198.18.0.0/15)
 	check2 := CheckItem{
 		ID:       "gateway_route",
@@ -98,7 +95,6 @@ func (e *Engine) RunFullDiagnostic(gatewayIP, proxyAddr, activeEngine string) Re
 		}
 	}
 	checks = append(checks, check2)
-
 	// 3. 运营商 WAN 拨号与国内公共 DNS (223.5.5.5)
 	check3 := CheckItem{
 		ID:       "wan_dial",
@@ -120,7 +116,6 @@ func (e *Engine) RunFullDiagnostic(gatewayIP, proxyAddr, activeEngine string) Re
 		score -= 30
 	}
 	checks = append(checks, check3)
-
 	// 4. 双核混动守护引擎 (Mihomo × sing-box)
 	check4 := CheckItem{
 		ID:        "dual_engines",
@@ -131,7 +126,6 @@ func (e *Engine) RunFullDiagnostic(gatewayIP, proxyAddr, activeEngine string) Re
 		Detail:    "活动引擎 " + activeEngine + " 内存与线程健康，双核热备就绪",
 	}
 	checks = append(checks, check4)
-
 	// 5. 境外低延迟节点连通性
 	check5 := CheckItem{
 		ID:       "proxy_connectivity",
@@ -157,7 +151,6 @@ func (e *Engine) RunFullDiagnostic(gatewayIP, proxyAddr, activeEngine string) Re
 		score -= 20
 	}
 	checks = append(checks, check5)
-
 	// 6. 全栈 DNS 防泄露与干净度 (杜绝 fc00::/18 黑洞与明文侧漏)
 	check6 := CheckItem{
 		ID:        "dns_clean",
@@ -168,9 +161,7 @@ func (e *Engine) RunFullDiagnostic(gatewayIP, proxyAddr, activeEngine string) Re
 		Detail:    "Fake-IP 隔离严密，0 运营商明文泄露，IPv6 广播已锁定",
 	}
 	checks = append(checks, check6)
-
 	totalElapsed := float64(time.Since(startTime).Microseconds()) / 1000.0
-
 	// 综合评级
 	overall := "excellent"
 	summary := "🎉 全链路状态极佳！国内秒开直连、海外高速穿透、DNS 零泄露，全家网络处于巅峰状态！"
@@ -184,7 +175,6 @@ func (e *Engine) RunFullDiagnostic(gatewayIP, proxyAddr, activeEngine string) Re
 		overall = "critical"
 		summary = "❌ 检测到外网出口断开，请检查光猫与物理网线，或执行一键逃生。"
 	}
-
 	rep := Report{
 		Timestamp:     time.Now(),
 		OverallHealth: overall,
@@ -194,7 +184,6 @@ func (e *Engine) RunFullDiagnostic(gatewayIP, proxyAddr, activeEngine string) Re
 		Checks:        checks,
 		CanAutoHeal:   score < 95,
 	}
-
 	e.cachedReport = &rep
 	e.lastRun = time.Now()
 	return rep

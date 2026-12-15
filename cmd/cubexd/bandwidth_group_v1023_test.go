@@ -214,14 +214,22 @@ func TestV1023_GroupBandwidthTop3DeferResetAndSubColdStart(t *testing.T) {
 		}))
 		defer subSrv.Close()
 
-		body := `{"name":"TestSub","url":"` + subSrv.URL + `/sub?token=secret123"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/sub/add", strings.NewReader(body))
+		body := `{"items":[{"name":"TestSub","url":"` + subSrv.URL + `/sub?token=secret123"}]}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/config/subscriptions/batch-add", strings.NewReader(body))
 		rec := httptest.NewRecorder()
-		srv.handleSubAdd(rec, req)
+		srv.handleSubBatchAdd(rec, req)
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
-		if out["status"] != "error" || out["http_status"] != float64(401) || strings.TrimSpace(out["error_hint"].(string)) == "" {
-			t.Fatalf("expected handleSubAdd to return 401 and non-empty plain-Chinese error_hint, got %+v", out)
+		failed, _ := out["failed_items"].([]any)
+		item, _ := func() (map[string]any, bool) {
+			if len(failed) == 0 {
+				return nil, false
+			}
+			m, ok := failed[0].(map[string]any)
+			return m, ok
+		}()
+		if ok, _ := out["ok"].(bool); ok || len(failed) != 1 || item["http_status"] != "401" || strings.TrimSpace(item["hint"].(string)) == "" {
+			t.Fatalf("expected batch add to return 401 failure with non-empty plain-Chinese hint, got %+v", out)
 		}
 		if strings.Contains(rec.Body.String(), "secret123") {
 			t.Fatalf("response leaked subscription token: %s", rec.Body.String())

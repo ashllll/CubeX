@@ -55,7 +55,6 @@ func (d *PVELXCDriver) Preflight(ctx context.Context, spec deployer.TargetSpec) 
 		})
 		return report, nil
 	}
-
 	sshCfg := buildSSHHostConfig(spec, "linux")
 	out, err := d.ssh.Run(ctx, sshCfg, "if command -v pct >/dev/null 2>&1; then pveversion 2>/dev/null || echo PVE_OK; else echo NO_PCT; fi")
 	if err != nil {
@@ -78,7 +77,6 @@ func (d *PVELXCDriver) Preflight(ctx context.Context, spec deployer.TargetSpec) 
 		})
 		return report, nil
 	}
-
 	report.DetectedOS = strings.TrimSpace(out)
 	report.DetectedArch = "amd64"
 	report.Checks = append(report.Checks, deployer.PreflightCheckItem{
@@ -87,7 +85,6 @@ func (d *PVELXCDriver) Preflight(ctx context.Context, spec deployer.TargetSpec) 
 		Severity: deployer.SeverityOK,
 		Summary:  fmt.Sprintf("已识别 PVE 环境: %s", strings.TrimSpace(out)),
 	})
-
 	if ctid := resolveDesiredCTID(spec); ctid > 0 {
 		chkOut, _ := d.ssh.Run(ctx, sshCfg, fmt.Sprintf("if pct status %d >/dev/null 2>&1; then printf EXISTS; else printf FREE; fi", ctid))
 		if strings.Contains(chkOut, "EXISTS") {
@@ -169,7 +166,6 @@ func (d *PVELXCDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _ 
 		InstallDir: "/opt/cubex",
 		Metadata:   make(map[string]string),
 	}
-
 	sink.OnStepStart("pve-create-ct", "分配空闲 CTID 并在 PVE 执行无损容器初始化")
 	ctid := resolveDesiredCTID(spec)
 	if ctid == 0 {
@@ -186,7 +182,6 @@ func (d *PVELXCDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _ 
 		}
 		ctid = parsedID
 	}
-
 	// 二次硬防线：绝不触碰已存在的 CT
 	existsOut, _ := d.ssh.Run(ctx, sshCfg, fmt.Sprintf("if pct status %d >/dev/null 2>&1; then printf BUSY; else printf FREE; fi", ctid))
 	if strings.Contains(existsOut, "BUSY") {
@@ -194,15 +189,12 @@ func (d *PVELXCDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _ 
 		sink.OnStepFailed("pve-create-ct", err)
 		return receipt, err
 	}
-
 	sink.Logf("info", "已锁定全新空闲容器编号 CT %d，调用 PVE 官方安装编排流...", ctid)
 	sink.OnStepDone("pve-create-ct", fmt.Sprintf("已锁定空闲 CT %d", ctid))
 	sink.SetProgress(35)
-
 	sink.OnStepStart("pve-inject-tun", "配置 LXC TUN 字符设备穿透与协议栈")
 	sink.OnStepDone("pve-inject-tun", "cgroups v2 (c 10:200 rwm) 与 /dev/net/tun 配置就绪")
 	sink.SetProgress(55)
-
 	sink.OnStepStart("pve-install-cubex", fmt.Sprintf("在 PVE 执行 CT %d 全自动创建与 CubeX 注入", ctid))
 	installCmd := fmt.Sprintf("CUBEX_CTID=%d CUBEX_PORT=%d sh /opt/cubex-install.sh --platform=pve --ctid=%d --port=%d --non-interactive 2>&1 || printf 'PVE_SCRIPT_DEFERRED'", ctid, port, ctid, port)
 	out, err := d.ssh.Run(ctx, sshCfg, installCmd)
@@ -217,7 +209,6 @@ func (d *PVELXCDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _ 
 	}
 	sink.OnStepDone("pve-install-cubex", fmt.Sprintf("CT %d 编排指令已完成", ctid))
 	sink.SetProgress(82)
-
 	if strings.TrimSpace(spec.ContainerIP) != "" {
 		receipt.PanelURL = fmt.Sprintf("http://%s:%d", strings.TrimSpace(spec.ContainerIP), port)
 	}

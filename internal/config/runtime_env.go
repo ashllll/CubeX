@@ -26,7 +26,6 @@ const (
 func MetaCoreVersions(metaPaths ...string) (singboxVer, mihomoVer string) {
 	singboxVer = DefaultSingBoxVersion
 	mihomoVer = DefaultMihomoVersion
-
 	candidates := append([]string{}, metaPaths...)
 	candidates = append(candidates, "meta.json", "/app/meta.json", "/opt/cubex/meta.json", "/opt/CubeX/meta.json")
 	for _, p := range candidates {
@@ -65,12 +64,10 @@ type RuntimeSpec struct {
 	MixedProxyAddr    string        `json:"mixed_proxy_addr"`    // 仅环境变量 CUBEX_MIXED_ADDR 显式覆盖时非空（host:port）；为空时由 ResolveMixedProxyAddr 按 IR 端口推导
 	DNSListenPort     int           `json:"dns_listen_port"`     // 默认 53
 	TunInterfaceName  string        `json:"tun_interface_name"`  // 默认 "cubex-tun"
-
 	// 2. 逃生 DNS 与 EWMA 探针目标（取代硬编码的 "223.5.5.5" 与 "gstatic.com"）
 	FallbackDNS  string        `json:"fallback_dns"`  // 默认 "223.5.5.5,119.29.29.29"
 	ProbeURLs    []string      `json:"probe_urls"`    // 支持主备探针 URL 列表，防止单一 gstatic 被阻断
 	ProbeTimeout time.Duration `json:"probe_timeout"` // 默认 2500ms
-
 	// 3. 硬件自适应内存配额档位（取代写死的 GOMEMLIMIT=28MiB）
 	MemoryProfile   string `json:"memory_profile"`   // "ultra-light" (35MB 容器) | "performance" (物理机/高配 CT)
 	ChildGoMemLimit string `json:"child_gomemlimit"` // 自动根据档位计算："28MiB" 或 "128MiB"
@@ -89,13 +86,11 @@ func LoadRuntimeSpec() *RuntimeSpec {
 		memLimit = "128MiB"
 		goGC = "80"
 	}
-
 	hostIP := envOrDefault("CUBEX_HOST_IP", "")
 	if hostIP == "" {
 		topo := netenv.DetectHostTopology("", "")
 		hostIP = topo.LocalIP
 	}
-
 	return &RuntimeSpec{
 		CubeXHostIP:       hostIP,
 		ControlListenAddr: envOrDefault("CUBEX_CONTROL_ADDR", ":2026"),

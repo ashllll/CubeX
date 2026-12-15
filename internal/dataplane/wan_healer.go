@@ -48,12 +48,9 @@ func (h *WANHealer) WatchGatewayTransition(ctx context.Context, interval time.Du
 	if interval <= 0 {
 		interval = 15 * time.Second
 	}
-
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-
 	lastReachable := true
-
 	for {
 		select {
 		case <-ctx.Done():

@@ -79,13 +79,11 @@ func NormalizeTarget(rawHost string) string {
 	if rawHost == "" {
 		return ""
 	}
-
 	// Strip port if present
 	host := rawHost
 	if h, _, err := net.SplitHostPort(rawHost); err == nil {
 		host = h
 	}
-
 	// Check if host is IPv4
 	ip := net.ParseIP(host)
 	if ip != nil {
@@ -95,14 +93,12 @@ func NormalizeTarget(rawHost string) string {
 		// IPv6 /48
 		return ip.Mask(net.CIDRMask(48, 128)).String() + "/48"
 	}
-
 	// Host is domain: normalize to lowercase
 	host = strings.ToLower(host)
 	parts := strings.Split(host, ".")
 	if len(parts) <= 2 {
 		return host
 	}
-
 	// Heuristic eTLD+1 extraction
 	last2 := parts[len(parts)-2] + "." + parts[len(parts)-1]
 	// Handle common two-part TLDs: .com.cn, .org.cn, .co.uk, .com.hk
@@ -114,7 +110,6 @@ func NormalizeTarget(rawHost string) string {
 	if twoPartTLDs[last2] && len(parts) >= 3 {
 		return parts[len(parts)-3] + "." + last2
 	}
-
 	// Standard eTLD+1
 	return parts[len(parts)-2] + "." + parts[len(parts)-1]
 }
@@ -125,15 +120,11 @@ func (r *TargetAwareRoutingEngine) RecordConnectionOutcome(rawHost, defaultNode,
 	if key == "" || defaultNode == "" {
 		return
 	}
-
 	nowSec := time.Now().Unix()
-
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
 	elem, exists := r.entries[key]
 	var entry *TargetRoutingEntry
-
 	if exists {
 		r.lruList.MoveToFront(elem)
 		entry = elem.Value.(*TargetRoutingEntry)
@@ -154,10 +145,8 @@ func (r *TargetAwareRoutingEngine) RecordConnectionOutcome(rawHost, defaultNode,
 		elem = r.lruList.PushFront(entry)
 		r.entries[key] = elem
 	}
-
 	entry.TotalConnections++
 	entry.DefaultNode = defaultNode
-
 	if !success {
 		if activeNode == defaultNode {
 			entry.ConsecutiveFails++
@@ -173,7 +162,6 @@ func (r *TargetAwareRoutingEngine) RecordConnectionOutcome(rawHost, defaultNode,
 			entry.PreferredNode = activeNode
 		}
 	}
-
 	// Trigger smart failover if default node failed >= cutoff times or TTFB exceeded threshold
 	if (entry.ConsecutiveFails >= r.failCutoff || (activeNode == defaultNode && ttfbMs > r.ttfbCutoff)) && entry.PreferredNode != "" && entry.PreferredNode != defaultNode {
 		entry.ExpiresAt = nowSec + int64(r.defaultTTL.Seconds())
@@ -187,23 +175,18 @@ func (r *TargetAwareRoutingEngine) RouteTarget(rawHost, defaultNode string) (pre
 	if key == "" {
 		return "", false
 	}
-
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-
 	elem, exists := r.entries[key]
 	if !exists {
 		return "", false
 	}
-
 	entry := elem.Value.(*TargetRoutingEntry)
 	nowSec := time.Now().Unix()
-
 	// Check if override is active and not expired
 	if entry.PreferredNode != "" && entry.PreferredNode != defaultNode && entry.ExpiresAt > nowSec {
 		return entry.PreferredNode, true
 	}
-
 	return "", false
 }
 
@@ -211,7 +194,6 @@ func (r *TargetAwareRoutingEngine) RouteTarget(rawHost, defaultNode string) (pre
 func (r *TargetAwareRoutingEngine) GetSnapshot() []TargetRoutingEntry {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-
 	nowSec := time.Now().Unix()
 	res := make([]TargetRoutingEntry, 0, len(r.entries))
 	for _, elem := range r.entries {
@@ -241,7 +223,6 @@ func (r *TargetAwareRoutingEngine) ClearTarget(rawHost string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
 	if elem, ok := r.entries[key]; ok {
 		r.lruList.Remove(elem)
 		delete(r.entries, key)

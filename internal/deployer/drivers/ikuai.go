@@ -113,7 +113,6 @@ func (d *IKuaiDriver) resolveTargets(spec deployer.TargetSpec) (cfg ikuai.Config
 		User:     firstNonEmpty(spec.Username, "admin"),
 		Password: spec.Password,
 	}
-
 	suggestedSubnet, _, suggestedContainerIP = SuggestIsolatedPrivateSubnet("")
 	if strings.TrimSpace(spec.IsolatedSubnet) != "" {
 		suggestedSubnet = strings.TrimSpace(spec.IsolatedSubnet)
@@ -145,7 +144,6 @@ func (d *IKuaiDriver) Preflight(ctx context.Context, spec deployer.TargetSpec) (
 		})
 		return report, nil
 	}
-
 	ver, hasRoute, hasDNS, err := d.ctrl.ProbeAndInspect(ctx, cfg, cubexIP)
 	if err != nil {
 		report.Checks = append(report.Checks, deployer.PreflightCheckItem{
@@ -157,20 +155,17 @@ func (d *IKuaiDriver) Preflight(ctx context.Context, spec deployer.TargetSpec) (
 		})
 		return report, nil
 	}
-
 	report.DetectedOS = ver
 	report.DetectedArch = "amd64"
 	report.DetectedGateway = cfg.Host
 	report.DetectedLAN = suggestedSubnet
 	report.SuggestedIP = firstNonEmpty(cubexIP, suggestedContainerIP)
-
 	report.Checks = append(report.Checks, deployer.PreflightCheckItem{
 		ID:       "ikuai_rpc",
 		Title:    "爱快 Web-RPC 登录鉴权",
 		Severity: deployer.SeverityOK,
 		Summary:  fmt.Sprintf("已连通 %s (%s:%d)", ver, cfg.Host, cfg.Port),
 	})
-
 	if cubexIP == "" {
 		report.Checks = append(report.Checks, deployer.PreflightCheckItem{
 			ID:          "ikuai_container_ip",
@@ -236,7 +231,6 @@ func (d *IKuaiDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _ *
 			"cubex_ip":   cubexIP,
 		},
 	}
-
 	sink.OnStepStart("ikuai-container-contract", "确认爱快容器单卷 /app/store 与网络地址契约")
 	if spec.LocalMode {
 		_, _ = config.EnsureStoreLayout(d.workDir)
@@ -252,7 +246,6 @@ func (d *IKuaiDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _ *
 	}
 	sink.OnStepDone("ikuai-container-contract", fmt.Sprintf("容器节点 %s 单卷契约已锁定", cubexIP))
 	sink.SetProgress(40)
-
 	sink.OnPhase(deployer.PhaseLinkingHost, fmt.Sprintf("正在通过 Web-RPC 联动爱快主路由 (%s)...", cfg.Host))
 	sink.OnStepStart("ikuai-rpc-bypass", "注入 198.18.0.0/15 静态回指、多 WAN 豁免与 DHCP Option 6")
 	logs, err := d.ctrl.ApplySymbiosis(ctx, cfg, cubexIP)

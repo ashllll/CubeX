@@ -100,7 +100,6 @@ func SuggestIsolatedPrivateSubnet(existingLAN string) (subnetCIDR, gatewayIP, co
 			existingNet = parsedNet
 		}
 	}
-
 	// 在 172.30.<26..60>.0/24 区间内通过字节运算挑选与现有主网段零重叠的子网
 	for third := byte(26); third <= 60; third++ {
 		netIP := net.IPv4(172, 30, third, 0)
@@ -181,7 +180,6 @@ func CheckLocalRuntimeReadiness(workDir string, listenPort int) ([]deployer.Pref
 			Remediation: "请更换为 x86_64 (amd64) 或 aarch64 (arm64) 设备部署。",
 		})
 	}
-
 	if runtime.GOOS == "linux" {
 		if _, err := os.Stat("/dev/net/tun"); err == nil {
 			checks = append(checks, deployer.PreflightCheckItem{
@@ -200,7 +198,6 @@ func CheckLocalRuntimeReadiness(workDir string, listenPort int) ([]deployer.Pref
 			})
 		}
 	}
-
 	port := normalizeListenPort(listenPort)
 	ln, err := net.Listen("tcp", ":"+strconv.Itoa(port))
 	if err == nil {
@@ -220,7 +217,6 @@ func CheckLocalRuntimeReadiness(workDir string, listenPort int) ([]deployer.Pref
 			Remediation: "若被其它服务占用，可在部署参数中自定义 ListenPort 或启用端口自动退避。",
 		})
 	}
-
 	layout := config.ResolveStorageLayout(workDir)
 	var existing *config.InstallManifest
 	if m, mErr := config.LoadInstallManifest(layout.ManifestPath); mErr == nil {
@@ -239,7 +235,6 @@ func CheckLocalRuntimeReadiness(workDir string, listenPort int) ([]deployer.Pref
 			Summary:  fmt.Sprintf("就绪路径: %s (模式: %s)", filepath.ToSlash(layout.DataDir), layout.Mode),
 		})
 	}
-
 	return checks, existing
 }
 
@@ -264,7 +259,6 @@ func VerifyTargetThreeLights(ctx context.Context, panelURL string, hostLinked bo
 			report.HostLinkLight.Passed = true
 		}
 	}
-
 	base := config.NormalizeBaseURL(panelURL)
 	if base == "" {
 		report.DomesticLight = deployer.LightProbeItem{Name: "domestic", Passed: true, Detail: "本地编排指令已成功提交"}
@@ -273,7 +267,6 @@ func VerifyTargetThreeLights(ctx context.Context, panelURL string, hostLinked bo
 		report.AllGreen = report.HostLinkLight.Passed
 		return report
 	}
-
 	// 优先调用目标 cubexd 的真实三灯探针接口 /api/v1/system/three-light
 	t0 := time.Now()
 	reqCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
@@ -325,7 +318,6 @@ func VerifyTargetThreeLights(ctx context.Context, panelURL string, hostLinked bo
 			}
 		}
 	}
-
 	// 回退探活 /healthz
 	if req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/healthz", nil); err == nil {
 		if resp, doErr := client.Do(req); doErr == nil && resp != nil {
@@ -339,7 +331,6 @@ func VerifyTargetThreeLights(ctx context.Context, panelURL string, hostLinked bo
 			return report
 		}
 	}
-
 	report.DomesticLight = deployer.LightProbeItem{Name: "domestic", Passed: false, Detail: fmt.Sprintf("目标控制面 %s 暂未响应", base)}
 	report.ProxyLight = deployer.LightProbeItem{Name: "engine", Passed: false, Detail: "未能连接目标守护进程"}
 	report.DNSLight = deployer.LightProbeItem{Name: "dns", Passed: false, Detail: "等待守护进程启动后复检"}

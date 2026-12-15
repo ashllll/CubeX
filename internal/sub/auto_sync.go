@@ -75,10 +75,8 @@ func (g *AutoSyncGuard) EvaluateAndSync(
 ) (*SyncExecutionReport, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-
 	newCount := len(validNodes)
 	prevCount := g.lastValidCount
-
 	// [防坑门禁 1：零节点硬熔断] 严禁将空节点池写入活跃配置导致全屋断网
 	if newCount == 0 {
 		return &SyncExecutionReport{
@@ -90,7 +88,6 @@ func (g *AutoSyncGuard) EvaluateAndSync(
 			Message:       "远端订阅未返回任何有效节点（已触发熔断保护，继续使用本地缓存节点）",
 		}, nil
 	}
-
 	// [防坑门禁 2：节点暴跌熔断] 若原先节点 >= 10 个，而本次拉取暴跌超过 70%（且非手动强制刷新），触发熔断
 	if !forceReload && NodeCountCollapsed(prevCount, newCount) {
 		return &SyncExecutionReport{
@@ -103,7 +100,6 @@ func (g *AutoSyncGuard) EvaluateAndSync(
 				prevCount, newCount),
 		}, nil
 	}
-
 	// [防坑门禁 3：结构化指纹增量比对] 若节点列表分毫不差，仅更新流量提示，跳过 IR 编译与内核重启
 	newDigest := computeValidNodesDigest(validNodes)
 	if !forceReload && g.lastDigest != "" && g.lastDigest == newDigest {
@@ -117,17 +113,14 @@ func (g *AutoSyncGuard) EvaluateAndSync(
 			Message:       "节点配置未发生变更，已静默刷新流量配额（0 内核重启、0 连接打断）",
 		}, nil
 	}
-
 	// 节点发生实质变更，触发 IR 编译与双擎重载
 	if reloadEngineFn != nil {
 		if err := reloadEngineFn(ctx, validNodes); err != nil {
 			return nil, fmt.Errorf("apply updated subscription nodes failed: %w", err)
 		}
 	}
-
 	g.lastDigest = newDigest
 	g.lastValidCount = newCount
-
 	return &SyncExecutionReport{
 		Outcome:       OutcomeAppliedAndReload,
 		PrevNodeCount: prevCount,

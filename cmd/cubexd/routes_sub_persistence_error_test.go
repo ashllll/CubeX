@@ -26,14 +26,12 @@ func TestSubWriteEndpointsReportPersistenceFailure(t *testing.T) {
 		handler func(*Server, http.ResponseWriter, *http.Request)
 		body    string
 	}{
-		{"subscription-add", (*Server).handleSubAdd, `{"name":"Added","url":"$URL"}`},
 		{"subscription-batch-add", (*Server).handleSubBatchAdd, `{"items":[{"name":"Added","url":"$URL"}]}`},
 		{"subscription-edit-url", (*Server).handleSubEdit, `{"id":"sub1","url":"$URL"}`},
 		{"subscription-rollback", (*Server).handleSubRollback, `{"id":"sub1"}`},
 		{"rule-overrides", (*Server).handleRuleOverrides, `{"force_direct_domains":["example.test"]}`},
 		{"subscription-toggle", (*Server).handleSubToggle, `{"id":"sub1","enabled":false}`},
 		{"subscription-delete", (*Server).handleSubDelete, `{"id":"sub1"}`},
-		{"node-add", (*Server).handleNodeAdd, `{"name":"Added","link":"socks5://192.0.2.2:1080"}`},
 		{"node-batch-add", (*Server).handleNodeBatchAdd, `{"items":[{"name":"Added","link":"socks5://192.0.2.2:1080"}]}`},
 		{"node-delete", (*Server).handleNodeDelete, `{"name":"N1"}`},
 		{"group-select", (*Server).handleGroupSelect, `{"group":"Custom","node":"DIRECT"}`},

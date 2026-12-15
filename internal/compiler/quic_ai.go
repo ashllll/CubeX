@@ -15,11 +15,9 @@ func InjectQUICDegradationRule(
 	if !disableQUIC {
 		return mihomoRules, singBoxRules
 	}
-
 	// Mihomo: 拦截非直连的 UDP 443 流量并发送 ICMP 拒绝
 	mihomoQUICRule := "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"
 	mihomoOut := append([]string{mihomoQUICRule}, mihomoRules...)
-
 	// sing-box v1.14+: 使用 method "default" 发送 ICMP Port Unreachable，严禁使用 drop 以免浏览器干等超时
 	sbQUICRule := map[string]any{
 		"network": []string{"udp"},
@@ -28,7 +26,6 @@ func InjectQUICDegradationRule(
 		"method":  "default",
 	}
 	sbOut := append([]map[string]any{sbQUICRule}, singBoxRules...)
-
 	return mihomoOut, sbOut
 }
 
@@ -59,7 +56,6 @@ func SelectAICompliantNodes(validNodes []string) []string {
 // 成员全部失效（如订阅节点改名）的组按空组补全，避免 ReconcilePolicyGroups 把它清成 DIRECT。
 func UpsertAICompliantGroup(groups []schema.StrategyGroup, validNodes []string) []schema.StrategyGroup {
 	const aiGroupName = "AI 专线"
-
 	live := make(map[string]bool, len(validNodes)+len(groups)+8)
 	for _, n := range validNodes {
 		live[n] = true
@@ -78,7 +74,6 @@ func UpsertAICompliantGroup(groups []schema.StrategyGroup, validNodes []string) 
 		}
 		return false
 	}
-
 	emptyIdx := -1
 	for i := range groups {
 		if groups[i].Name != aiGroupName && groups[i].Name != "OpenAI" && groups[i].Name != "AI" {
@@ -91,7 +86,6 @@ func UpsertAICompliantGroup(groups []schema.StrategyGroup, validNodes []string) 
 			emptyIdx = i // 记住第一个空 AI 组，仅补全它
 		}
 	}
-
 	aiNodes := SelectAICompliantNodes(validNodes)
 	if len(aiNodes) == 0 {
 		return groups
@@ -100,7 +94,6 @@ func UpsertAICompliantGroup(groups []schema.StrategyGroup, validNodes []string) 
 		groups[emptyIdx].Proxies = aiNodes
 		return groups
 	}
-
 	aiGroup := schema.StrategyGroup{
 		Name:    aiGroupName,
 		Type:    "urltest",

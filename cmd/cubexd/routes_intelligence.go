@@ -42,16 +42,12 @@ func (s *Server) registerV97Routes(mux *http.ServeMux) {
 	// 1. Stable Triangle Node Score Engine
 	mux.HandleFunc("/api/v1/config/proxies/triangle-scores", s.handleProxyTriangleScores)
 	mux.HandleFunc("/api/v1/config/proxies/burst-speedtest", s.handleProxyBurstSpeedtest)
-
 	// 2. Target-Aware Smart Failover / TTFB Routing
-
 	// 3. Dynamic Filter Group Boolean Matching (ALL / OR / AND)
-
 	// 4. Three-Level Connections Tree & Non-Destructive Override
 	mux.HandleFunc("/api/v1/telemetry/connections", s.handleTelemetryConnectionsTree)
 	mux.HandleFunc("/api/v1/rules/override-target", s.handleRuleOverrideTarget)
 	mux.HandleFunc("/api/v1/rules/user-overrides/target", s.handleRuleOverrideTarget)
-
 	// 5. Four-Quadrant IP Quality & Residential Risk Perspective
 	mux.HandleFunc("/api/v1/config/proxies/ip-perspective", s.handleProxyIPPerspective)
 }
@@ -65,15 +61,12 @@ func (s *Server) handleProxyTriangleScores(w http.ResponseWriter, r *http.Reques
 		sendJSON(w, map[string]any{"ok": false, "error": "triangle engine not initialized"})
 		return
 	}
-
 	ir := s.engMgr.GetIR()
 	if ir == nil {
 		sendJSON(w, map[string]any{"ok": false, "error": "IR not available"})
 		return
 	}
-
 	targetNode := strings.TrimSpace(r.URL.Query().Get("node"))
-
 	// Seed latest delay cache into triangle engine if delay is available
 	s.delayCacheMu.RLock()
 	for node, entry := range s.delayCache {
@@ -82,14 +75,12 @@ func (s *Server) handleProxyTriangleScores(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	s.delayCacheMu.RUnlock()
-
 	wLat, wJit, wBw := s.triangleEngine.GetWeights()
 	weights := map[string]any{
 		"latency":   int(wLat * 100),
 		"jitter":    int(wJit * 100),
 		"bandwidth": int(wBw * 100),
 	}
-
 	if targetNode != "" {
 		stat := s.triangleEngine.GetNodeScore(targetNode)
 		sendJSON(w, map[string]any{
@@ -100,16 +91,13 @@ func (s *Server) handleProxyTriangleScores(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-
 	allScores := s.triangleEngine.GetAllScores()
-
 	// Ensure all current proxies are represented in result
 	for _, p := range ir.Proxies {
 		if _, exists := allScores[p.Name]; !exists {
 			allScores[p.Name] = s.triangleEngine.GetNodeScore(p.Name)
 		}
 	}
-
 	sendJSON(w, map[string]any{
 		"ok":      true,
 		"weights": weights,
@@ -178,41 +166,33 @@ func (s *Server) probeSingleNodeBandwidth(
 		}
 		clashSecret = ir.Network.ClashSecret
 	}
-
 	prober := s.ensureBandwidthProber()
 	fp := schema.ComputeNodeContentFingerprint(targetNode)
 	cacheKey := targetNode.Name + "@" + fp
 	proxyURLStr := config.ResolveMixedProxyURL(mixedPort)
-
 	if !forceRefresh {
 		if cached, ok := prober.PeekCache(cacheKey); ok {
 			return cached, mixedPort, nil
 		}
 	}
-
 	s.bandwidthProbeMu.Lock()
 	defer s.bandwidthProbeMu.Unlock()
-
 	if !forceRefresh {
 		if cached, ok := prober.PeekCache(cacheKey); ok {
 			return cached, mixedPort, nil
 		}
 	}
-
 	clashClient := clashapi.NewClient(config.ResolveClashAPIBase(clashPort), clashSecret, nil)
 	restoreTarget := s.resolveProbeSlotRestoreTarget(ir)
-
 	swCtx, swCancel := context.WithTimeout(ctx, 2*time.Second)
 	_ = clashClient.SwitchProxy(swCtx, schema.ProbeSlotGroupName, targetNode.Name)
 	swCancel()
-
 	// 无论正常完成、取消或发生异常，defer 强制复位 cubex-probe-slot（使用独立后台上下文防止前端断连导致复位失效）
 	defer func() {
 		resetCtx, resetCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = clashClient.SwitchProxy(resetCtx, schema.ProbeSlotGroupName, restoreTarget)
 		resetCancel()
 	}()
-
 	var lastErr error
 	for _, burstCDNURL := range burstSpeedtestPayloadURLs {
 		if ctx.Err() != nil {
@@ -239,7 +219,6 @@ func (s *Server) probeSingleNodeBandwidth(
 			break
 		}
 	}
-
 	if lastErr == nil {
 		lastErr = errors.New("吞吐抽检未收到有效数据流")
 	}
@@ -253,7 +232,6 @@ func (s *Server) handleProxyBurstSpeedtest(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	var req struct {
 		Node string `json:"node"`
 	}
@@ -266,7 +244,6 @@ func (s *Server) handleProxyBurstSpeedtest(w http.ResponseWriter, r *http.Reques
 		sendJSON(w, map[string]any{"ok": false, "error": "missing node parameter"})
 		return
 	}
-
 	ir := s.engMgr.GetIR()
 	clashPort := 9090
 	mixedPort := 7890
@@ -280,7 +257,6 @@ func (s *Server) handleProxyBurstSpeedtest(w http.ResponseWriter, r *http.Reques
 		}
 		clashSecret = ir.Network.ClashSecret
 	}
-
 	targetNode := schema.ProxyNode{Name: nodeName}
 	if ir != nil {
 		for _, p := range ir.Proxies {
@@ -290,7 +266,6 @@ func (s *Server) handleProxyBurstSpeedtest(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
-
 	if targetNode.Disabled {
 		sendJSON(w, map[string]any{
 			"ok":     false,
@@ -299,19 +274,16 @@ func (s *Server) handleProxyBurstSpeedtest(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-
 	prober := s.ensureBandwidthProber()
 	probeRes := s.testNodeRealDelayFresh(targetNode, clashPort, clashSecret)
 	probeDelay := probeRes.Delay
 	if probeDelay > 0 && s.triangleEngine != nil {
 		s.triangleEngine.RecordLatency(nodeName, probeDelay)
 	}
-
 	var transferredBytes int64
 	var burstDurationMs int64
 	var speedMbps float64
 	var testErr error
-
 	if probeDelay > 0 {
 		bwRes, usedMixedPort, bErr := s.probeSingleNodeBandwidth(r.Context(), ir, targetNode, probeDelay, true)
 		mixedPort = usedMixedPort
@@ -323,7 +295,6 @@ func (s *Server) handleProxyBurstSpeedtest(w http.ResponseWriter, r *http.Reques
 			speedMbps = bwRes.ThroughputMbps
 		}
 	}
-
 	usedQuota, limitQuota := prober.GetDailyUsage()
 	if errors.Is(testErr, probe.ErrQuotaExceeded) {
 		sendJSON(w, map[string]any{
@@ -340,7 +311,6 @@ func (s *Server) handleProxyBurstSpeedtest(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-
 	newStat := probe.NodeTriangleMetrics{}
 	if s.triangleEngine != nil {
 		newStat = s.triangleEngine.GetNodeScore(nodeName)
@@ -348,15 +318,12 @@ func (s *Server) handleProxyBurstSpeedtest(w http.ResponseWriter, r *http.Reques
 	if transferredBytes > 0 {
 		s.scheduleSavePersistentDelayCache()
 	}
-
 	if s.logBuffer != nil {
 		s.logBuffer.Add("INFO", "TRIANGLE_BURST", fmt.Sprintf("单节点闪电抽检完成 [%s]: 耗时=%dms, 传输=%d字节 (≤2MB限流), 实测速率=%.2fMbps, 新综合分=%.1f",
 			nodeName, burstDurationMs, transferredBytes, speedMbps, newStat.TotalScore))
 	}
-
 	runtime.GC()
 	debug.FreeOSMemory()
-
 	respPayload := map[string]any{
 		"ok":                true,
 		"node":              nodeName,
@@ -403,11 +370,9 @@ func (s *Server) collectGroupTopBandwidthCandidates(ir *schema.ConfigIR, groupNa
 			groupByName[g.Name] = g
 		}
 	}
-
 	visitedGroups := make(map[string]bool)
 	seenNodes := make(map[string]bool)
 	var collected []schema.ProxyNode
-
 	var walkGroup func(name string, depth int)
 	walkGroup = func(name string, depth int) {
 		if depth > 4 || name == "" {
@@ -432,7 +397,6 @@ func (s *Server) collectGroupTopBandwidthCandidates(ir *schema.ConfigIR, groupNa
 		}
 	}
 	walkGroup(groupName, 0)
-
 	type candidateRank struct {
 		node  schema.ProxyNode
 		score int
@@ -443,7 +407,6 @@ func (s *Server) collectGroupTopBandwidthCandidates(ir *schema.ConfigIR, groupNa
 	if s.ewmaMgr != nil {
 		ewmaScores = s.ewmaMgr.GetAllScores()
 	}
-
 	for _, p := range collected {
 		st := strings.ToLower(strings.TrimSpace(p.DelayStatus))
 		isOK := p.Delay > 0 && (st == "" || st == "ok" || st == "ok_tcp_fallback")
@@ -457,7 +420,6 @@ func (s *Server) collectGroupTopBandwidthCandidates(ir *schema.ConfigIR, groupNa
 			standby = append(standby, p)
 		}
 	}
-
 	// 若尚未做过任何延迟测速（全部处于 STANDBY），仅对前 6 个待测节点做轻量 204 预探寻可用候选
 	if len(healthy) == 0 && len(standby) > 0 && ir.Network.ClashAPIPort > 0 {
 		limitProbe := len(standby)
@@ -473,14 +435,12 @@ func (s *Server) collectGroupTopBandwidthCandidates(ir *schema.ConfigIR, groupNa
 			}
 		}
 	}
-
 	sort.SliceStable(healthy, func(i, j int) bool {
 		if healthy[i].score != healthy[j].score {
 			return healthy[i].score < healthy[j].score
 		}
 		return healthy[i].node.Name < healthy[j].node.Name
 	})
-
 	outLen := len(healthy)
 	if outLen > maxGroupBandwidthTopN {
 		outLen = maxGroupBandwidthTopN
@@ -511,7 +471,6 @@ func (s *Server) handleGroupBandwidthProbe(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	var req struct {
 		Group string `json:"group"`
 		Force bool   `json:"force"`
@@ -525,13 +484,11 @@ func (s *Server) handleGroupBandwidthProbe(w http.ResponseWriter, r *http.Reques
 		sendJSON(w, map[string]any{"ok": false, "error": "请指定有效的策略组名称"})
 		return
 	}
-
 	ir := s.engMgr.GetIR()
 	if ir == nil {
 		sendJSON(w, map[string]any{"ok": false, "error": "配置尚未初始化"})
 		return
 	}
-
 	candidates := s.collectGroupTopBandwidthCandidates(ir, groupName)
 	if len(candidates) == 0 {
 		used, limit := prober.GetDailyUsage()
@@ -544,12 +501,10 @@ func (s *Server) handleGroupBandwidthProbe(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-
 	results := make([]groupBandwidthNodeResult, 0, len(candidates))
 	cachedCount := 0
 	freshSampledCount := 0
 	quotaExceeded := false
-
 	for _, cand := range candidates {
 		if r.Context().Err() != nil {
 			break
@@ -584,19 +539,16 @@ func (s *Server) handleGroupBandwidthProbe(w http.ResponseWriter, r *http.Reques
 		}
 		results = append(results, item)
 	}
-
 	if freshSampledCount > 0 {
 		s.scheduleSavePersistentDelayCache()
 		runtime.GC()
 		debug.FreeOSMemory()
 	}
-
 	usedQuota, limitQuota := prober.GetDailyUsage()
 	if s.logBuffer != nil && len(results) > 0 {
 		s.logBuffer.Add("INFO", "BW_GROUP_PROBE", fmt.Sprintf("策略组「%s」Top-%d 吞吐抽检完成（新测=%d, 缓存复用=%d, 今日累计=%.1f/%.0f MB）",
 			groupName, len(results), freshSampledCount, cachedCount, float64(usedQuota)/(1024*1024), float64(limitQuota)/(1024*1024)))
 	}
-
 	sendJSON(w, map[string]any{
 		"ok":                !quotaExceeded || freshSampledCount > 0 || cachedCount > 0,
 		"group":             groupName,
@@ -650,11 +602,9 @@ func (s *Server) handleTelemetryConnectionsTree(w http.ResponseWriter, r *http.R
 	if ir := s.engMgr.GetIR(); ir != nil && ir.Network.ClashAPIPort > 0 {
 		clashPort = ir.Network.ClashAPIPort
 	}
-
 	resp, err := s.httpClient.Get(fmt.Sprintf("http://127.0.0.1:%d/connections", clashPort))
 	var rawConns []json.RawMessage
 	var downTotal, upTotal int64
-
 	if err == nil {
 		if resp.StatusCode == http.StatusOK {
 			var cr struct {
@@ -670,7 +620,6 @@ func (s *Server) handleTelemetryConnectionsTree(w http.ResponseWriter, r *http.R
 		}
 		netutil.DrainAndCloseBody(resp)
 	}
-
 	// Read UserOverrides for marking override policy
 	var overrideSpec compiler.UserOverrideSpec
 	if s.userOverrideMgr != nil {
@@ -688,17 +637,14 @@ func (s *Server) handleTelemetryConnectionsTree(w http.ResponseWriter, r *http.R
 	for _, d := range overrideSpec.ForceRejectDomains {
 		rejectSet[strings.ToLower(d)] = true
 	}
-
 	formatted := make([]formattedConnection, 0, len(rawConns))
 	now := time.Now()
-
 	// 从当前 IR 动态解析 TUN 网段并预建设备 IP 映射表，避免硬编码前缀与 O(N*M) 重复加锁
 	tunCIDR := "172.19.0.1/30"
 	if ir := s.engMgr.GetIR(); ir != nil && strings.TrimSpace(ir.Network.TunIPv4) != "" {
 		tunCIDR = strings.TrimSpace(ir.Network.TunIPv4)
 	}
 	_, tunNet, _ := net.ParseCIDR(tunCIDR)
-
 	devByIP := make(map[string]device.Device)
 	if s.devMgr != nil {
 		for _, dev := range s.devMgr.GetDevices() {
@@ -707,7 +653,6 @@ func (s *Server) handleTelemetryConnectionsTree(w http.ResponseWriter, r *http.R
 			}
 		}
 	}
-
 	for _, item := range rawConns {
 		var c struct {
 			ID       string `json:"id"`
@@ -720,22 +665,20 @@ func (s *Server) handleTelemetryConnectionsTree(w http.ResponseWriter, r *http.R
 				DestinationPort string `json:"destinationPort"`
 				Host            string `json:"host"`
 			} `json:"metadata"`
-			Upload   int64     `json:"upload"`
-			Download int64     `json:"download"`
-			Start    time.Time `json:"start"`
-			Chains   []string  `json:"chains"`
-			Rule     string    `json:"rule"`
-			RulePayload string `json:"rulePayload"`
+			Upload      int64     `json:"upload"`
+			Download    int64     `json:"download"`
+			Start       time.Time `json:"start"`
+			Chains      []string  `json:"chains"`
+			Rule        string    `json:"rule"`
+			RulePayload string    `json:"rulePayload"`
 		}
 		if json.Unmarshal(item, &c) != nil {
 			continue
 		}
-
 		durSec := int64(now.Sub(c.Start).Seconds())
 		if durSec < 0 {
 			durSec = 0
 		}
-
 		// Level 1 primary key: MAC with fallback to SourceIP
 		clientMAC := ""
 		clientDevice := c.Metadata.SourceIP
@@ -756,11 +699,9 @@ func (s *Server) handleTelemetryConnectionsTree(w http.ResponseWriter, r *http.R
 				clientDevice = dev.HostName
 			}
 		}
-
 		hostLower := strings.ToLower(strings.TrimSpace(c.Metadata.Host))
 		isOver := false
 		overPolicy := "NONE"
-
 		if hostLower != "" {
 			if directSet[hostLower] {
 				isOver = true
@@ -773,7 +714,6 @@ func (s *Server) handleTelemetryConnectionsTree(w http.ResponseWriter, r *http.R
 				overPolicy = "REJECT"
 			}
 		}
-
 		// Passive bandwidth sampling: if this connection transferred >= 256KB, sample to triangle engine
 		totalBytes := c.Upload + c.Download
 		if totalBytes >= 256*1024 && durSec > 0 && len(c.Chains) > 0 {
@@ -782,7 +722,6 @@ func (s *Server) handleTelemetryConnectionsTree(w http.ResponseWriter, r *http.R
 				s.triangleEngine.RecordPassiveTraffic(activeNode, uint64(totalBytes), durSec*1000)
 			}
 		}
-
 		formatted = append(formatted, formattedConnection{
 			ID:              c.ID,
 			Network:         c.Metadata.Network,
@@ -805,7 +744,6 @@ func (s *Server) handleTelemetryConnectionsTree(w http.ResponseWriter, r *http.R
 			OverridePolicy:  overPolicy,
 		})
 	}
-
 	sendJSON(w, map[string]any{
 		"ok":             true,
 		"count":          len(formatted),
@@ -829,7 +767,6 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 		sendJSON(w, map[string]any{"ok": false, "error": "user override manager not initialized"})
 		return
 	}
-
 	var req struct {
 		Target   string `json:"target"`
 		Outbound string `json:"outbound"` // "PROXIES", "DIRECT", "REJECT", "CLEAR"
@@ -838,16 +775,13 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 		sendJSON(w, map[string]any{"ok": false, "error": "invalid json: " + err.Error()})
 		return
 	}
-
 	target := strings.ToLower(strings.TrimSpace(req.Target))
 	outbound := strings.ToUpper(strings.TrimSpace(req.Outbound))
 	if target == "" {
 		sendJSON(w, map[string]any{"ok": false, "error": "target domain cannot be empty"})
 		return
 	}
-
 	curSpec := s.userOverrideMgr.GetSpec()
-
 	// Helper to remove target from a slice
 	removeTarget := func(list []string, t string) []string {
 		out := make([]string, 0, len(list))
@@ -858,12 +792,10 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 		}
 		return out
 	}
-
 	// Always clear target from existing lists first (Mutual Exclusion)
 	curSpec.ForceDirectDomains = removeTarget(curSpec.ForceDirectDomains, target)
 	curSpec.ForceProxyDomains = removeTarget(curSpec.ForceProxyDomains, target)
 	curSpec.ForceRejectDomains = removeTarget(curSpec.ForceRejectDomains, target)
-
 	// Upsert to chosen outbound policy
 	switch outbound {
 	case "DIRECT":
@@ -878,12 +810,10 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 		sendJSON(w, map[string]any{"ok": false, "error": "unsupported outbound policy: " + outbound})
 		return
 	}
-
 	if err := s.userOverrideMgr.UpdateSpec(curSpec); err != nil {
 		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-
 	// Update IR UserOverrides
 	cleanSpec := s.userOverrideMgr.GetSpec()
 	if s.engMgr != nil {
@@ -900,7 +830,6 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}
-
 	// Non-destructive soft reload (NO connection drops, NO TUN restart)
 	// Uses 150ms debounce and explicit OS memory reclamation to keep RSS <= 20MB
 	overrideReloadMu.Lock()
@@ -915,9 +844,7 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 		}
 	})
 	overrideReloadMu.Unlock()
-
 	s.logBuffer.Add("INFO", "USER_OVERRIDE", fmt.Sprintf("一键改分流 (Upsert置顶+无损软重载): 目标 [%s] -> %s (现有长连接零震荡)", target, outbound))
-
 	sendJSON(w, map[string]any{
 		"ok":       true,
 		"target":   target,
@@ -940,7 +867,6 @@ func (s *Server) handleProxyIPPerspective(w http.ResponseWriter, r *http.Request
 		sendJSON(w, map[string]any{"ok": false, "error": "missing node parameter"})
 		return
 	}
-
 	// Check 1-hour cache unless force refresh requested
 	forceRefresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("force") == "1"
 	if !forceRefresh {
@@ -952,7 +878,6 @@ func (s *Server) handleProxyIPPerspective(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-
 	// Compute Quadrant Data
 	// Quadrant 1: Latency & Jitter
 	stat := probe.NodeTriangleMetrics{
@@ -969,18 +894,15 @@ func (s *Server) handleProxyIPPerspective(w http.ResponseWriter, r *http.Request
 		s.delayCacheMu.RUnlock()
 		stat = s.triangleEngine.GetNodeScore(nodeName)
 	}
-
 	// Quadrant 2: Bandwidth & Throughput
 	bwMbps := float64(stat.PeakBandwidthKbps) / 1000.0
 	unmeasured := (stat.SampledBytes == 0)
-
 	// Quadrant 3: IP, ASN & Location extraction from node tags and metadata
 	lowerName := strings.ToLower(nodeName)
 	region := "国际"
 	regionCode := "UN"
 	isp := "Cloud Transit Tier-1"
 	asn := "AS13335"
-
 	if strings.Contains(lowerName, "香港") || strings.Contains(lowerName, "hk") {
 		region = "中国香港"
 		regionCode = "HK"
@@ -1007,13 +929,11 @@ func (s *Server) handleProxyIPPerspective(w http.ResponseWriter, r *http.Request
 		isp = "Chunghwa Telecom"
 		asn = "AS3462"
 	}
-
 	// Quadrant 4: Cleanliness & Native/Residential Risk Assessment
 	ipType := "Hosting"
 	fraudScore := 25
 	trustLevel := "Medium"
 	riskFlags := []string{}
-
 	if strings.Contains(lowerName, "原生") || strings.Contains(lowerName, "home") || strings.Contains(lowerName, "res") {
 		ipType = "Residential"
 		fraudScore = 3
@@ -1030,7 +950,6 @@ func (s *Server) handleProxyIPPerspective(w http.ResponseWriter, r *http.Request
 		trustLevel = "Medium"
 		riskFlags = append(riskFlags, "标准云机房中继")
 	}
-
 	// Assemble 4 quadrants
 	result := map[string]any{
 		"ok":   true,
@@ -1060,7 +979,6 @@ func (s *Server) handleProxyIPPerspective(w http.ResponseWriter, r *http.Request
 		},
 		"overall_score": stat.TotalScore,
 	}
-
 	// Cache for 1 hour
 	ipPerspectiveMu.Lock()
 	ipPerspectiveCache[nodeName] = ipPerspectiveEntry{
@@ -1068,6 +986,5 @@ func (s *Server) handleProxyIPPerspective(w http.ResponseWriter, r *http.Request
 		expiresAt: time.Now().Add(1 * time.Hour),
 	}
 	ipPerspectiveMu.Unlock()
-
 	sendJSON(w, result)
 }

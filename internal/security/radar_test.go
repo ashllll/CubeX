@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/zyeyefyass/CubeX/internal/schema"
+	"github.com/zyeyefyass/CubeX/internal/webrtc"
 )
 
 func TestSecurityRadarAudit(t *testing.T) {
@@ -28,6 +29,9 @@ func TestSecurityRadarAudit(t *testing.T) {
 }
 
 func TestAutoRemediateAll(t *testing.T) {
+	origTargets := webrtc.DefaultSTUNTags
+	webrtc.DefaultSTUNTags = nil
+	defer func() { webrtc.DefaultSTUNTags = origTargets }()
 	ir := schema.NewDefaultIR()
 	ir.Network.IPv6 = true // artificially make it vulnerable
 

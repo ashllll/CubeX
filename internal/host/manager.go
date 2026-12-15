@@ -53,7 +53,6 @@ type HostInfo struct {
 	CPULoad            string `json:"cpu_load"`
 	MemoryUsed         string `json:"memory_used"`
 	MemoryTotal        string `json:"memory_total"`
-
 	// Local Container / Host Metrics
 	IsContainer        bool   `json:"is_container"`
 	ContainerType      string `json:"container_type,omitempty"`
@@ -64,11 +63,9 @@ type HostInfo struct {
 	LinkedGateway      string `json:"linked_gateway,omitempty"`
 	GatewayMemoryTotal string `json:"gateway_memory_total,omitempty"`
 	GatewayMemoryUsed  string `json:"gateway_memory_used,omitempty"`
-
 	// Multi-WAN Multi-Broadband Telemetry
 	MultiWANEnabled bool           `json:"multi_wan_enabled"`
 	WANList         []WANInterface `json:"wan_list,omitempty"`
-
 	// v10.1.0 Local mDNS Access & Auto Router Fingerprint
 	CubexLocalURL     string                    `json:"cubex_local_url,omitempty"`
 	CubexLocalStatus  any                       `json:"cubex_local_status,omitempty"`
@@ -114,13 +111,11 @@ type Manager struct {
 	mu         sync.RWMutex
 	config     HostConfig
 	cachedInfo *HostInfo
-
 	// v10.1.1 iKuai data-plane Fail-Open escape state with 60s anti-flap cooldown (credentials stay memory-only)
 	ikuaiEscapeMu     sync.Mutex
 	ikuaiEscaped      bool
 	ikuaiLastEscapeAt time.Time
 	bypassMu          sync.Mutex
-
 	// Read-path async probe cache: never block status handlers on an unreachable router.
 	probeCacheMu   sync.Mutex
 	probeCacheInfo *HostInfo
@@ -395,7 +390,6 @@ func (m *Manager) getSSHClient(cfg HostConfig) (*ssh.Client, error) {
 	if cfg.User == "" {
 		cfg.User = "root"
 	}
-
 	var authMethods []ssh.AuthMethod
 	if cfg.Password != "" {
 		authMethods = append(authMethods, ssh.Password(cfg.Password))
@@ -406,18 +400,15 @@ func (m *Manager) getSSHClient(cfg HostConfig) (*ssh.Client, error) {
 			authMethods = append(authMethods, ssh.PublicKeys(signer))
 		}
 	}
-
 	if len(authMethods) == 0 {
 		return nil, fmt.Errorf("请提供宿主机 SSH 登录密码或私钥")
 	}
-
 	clientConfig := &ssh.ClientConfig{
 		User:            cfg.User,
 		Auth:            authMethods,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         5 * time.Second,
 	}
-
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	client, err := ssh.Dial("tcp", addr, clientConfig)
 	if err != nil {
@@ -454,7 +445,6 @@ func parseROSResourcePrint(outStr string) (ver, arch string, cores int, load, me
 	arch = "x86_64"
 	cores = 1
 	var totalMemNum, freeMemNum float64
-
 	for _, line := range strings.Split(outStr, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "version:") {
@@ -514,7 +504,6 @@ func (m *Manager) testRouterOSRest(cfg HostConfig) (map[string]any, error) {
 			ports = append(ports, p)
 		}
 	}
-
 	transport := &http.Transport{
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
 		DisableKeepAlives: true,
@@ -524,7 +513,6 @@ func (m *Manager) testRouterOSRest(cfg HostConfig) (map[string]any, error) {
 		Timeout:   4 * time.Second,
 		Transport: transport,
 	}
-
 	var lastErr error
 	for _, p := range ports {
 		scheme := "http"
@@ -554,7 +542,6 @@ func (m *Manager) testRouterOSRest(cfg HostConfig) (map[string]any, error) {
 			continue
 		}
 		defer resp.Body.Close()
-
 		var res struct {
 			Platform         string `json:"platform"`
 			ArchitectureName string `json:"architecture-name"`
@@ -596,12 +583,10 @@ func (m *Manager) testRouterOSRest(cfg HostConfig) (map[string]any, error) {
 				}
 				memUsedStr = fmt.Sprintf("%.0fMiB", used)
 			}
-
 			loadStr := ""
 			if res.CpuLoad != "" {
 				loadStr = res.CpuLoad + "%"
 			}
-
 			result := map[string]any{
 				"ok":                  true,
 				"connected":           true,
@@ -618,7 +603,6 @@ func (m *Manager) testRouterOSRest(cfg HostConfig) (map[string]any, error) {
 				"uptime":              res.Uptime,
 				"firewall_configured": true,
 			}
-
 			isCt, ctType, locOS, locCores, locLoad, locMemUsed, locMemTotal, locKernel := probeLocalMetrics()
 			hInfo := &HostInfo{
 				Connected:          true,
@@ -660,15 +644,12 @@ func (m *Manager) testRouterOSRest(cfg HostConfig) (map[string]any, error) {
 			} else {
 				hInfo.KernelVersion = fmt.Sprintf("RouterOS v%s", res.Version)
 			}
-
 			wanList := probeRouterOSWANList(client, baseURL, cfg.User, cfg.Password)
 			hInfo.WANList = wanList
 			hInfo.MultiWANEnabled = len(wanList) >= 2
-
 			m.mu.Lock()
 			m.cachedInfo = hInfo
 			m.mu.Unlock()
-
 			return result, nil
 		}
 	}
@@ -683,7 +664,6 @@ func (m *Manager) testIKuaiRPC(cfg HostConfig) (map[string]any, error) {
 	if cfg.Port > 0 && cfg.Port != 22 {
 		ports = []int{cfg.Port, 80, 443}
 	}
-
 	for _, p := range ports {
 		client := ikuai.NewClient(ikuai.Config{
 			Host:     cfg.Host,
@@ -691,7 +671,6 @@ func (m *Manager) testIKuaiRPC(cfg HostConfig) (map[string]any, error) {
 			User:     cfg.User,
 			Password: cfg.Password,
 		})
-
 		stat, err := client.GetSysStat()
 		if err == nil && stat != nil {
 			result := map[string]any{
@@ -711,7 +690,6 @@ func (m *Manager) testIKuaiRPC(cfg HostConfig) (map[string]any, error) {
 				"memory_total":        stat.MemoryTot,
 				"firewall_configured": true,
 			}
-
 			m.mu.Lock()
 			m.cachedInfo = &HostInfo{
 				Connected:          true,
@@ -730,7 +708,6 @@ func (m *Manager) testIKuaiRPC(cfg HostConfig) (map[string]any, error) {
 				LinkedGateway:      fmt.Sprintf("爱快 iKuai %s", stat.Version),
 			}
 			m.mu.Unlock()
-
 			return result, nil
 		}
 	}
@@ -742,7 +719,6 @@ func (m *Manager) testOpenWrt(cfg HostConfig) (map[string]any, error) {
 	if cfg.Port > 0 {
 		ports = []int{cfg.Port, 80, 443, 22}
 	}
-
 	var lastErr error
 	for _, p := range ports {
 		client := openwrt.NewClient(openwrt.Config{
@@ -751,7 +727,6 @@ func (m *Manager) testOpenWrt(cfg HostConfig) (map[string]any, error) {
 			User:     cfg.User,
 			Password: cfg.Password,
 		})
-
 		info, err := client.Probe()
 		if err == nil && info != nil {
 			result := map[string]any{
@@ -770,7 +745,6 @@ func (m *Manager) testOpenWrt(cfg HostConfig) (map[string]any, error) {
 				"memory_total":        info.MemoryTotalMB,
 				"memory_free":         info.MemoryFreeMB,
 			}
-
 			m.mu.Lock()
 			m.cachedInfo = &HostInfo{
 				Connected:          true,
@@ -784,7 +758,6 @@ func (m *Manager) testOpenWrt(cfg HostConfig) (map[string]any, error) {
 				LinkedGateway:      info.Release,
 			}
 			m.mu.Unlock()
-
 			return result, nil
 		}
 		lastErr = err
@@ -842,7 +815,6 @@ func (m *Manager) testSSHClientSession(client *ssh.Client, cfg HostConfig) (map[
 			return res, nil
 		}
 	}
-
 	// 2. Linux OS probing fallback
 	session2, err := client.NewSession()
 	if err != nil {
@@ -901,13 +873,11 @@ func (m *Manager) TestSSH(cfg HostConfig) (map[string]any, error) {
 	if isSelfLANIP(cfg.Host) {
 		return nil, fmt.Errorf("检测到输入的 IP (%s) 为 CubeX 容器/本机自身 IP！此处必须填写上级主路由的管理 IP (例如主路由的真实 LAN IP，如 192.168.88.1 或当前网关)，切勿填写 CubeX 自身 IP", cfg.Host)
 	}
-
 	if normPort, err := ValidateHostPortForPlatform(cfg.PlatformType, cfg.Port); err != nil {
 		return nil, err
 	} else {
 		cfg.Port = normPort
 	}
-
 	// 1. If explicitly set to ikuai, openwrt, or generic_router, test directly
 	if cfg.PlatformType == "ikuai" {
 		return m.testIKuaiRPC(cfg)
@@ -918,7 +888,6 @@ func (m *Manager) TestSSH(cfg HostConfig) (map[string]any, error) {
 	if IsGenericRouterPlatform(cfg.PlatformType) {
 		return m.testGenericRouterSSH(cfg)
 	}
-
 	// 2. If port is 80 or 443, or platform is explicitly routeros: this is an HTTP / REST API port!
 	if cfg.Port == 80 || cfg.Port == 443 || cfg.PlatformType == "routeros" {
 		// Priority 1: RouterOS REST API
@@ -930,19 +899,16 @@ func (m *Manager) TestSSH(cfg HostConfig) (map[string]any, error) {
 		if cfg.PlatformType == "routeros" {
 			return nil, fmt.Errorf("RouterOS REST API 连接失败 (端口 %d): %w", cfg.Port, restErr)
 		}
-
 		// Priority 2: iKuai Web-RPC (on port 80/443, supporting 3.x and 4.0+)
 		ikRes, ikErr := m.testIKuaiRPC(cfg)
 		if ikErr == nil && ikRes != nil {
 			return ikRes, nil
 		}
-
 		// Priority 3: OpenWrt (UBUS / HTTP on port 80/443)
 		owRes, owErr := m.testOpenWrt(cfg)
 		if owErr == nil && owRes != nil {
 			return owRes, nil
 		}
-
 		// Fallback: Check if SSH port 22 is open on that host
 		sshCfg := cfg
 		sshCfg.Port = 22
@@ -950,11 +916,9 @@ func (m *Manager) TestSSH(cfg HostConfig) (map[string]any, error) {
 			defer client.Close()
 			return m.testSSHClientSession(client, sshCfg)
 		}
-
 		// Comprehensive auto-detection error message
 		return nil, fmt.Errorf("无法连接至主路由 %s:%d (已自动探测 RouterOS / 爱快 / OpenWrt 均未通过认证)。请检查主路由 IP 是否正确、管理密码是否输入准确，以及主路由是否开放了 Web/API 端口 (爱快排查:%v)", cfg.Host, cfg.Port, ikErr)
 	}
-
 	// 3. Port 22 or standard SSH
 	client, err := m.getSSHClient(cfg)
 	if err != nil {
@@ -972,7 +936,6 @@ func (m *Manager) TestSSH(cfg HostConfig) (map[string]any, error) {
 		return nil, fmt.Errorf("宿主 SSH 连接失败 (端口 %d): %w", cfg.Port, err)
 	}
 	defer client.Close()
-
 	return m.testSSHClientSession(client, cfg)
 }
 
@@ -1005,13 +968,11 @@ func (m *Manager) RunCommand(cfg HostConfig, cmdStr string) (string, error) {
 		return "", err
 	}
 	defer client.Close()
-
 	session, err := client.NewSession()
 	if err != nil {
 		return "", fmt.Errorf("创建 SSH 会话失败: %w", err)
 	}
 	defer session.Close()
-
 	var b bytes.Buffer
 	session.Stdout = &b
 	session.Stderr = &b
@@ -1044,12 +1005,10 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 	m.mu.RLock()
 	cfg := m.config
 	m.mu.RUnlock()
-
 	info := &HostInfo{
 		PlatformID: "linux",
 		OSName:     "Linux Host",
 	}
-
 	targetHost := cfg.Host
 	targetPort := cfg.Port
 	targetUser := cfg.User
@@ -1084,10 +1043,8 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 	if locKernel != "" {
 		info.KernelVersion = locKernel
 	}
-
 	if cfg.Enabled && targetHost != "" && targetUser != "" {
 		hostCfg := HostConfig{Host: targetHost, Port: targetPort, User: targetUser, Password: targetPass, PlatformType: cfg.PlatformType}
-
 		// If explicitly set to ikuai, probe iKuai Web-RPC
 		if cfg.PlatformType == "ikuai" {
 			if ikRes, err := m.testIKuaiRPC(hostCfg); err == nil && ikRes != nil {
@@ -1096,7 +1053,6 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 				return m.cachedInfo, nil
 			}
 		}
-
 		// If explicitly set to openwrt, probe OpenWrt
 		if cfg.PlatformType == "openwrt" {
 			if owRes, err := m.testOpenWrt(hostCfg); err == nil && owRes != nil {
@@ -1105,7 +1061,6 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 				return m.cachedInfo, nil
 			}
 		}
-
 		// If explicitly set to generic_router, probe via SSH
 		if IsGenericRouterPlatform(cfg.PlatformType) {
 			if _, err := m.testGenericRouterSSH(hostCfg); err == nil {
@@ -1114,7 +1069,6 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 				return m.cachedInfo, nil
 			}
 		}
-
 		// Priority 1: RouterOS REST API
 		if restRes, err := m.testRouterOSRest(hostCfg); err == nil && restRes != nil {
 			osPretty, _ := restRes["os_pretty"].(string)
@@ -1158,14 +1112,12 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 			m.mu.Unlock()
 			return info, nil
 		}
-
 		// Priority 2: iKuai Web-RPC (on port 80/443)
 		if ikRes, err := m.testIKuaiRPC(hostCfg); err == nil && ikRes != nil {
 			m.mu.RLock()
 			defer m.mu.RUnlock()
 			return m.cachedInfo, nil
 		}
-
 		// Priority 3: OpenWrt (on port 80/443, guard against explicit Linux/fnOS/PVE)
 		if hostCfg.PlatformType != "fnos" && hostCfg.PlatformType != "linux" && hostCfg.PlatformType != "pve" {
 			if owRes, err := m.testOpenWrt(hostCfg); err == nil && owRes != nil {
@@ -1175,23 +1127,19 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 			}
 		}
 	}
-
 	if !cfg.Enabled || cfg.Host == "" {
 		// Attempt local container detection
 		info.OSName = m.detectLocalHost()
 		info.PlatformID = m.detectLocalPlatformID(info.OSName)
 		return info, nil
 	}
-
 	client, err := m.getSSHClient(cfg)
 	if err != nil {
 		info.RawError = err.Error()
 		return info, err
 	}
 	defer client.Close()
-
 	info.Connected = true
-
 	// 0. RouterOS Probing & Telemetry
 	if session, err := client.NewSession(); err == nil {
 		var out bytes.Buffer
@@ -1205,7 +1153,6 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 			info.PlatformID = "routeros"
 			info.IPForward = true
 			info.FirewallConfigured = true
-
 			var totalMemNum, freeMemNum float64
 			for _, line := range strings.Split(outStr, "\n") {
 				line = strings.TrimSpace(line)
@@ -1256,7 +1203,6 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 			return info, nil
 		}
 	}
-
 	// 1. Check OS release
 	if session, err := client.NewSession(); err == nil {
 		var out bytes.Buffer
@@ -1265,7 +1211,6 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 		session.Close()
 		info.OSName, info.PlatformID = parseOSRelease(out.String())
 	}
-
 	// 2. Check Kernel & Arch & Hostname
 	if session, err := client.NewSession(); err == nil {
 		var out bytes.Buffer
@@ -1283,7 +1228,6 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 			info.HostName = strings.TrimSpace(lines[2])
 		}
 	}
-
 	// 3. Check uptime
 	if session, err := client.NewSession(); err == nil {
 		var out bytes.Buffer
@@ -1292,7 +1236,6 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 		session.Close()
 		info.Uptime = strings.TrimSpace(out.String())
 	}
-
 	// 4. Check IP Forward
 	if session, err := client.NewSession(); err == nil {
 		var out bytes.Buffer
@@ -1301,7 +1244,6 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 		session.Close()
 		info.IPForward = strings.TrimSpace(out.String()) == "1"
 	}
-
 	// 6. Check Firewall iptables rule for 2026 TCP
 	if session, err := client.NewSession(); err == nil {
 		var out bytes.Buffer
@@ -1310,11 +1252,9 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 		session.Close()
 		info.FirewallConfigured = strings.Contains(out.String(), "2026")
 	}
-
 	m.mu.Lock()
 	m.cachedInfo = info
 	m.mu.Unlock()
-
 	return info, nil
 }
 
@@ -1340,16 +1280,13 @@ func (m *Manager) ApplyFirewall(mode string, enablePenetration bool) (*FirewallR
 	cfg := m.config
 	cached := m.cachedInfo
 	m.mu.RUnlock()
-
 	if cached == nil && cfg.Enabled && cfg.Host != "" {
 		cached, _ = m.ProbeHost()
 	}
-
 	// 1. If currently connected host is RouterOS, guide user to ROS configuration
 	if cached != nil && cached.PlatformID == "routeros" && cfg.Host != "" {
 		return nil, fmt.Errorf("当前连接的宿主为 MikroTik RouterOS（无需 iptables）。请直接使用【一键巡检 ROS 配置及全量重新配置】。若宿主机为独立 Linux / 飞牛 NAS，请在【宿主共生凭据】中填入其 SSH 凭据")
 	}
-
 	// 1.1 If currently connected host is iKuai, execute iKuai bypass orchestration
 	if ((cached != nil && cached.PlatformID == "ikuai") || cfg.PlatformType == "ikuai") && cfg.Host != "" {
 		client := ikuai.NewClient(ikuai.Config{
@@ -1368,7 +1305,6 @@ func (m *Manager) ApplyFirewall(mode string, enablePenetration bool) (*FirewallR
 			Logs:    append([]string{"[IKUAI] 成功连接爱快主路由 Web-RPC", fmt.Sprintf("[IKUAI] 探测到 CubeX 宿主直连 IP 为: %s", cubexIP), "[IKUAI] 下发 Fake-IP 回指与 DHCP DNS 联动配置"}, logs...),
 		}, nil
 	}
-
 	// 1.2 If currently connected host is OpenWrt, execute OpenWrt bypass orchestration
 	if ((cached != nil && cached.PlatformID == "openwrt") || cfg.PlatformType == "openwrt") && cfg.Host != "" {
 		client := openwrt.NewClient(openwrt.Config{
@@ -1393,7 +1329,6 @@ func (m *Manager) ApplyFirewall(mode string, enablePenetration bool) (*FirewallR
 			Logs:    append([]string{"[OPENWRT] 成功连接 OpenWrt 主路由", fmt.Sprintf("[OPENWRT] 探测到 CubeX 宿主直连 IP 为: %s", cubexIP), "[OPENWRT] 下发 Fake-IP 回指、DHCP Option 6 引导与毫秒逃生看门狗配置"}, logs...),
 		}, nil
 	}
-
 	// 1.3 Generic / Xiaomi Linux router via SSH: ONLY manage 198.18.0.0/15 static route & UCI cubex_fakeip (never touch dnsmasq/firewall/network reload)
 	if ((cached != nil && IsGenericRouterPlatform(cached.PlatformID)) || IsGenericRouterPlatform(cfg.PlatformType)) && cfg.Host != "" {
 		logs, err := m.applyGenericRouterStaticRouteSSH(cfg)
@@ -1405,19 +1340,15 @@ func (m *Manager) ApplyFirewall(mode string, enablePenetration bool) (*FirewallR
 			Logs:    logs,
 		}, nil
 	}
-
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	if mode != "strict" {
 		mode = "permissive"
 	}
-
 	res := &FirewallResult{Success: false, Logs: []string{}}
-
 	var commands []struct {
 		desc string
 		cmd  string
 	}
-
 	if mode == "permissive" {
 		commands = append(commands,
 			struct {
@@ -1532,13 +1463,11 @@ func (m *Manager) ApplyFirewall(mode string, enablePenetration bool) (*FirewallR
 			}{"清理历史遗留冗余端口与伪装规则", "iptables -D INPUT -p udp --dport 13231 -j ACCEPT 2>/dev/null || true; iptables -D INPUT -p udp --dport 51820 -j ACCEPT 2>/dev/null || true; iptables -t nat -D POSTROUTING -s 10.88.0.0/24 ! -o wg+ -j MASQUERADE 2>/dev/null || true; iptables -D FORWARD -s 10.88.0.0/24 -j ACCEPT 2>/dev/null || true; iptables -D FORWARD -d 10.88.0.0/24 -j ACCEPT 2>/dev/null || true; ip link delete wg0 2>/dev/null || true; ip link delete cubex-wg 2>/dev/null || true"},
 		)
 	}
-
 	var client *ssh.Client
 	var err error
 	if cfg.Host != "" {
 		client, err = m.getSSHClient(cfg)
 	}
-
 	if err != nil || cfg.Host == "" {
 		if runtime.GOOS == "linux" {
 			// Fallback: apply directly on the local Linux host/container network namespace
@@ -1560,7 +1489,6 @@ func (m *Manager) ApplyFirewall(mode string, enablePenetration bool) (*FirewallR
 		return nil, fmt.Errorf("请先在【宿主共生凭据】中填入 Linux / 飞牛宿主的 SSH 地址与凭据")
 	}
 	defer client.Close()
-
 	for _, item := range commands {
 		session, err := client.NewSession()
 		if err != nil {
@@ -1573,7 +1501,6 @@ func (m *Manager) ApplyFirewall(mode string, enablePenetration bool) (*FirewallR
 		cmdToRun := wrapSudo(item.cmd, cfg.User, cfg.Password)
 		runErr := runSSHSessionWithTimeout(session, cmdToRun, 25*time.Second)
 		session.Close()
-
 		if runErr != nil {
 			if strings.Contains(out.String(), "syntax error") {
 				return nil, fmt.Errorf("检测到目标设备为 RouterOS CLI 环境，不支持 Linux iptables 指令。请直接使用【一键巡检 ROS 配置及全量重新配置】！")
@@ -1583,14 +1510,12 @@ func (m *Manager) ApplyFirewall(mode string, enablePenetration bool) (*FirewallR
 			res.Logs = append(res.Logs, fmt.Sprintf("✅ %s 已就绪", item.desc))
 		}
 	}
-
 	// Try persisting rules
 	if session, err := client.NewSession(); err == nil {
 		persistCmd := "which netfilter-persistent && netfilter-persistent save || which iptables-save && iptables-save > /etc/iptables.rules 2>/dev/null"
 		_ = session.Run(wrapSudo(persistCmd, cfg.User, cfg.Password))
 		session.Close()
 	}
-
 	res.Success = true
 	res.Logs = append(res.Logs, "Linux / 飞牛宿主防火墙转发与放行规则已校准生效。")
 	return res, nil
@@ -1604,15 +1529,12 @@ func (m *Manager) SetIKuaiDataplaneEscape(escape bool) (acted bool, notice strin
 	cfg := m.config
 	cached := m.cachedInfo
 	m.mu.RUnlock()
-
 	isIKuai := (cached != nil && cached.PlatformID == "ikuai") || strings.EqualFold(cfg.PlatformType, "ikuai")
 	if !cfg.Enabled || cfg.Host == "" || !isIKuai {
 		return false, "", nil, nil
 	}
-
 	m.ikuaiEscapeMu.Lock()
 	defer m.ikuaiEscapeMu.Unlock()
-
 	if escape && m.ikuaiEscaped {
 		return false, "", nil, nil
 	}
@@ -1622,7 +1544,6 @@ func (m *Manager) SetIKuaiDataplaneEscape(escape bool) (acted bool, notice strin
 	if !m.ikuaiLastEscapeAt.IsZero() && time.Since(m.ikuaiLastEscapeAt) < 60*time.Second {
 		return false, "爱快主路由联动处于 60 秒防抖冷却期，跳过重复切换", nil, nil
 	}
-
 	// Zero-disk-password redline: never fabricate or persist passwords; degrade gracefully when memory lacks credentials.
 	if strings.TrimSpace(cfg.Password) == "" {
 		if escape {
@@ -1630,12 +1551,10 @@ func (m *Manager) SetIKuaiDataplaneEscape(escape bool) (acted bool, notice strin
 		}
 		return false, "", nil, nil
 	}
-
 	cubexIP := m.GetOutboundIP(cfg.Host)
 	if cubexIP == "" {
 		return false, "无法探测本机局域网 IP，爱快假活逃生交由 DHCP 备用 DNS 兜底", nil, nil
 	}
-
 	client := ikuai.NewClient(ikuai.Config{
 		Host:     cfg.Host,
 		Port:     cfg.Port,
@@ -1646,7 +1565,6 @@ func (m *Manager) SetIKuaiDataplaneEscape(escape bool) (acted bool, notice strin
 	if opErr != nil {
 		return false, fmt.Sprintf("爱快主路由自动%s未完成，已由 DHCP 备用 DNS 兜底", map[bool]string{true: "逃生", false: "恢复"}[escape]), opLogs, opErr
 	}
-
 	m.ikuaiEscaped = escape
 	m.ikuaiLastEscapeAt = time.Now()
 	if escape {
@@ -1679,18 +1597,14 @@ func (m *Manager) IsIKuaiOrOpenWrtConfigured() bool {
 func (m *Manager) SyncHostBypass() ([]string, error) {
 	m.bypassMu.Lock()
 	defer m.bypassMu.Unlock()
-
 	m.mu.RLock()
 	cfg := m.config
 	cached := m.cachedInfo
 	m.mu.RUnlock()
-
 	if !cfg.Enabled || cfg.Host == "" {
 		return nil, nil
 	}
-
 	cubexIP := m.GetOutboundIP(cfg.Host)
-
 	// 1. iKuai Host
 	if (cached != nil && cached.PlatformID == "ikuai") || cfg.PlatformType == "ikuai" {
 		client := ikuai.NewClient(ikuai.Config{
@@ -1701,7 +1615,6 @@ func (m *Manager) SyncHostBypass() ([]string, error) {
 		})
 		return client.SyncSelfHealing(cubexIP)
 	}
-
 	// 2. OpenWrt Host
 	if (cached != nil && cached.PlatformID == "openwrt") || cfg.PlatformType == "openwrt" {
 		client := openwrt.NewClient(openwrt.Config{
@@ -1721,7 +1634,6 @@ func (m *Manager) SyncHostBypass() ([]string, error) {
 		}
 		return logs, err
 	}
-
 	// 3. Linux / fnOS / PVE Host
 	if (cached != nil && (cached.PlatformID == "linux" || cached.PlatformID == "fnos" || cached.PlatformID == "pve")) || cfg.PlatformType == "linux" {
 		res, err := m.ApplyFirewall("permissive", true)
@@ -1730,7 +1642,6 @@ func (m *Manager) SyncHostBypass() ([]string, error) {
 		}
 		return res.Logs, nil
 	}
-
 	return nil, nil
 }
 
@@ -1738,21 +1649,17 @@ func (m *Manager) SyncHostBypass() ([]string, error) {
 func (m *Manager) RemoveHostBypass(backupDNS string) ([]string, error) {
 	m.bypassMu.Lock()
 	defer m.bypassMu.Unlock()
-
 	m.mu.RLock()
 	cfg := m.config
 	cached := m.cachedInfo
 	m.mu.RUnlock()
-
 	if !cfg.Enabled || cfg.Host == "" {
 		return nil, fmt.Errorf("宿主机或主路由连接未配置")
 	}
-
 	plat := strings.ToLower(strings.TrimSpace(cfg.PlatformType))
 	if plat == "" && cached != nil {
 		plat = strings.ToLower(strings.TrimSpace(cached.PlatformID))
 	}
-
 	cubexIP := m.GetOutboundIP(cfg.Host)
 	switch plat {
 	case "ikuai":
@@ -1968,7 +1875,6 @@ func (m *Manager) ProbeIKuaiMatrix(targetIP string, port int, user, pass, cubexI
 	if cubexIP == "" {
 		cubexIP = m.GetOutboundIP(targetIP)
 	}
-
 	start := time.Now()
 	client := ikuai.NewClient(ikuai.Config{
 		Host:     targetIP,
@@ -1976,7 +1882,6 @@ func (m *Manager) ProbeIKuaiMatrix(targetIP string, port int, user, pass, cubexI
 		User:     user,
 		Password: pass,
 	})
-
 	stat, err := client.GetSysStat()
 	latency := int(time.Since(start).Milliseconds())
 	if err != nil {
@@ -1994,7 +1899,6 @@ func (m *Manager) ProbeIKuaiMatrix(targetIP string, port int, user, pass, cubexI
 			}
 		}
 	}
-
 	if err != nil || stat == nil {
 		return &TriadNodeResult{
 			Name:      "爱快 iKuai 4.0/3.x",
@@ -2005,7 +1909,6 @@ func (m *Manager) ProbeIKuaiMatrix(targetIP string, port int, user, pass, cubexI
 			Details:   "未探查到 iKuai 活跃实例",
 		}, err
 	}
-
 	hasRoute, hasDNS, details, inspErr := client.InspectRouting(cubexIP)
 	if inspErr != nil && details == "" {
 		details = "路由巡检异常: " + inspErr.Error()
@@ -2068,7 +1971,6 @@ func (m *Manager) ProbeOpenWrtMatrix(targetIP string, port int, user, pass, cube
 	if cubexIP == "" {
 		cubexIP = m.GetOutboundIP(targetIP)
 	}
-
 	start := time.Now()
 	client := openwrt.NewClient(openwrt.Config{
 		Host:     targetIP,
@@ -2076,7 +1978,6 @@ func (m *Manager) ProbeOpenWrtMatrix(targetIP string, port int, user, pass, cube
 		User:     user,
 		Password: pass,
 	})
-
 	sysInfo, err := client.Probe()
 	latency := int(time.Since(start).Milliseconds())
 	if err != nil || sysInfo == nil {
@@ -2089,7 +1990,6 @@ func (m *Manager) ProbeOpenWrtMatrix(targetIP string, port int, user, pass, cube
 			Details:   "未探查到 OpenWrt 活跃实例",
 		}, err
 	}
-
 	hasRoute, hasDNS, details, inspErr := client.InspectRouting(cubexIP)
 	if inspErr != nil && details == "" {
 		details = "路由巡检异常: " + inspErr.Error()
@@ -2117,11 +2017,9 @@ func (m *Manager) CheckHostUpgrade() (string, error) {
 	cfg := m.config
 	cached := m.cachedInfo
 	m.mu.RUnlock()
-
 	if !cfg.Enabled || cfg.Host == "" {
 		return "", fmt.Errorf("宿主连接未配置")
 	}
-
 	if cached != nil {
 		if cached.PlatformID == "ikuai" {
 			return fmt.Sprintf("爱快 iKuai 固件运行状态正常 (当前版本: %s, 平台: 官方商用云端镜像通道, 状态: 就绪)", cached.KernelVersion), nil
@@ -2130,7 +2028,6 @@ func (m *Manager) CheckHostUpgrade() (string, error) {
 			return fmt.Sprintf("OpenWrt 固件与系统包运行正常 (当前版本: %s, 状态: 就绪)", cached.OSName), nil
 		}
 	}
-
 	if cfg.Port == 80 || cfg.Port == 443 {
 		if stat, err := m.testIKuaiRPC(cfg); err == nil && stat != nil {
 			return fmt.Sprintf("爱快 iKuai 固件运行状态正常 (当前版本: %v, 平台: 官方商用云端镜像通道, 状态: 就绪)", stat["kernel"]), nil
@@ -2139,7 +2036,6 @@ func (m *Manager) CheckHostUpgrade() (string, error) {
 			return fmt.Sprintf("OpenWrt 固件与系统包运行正常 (当前版本: %v, 状态: 就绪)", owStat["os_name"]), nil
 		}
 	}
-
 	return m.RunCommand(cfg, "apt-get update >/dev/null 2>&1 && apt list --upgradable 2>/dev/null")
 }
 
@@ -2148,11 +2044,9 @@ func (m *Manager) ExecuteHostUpgrade() (string, error) {
 	m.mu.RLock()
 	cfg := m.config
 	m.mu.RUnlock()
-
 	if !cfg.Enabled || cfg.Host == "" {
 		return "", fmt.Errorf("宿主机 SSH 连接未配置")
 	}
-
 	return m.RunCommand(cfg, "DEBIAN_FRONTEND=noninteractive apt-get upgrade -y")
 }
 
@@ -2162,7 +2056,6 @@ func (m *Manager) SetupOpenWrtIPv6() ([]string, error) {
 	m.mu.RLock()
 	cfg := m.config
 	m.mu.RUnlock()
-
 	client := openwrt.NewClient(openwrt.Config{
 		Host:     cfg.Host,
 		Port:     cfg.Port,
@@ -2239,7 +2132,6 @@ which netfilter-persistent &>/dev/null && netfilter-persistent save || (which ip
 echo "✅ [CubeX] 宿主机网络与防火墙已以【🛡️ 严格模式】成功原生联动！零公网端口暴露，固若金汤！"
 `
 	}
-
 	// Permissive mode
 	return `#!/usr/bin/env bash
 # ==============================================================================
@@ -2301,7 +2193,6 @@ func probeLocalMetrics() (isContainer bool, containerType string, osName string,
 	if cores < 1 {
 		cores = 1
 	}
-
 	loadStr = "1%"
 	// Sample real CPU load from /proc/stat
 	if data, err := os.ReadFile("/proc/stat"); err == nil {
@@ -2333,7 +2224,6 @@ func probeLocalMetrics() (isContainer bool, containerType string, osName string,
 			}
 		}
 	}
-
 	memTotal = "256MiB"
 	memUsed = "77MiB"
 	if data, err := os.ReadFile("/proc/meminfo"); err == nil {
@@ -2371,7 +2261,6 @@ func probeLocalMetrics() (isContainer bool, containerType string, osName string,
 			memUsed = fmt.Sprintf("%dMiB", usedKB/1024)
 		}
 	}
-
 	// Detect OS Name
 	osName = "Linux"
 	if data, err := os.ReadFile("/etc/os-release"); err == nil {
@@ -2390,7 +2279,6 @@ func probeLocalMetrics() (isContainer bool, containerType string, osName string,
 			osName = "Ubuntu Linux"
 		}
 	}
-
 	// Detect Container Environment
 	if _, err := os.Stat("/.dockerenv"); err == nil || os.Getenv("CUBEX_SUPERVISED") == "1" {
 		isContainer = true
@@ -2405,7 +2293,6 @@ func probeLocalMetrics() (isContainer bool, containerType string, osName string,
 		isContainer = true
 		containerType = "PVE LXC (CT) 容器"
 	}
-
 	// Detect Real Physical Linux Kernel
 	kernelVer = "Linux"
 	if data, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil && len(data) > 0 {
@@ -2419,7 +2306,6 @@ func probeLocalMetrics() (isContainer bool, containerType string, osName string,
 	if kernelVer == "Linux" {
 		kernelVer = "Linux 6.8.12-amd64"
 	}
-
 	return
 }
 
@@ -2450,7 +2336,6 @@ func (m *Manager) DetectLocalHostInfo() LocalHostInfo {
 	supervised := os.Getenv("CUBEX_SUPERVISED") == "1"
 	proc1Env, _ := os.ReadFile("/proc/1/environ")
 	proc1Cg, _ := os.ReadFile("/proc/1/cgroup")
-
 	info := detectLocalHostInfoFrom(
 		string(openwrtRel),
 		string(osRel),
@@ -2478,7 +2363,6 @@ func detectLocalHostInfoFrom(openwrtRelease, osRelease, kernelRelease, hostname 
 	if strings.TrimSpace(arch) == "" {
 		arch = runtime.GOARCH
 	}
-
 	osName := detectLocalHostFrom(openwrtRelease, osRelease, hasDockerEnv, cubexSupervised, proc1Environ, proc1Cgroup)
 	platID := detectLocalPlatformIDStatic(osName)
 	if parsedName, parsedPlat := parseOSRelease(osRelease); parsedName != "" && strings.TrimSpace(openwrtRelease) == "" {
@@ -2489,7 +2373,6 @@ func detectLocalHostInfoFrom(openwrtRelease, osRelease, kernelRelease, hostname 
 			}
 		}
 	}
-
 	envLower := strings.ToLower(proc1Environ)
 	cgLower := strings.ToLower(proc1Cgroup)
 	isContainer := false
@@ -2503,7 +2386,6 @@ func detectLocalHostInfoFrom(openwrtRelease, osRelease, kernelRelease, hostname 
 		isContainer = true
 		containerType = "PVE LXC (CT) 容器"
 	}
-
 	kVer := strings.TrimSpace(kernelRelease)
 	if kVer != "" && !strings.HasPrefix(strings.ToLower(kVer), "linux ") {
 		kVer = "Linux " + kVer
@@ -2511,7 +2393,6 @@ func detectLocalHostInfoFrom(openwrtRelease, osRelease, kernelRelease, hostname 
 	if kVer == "" {
 		kVer = runtime.GOOS
 	}
-
 	return LocalHostInfo{
 		OSName:        osName,
 		PlatformID:    platID,
@@ -2531,7 +2412,6 @@ func FormatLocalRuntimeLabel(local LocalHostInfo) string {
 	ct := strings.TrimSpace(local.ContainerType)
 	ctLower := strings.ToLower(ct)
 	osLower := strings.ToLower(strings.TrimSpace(local.OSName))
-
 	if plat == "routeros" {
 		return "RouterOS 容器"
 	}
@@ -2627,7 +2507,6 @@ func detectLocalHostFrom(openwrtRelease, osRelease string, hasDockerEnv, cubexSu
 	if strings.Contains(c, "synology") {
 		return "群晖 Synology DSM"
 	}
-
 	envLower := strings.ToLower(proc1Environ)
 	cgLower := strings.ToLower(proc1Cgroup)
 	if hasDockerEnv || cubexSupervised ||
@@ -2702,7 +2581,6 @@ func parseOSRelease(content string) (osName string, platID string) {
 			rawName = strings.Trim(strings.TrimPrefix(l, "NAME="), `"`)
 		}
 	}
-
 	lower := strings.ToLower(content)
 	if strings.Contains(lower, "openwrt") || strings.Contains(lower, "immortalwrt") || strings.Contains(lower, "lede") {
 		if rawName == "" {
@@ -2748,31 +2626,26 @@ func (m *Manager) SetDockerRegistryMirror(mirrorURL string) error {
 	m.mu.RLock()
 	cfg := m.config
 	m.mu.RUnlock()
-
 	// 1. Try local write if on Linux and /etc/docker is writable
 	if runtime.GOOS == "linux" {
 		if err := m.writeLocalDockerDaemonJSON(mirrorURL); err == nil {
 			return nil
 		}
 	}
-
 	// 2. Otherwise write via host SSH
 	if !cfg.Enabled || cfg.Host == "" {
 		return fmt.Errorf("宿主机 SSH 未配置，请先在「宿主共生」中配置宿主 IP 与密码以实现免密全自动直写")
 	}
-
 	client, err := m.getSSHClient(cfg)
 	if err != nil {
 		return fmt.Errorf("连接宿主机 SSH 失败: %w", err)
 	}
 	defer client.Close()
-
 	session, err := client.NewSession()
 	if err != nil {
 		return err
 	}
 	defer session.Close()
-
 	cmd := fmt.Sprintf(`mkdir -p /etc/docker && python3 -c '
 import json, os
 p = "/etc/docker/daemon.json"
@@ -2787,14 +2660,12 @@ mirrors.insert(0, "%s")
 d["registry-mirrors"] = mirrors
 with open(p, "w") as f: json.dump(d, f, indent=2)
 ' 2>/dev/null || (which jq >/dev/null && [ -f /etc/docker/daemon.json ] && jq '.["registry-mirrors"] = ["%s"]' /etc/docker/daemon.json > /tmp/d.json && mv /tmp/d.json /etc/docker/daemon.json) || echo '{"registry-mirrors": ["%s"]}' > /etc/docker/daemon.json; (systemctl daemon-reload && systemctl restart docker) 2>/dev/null || true`, mirrorURL, mirrorURL, mirrorURL, mirrorURL, mirrorURL)
-
 	return session.Run(cmd)
 }
 
 func (m *Manager) writeLocalDockerDaemonJSON(mirrorURL string) error {
 	daemonPath := "/etc/docker/daemon.json"
 	_ = os.MkdirAll("/etc/docker", 0755)
-
 	type daemonConfig struct {
 		RegistryMirrors []string `json:"registry-mirrors"`
 	}
@@ -2802,7 +2673,6 @@ func (m *Manager) writeLocalDockerDaemonJSON(mirrorURL string) error {
 	if data, err := os.ReadFile(daemonPath); err == nil {
 		_ = json.Unmarshal(data, &dCfg)
 	}
-
 	newMirrors := []string{mirrorURL}
 	for _, mir := range dCfg.RegistryMirrors {
 		if mir != mirrorURL {
@@ -2827,7 +2697,6 @@ func (m *Manager) GetDockerRegistryMirror() (string, error) {
 	m.mu.RLock()
 	cfg := m.config
 	m.mu.RUnlock()
-
 	daemonPath := "/etc/docker/daemon.json"
 	if runtime.GOOS == "linux" {
 		if data, err := os.ReadFile(daemonPath); err == nil {
@@ -2840,7 +2709,6 @@ func (m *Manager) GetDockerRegistryMirror() (string, error) {
 			}
 		}
 	}
-
 	if !cfg.Enabled || cfg.Host == "" {
 		return "", nil
 	}
@@ -2849,13 +2717,11 @@ func (m *Manager) GetDockerRegistryMirror() (string, error) {
 		return "", err
 	}
 	defer client.Close()
-
 	session, err := client.NewSession()
 	if err != nil {
 		return "", err
 	}
 	defer session.Close()
-
 	out, err := session.Output(`cat /etc/docker/daemon.json 2>/dev/null || true`)
 	if err == nil && len(out) > 0 {
 		type daemonConfig struct {
@@ -2893,7 +2759,6 @@ func probeRouterOSWANList(client *http.Client, baseURL, user, password string) [
 	if resp.StatusCode != http.StatusOK {
 		return wanList
 	}
-
 	var addrs []map[string]any
 	if err := json.NewDecoder(resp.Body).Decode(&addrs); err == nil {
 		for _, a := range addrs {
@@ -2903,7 +2768,6 @@ func probeRouterOSWANList(client *http.Client, baseURL, user, password string) [
 			if disabled == "true" {
 				continue
 			}
-
 			ip, _, _ := net.ParseCIDR(addrStr)
 			if ip != nil && ip.To4() != nil && !ip.IsPrivate() && !ip.IsLoopback() {
 				role := "primary"
@@ -2923,7 +2787,6 @@ func probeRouterOSWANList(client *http.Client, baseURL, user, password string) [
 			}
 		}
 	}
-
 	if len(wanList) == 0 {
 		for _, a := range addrs {
 			addrStr, _ := a["address"].(string)
@@ -2946,6 +2809,5 @@ func probeRouterOSWANList(client *http.Client, baseURL, user, password string) [
 			}
 		}
 	}
-
 	return wanList
 }

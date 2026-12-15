@@ -64,7 +64,6 @@ func cleanSingleSSKey(rawKey string, expectedLen int) (string, bool) {
 	if err == nil && len(decoded) == expectedLen {
 		return base64.StdEncoding.EncodeToString(decoded), true
 	}
-
 	// Try normalizing URL-safe base64 and missing padding
 	padded := strings.ReplaceAll(rawKey, "-", "+")
 	padded = strings.ReplaceAll(padded, "_", "/")
@@ -72,12 +71,10 @@ func cleanSingleSSKey(rawKey string, expectedLen int) (string, bool) {
 	if pad > 0 {
 		padded += strings.Repeat("=", 4-pad)
 	}
-
 	decoded, err = base64.StdEncoding.DecodeString(padded)
 	if err == nil && len(decoded) == expectedLen {
 		return base64.StdEncoding.EncodeToString(decoded), true
 	}
-
 	return "", false
 }
 
@@ -89,7 +86,6 @@ func CleanSS2022Password(cipher, rawPwd string) (string, bool) {
 	if !strings.HasPrefix(cipher, "2022-") {
 		return rawPwd, true
 	}
-
 	expectedLen := 0
 	switch cipher {
 	case "2022-blake3-aes-128-gcm":
@@ -99,7 +95,6 @@ func CleanSS2022Password(cipher, rawPwd string) (string, bool) {
 	default:
 		return "", false
 	}
-
 	// Multi-user format (<server_key>:<user_key>)
 	if strings.Contains(rawPwd, ":") {
 		parts := strings.Split(rawPwd, ":")
@@ -113,6 +108,5 @@ func CleanSS2022Password(cipher, rawPwd string) (string, bool) {
 		}
 		return k1 + ":" + k2, true
 	}
-
 	return cleanSingleSSKey(rawPwd, expectedLen)
 }

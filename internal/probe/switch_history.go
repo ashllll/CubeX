@@ -63,7 +63,6 @@ func (r *SwitchHistoryRing) Record(ev SwitchEvent) {
 		Emergency:        ev.Emergency,
 		PriorityFallback: ev.PriorityFallback,
 	}
-
 	r.mu.Lock()
 	r.items[r.nextIdx] = rec
 	r.nextIdx = (r.nextIdx + 1) % r.cap
@@ -80,7 +79,6 @@ func (r *SwitchHistoryRing) ListNewestFirst(limit int) []SwitchHistoryRecord {
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-
 	total := r.nextIdx
 	if r.full {
 		total = r.cap
@@ -119,7 +117,6 @@ func FormatPlainSwitchReason(raw string, emergency bool, ev SwitchEvent) string 
 	}
 	trimmed := strings.TrimSpace(raw)
 	low := strings.ToLower(trimmed)
-
 	switch {
 	case strings.Contains(low, "fast-failover") || strings.Contains(low, "consecutive_fails") || strings.Contains(low, "连续超时"):
 		if ev.ToNode != "" {
@@ -133,7 +130,6 @@ func FormatPlainSwitchReason(raw string, emergency bool, ev SwitchEvent) string 
 	case strings.Contains(low, "被动"):
 		return "连接出现连续异常失败，系统已自动避开故障线路"
 	}
-
 	if !emergency {
 		if strings.Contains(trimmed, "优于") || strings.Contains(trimmed, "提升") || strings.Contains(trimmed, "延迟") {
 			// 提取不含英文缩写的技术括注
@@ -145,7 +141,6 @@ func FormatPlainSwitchReason(raw string, emergency bool, ev SwitchEvent) string 
 		}
 		return "发现延迟更低、稳定性更好的线路，已自动平滑切换"
 	}
-
 	if trimmed == "" {
 		return "当前线路出现异常波动，已自动切换至稳定备用线路"
 	}

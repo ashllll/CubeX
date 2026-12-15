@@ -163,7 +163,6 @@ var BuiltinFakeIPFilterDomains = []string{
 	"+.routeros.com",
 	"+.mikrotik.com",
 	"+.cloud.mikrotik.com",
-
 	// 2. Domestic Banking & Payment Apps
 	"+.icbc.com.cn",
 	"+.ccb.com",
@@ -183,7 +182,6 @@ var BuiltinFakeIPFilterDomains = []string{
 	"+.unionpay.com",
 	"+.95516.com",
 	"+.alipay.com",
-
 	// 3. Smart Home (MiHome / HomeKit / IoT)
 	"dlg.io.mi.com",
 	"+.io.mi.com",
@@ -199,7 +197,6 @@ var BuiltinFakeIPFilterDomains = []string{
 	"+.aqara.com",
 	"+.aqara.cn",
 	"+.home-assistant.io",
-
 	// 4. NTP Time Sync & STUN/TURN NAT Traversal
 	"*.ntp.org",
 	"+.pool.ntp.org",
@@ -232,7 +229,6 @@ var BuiltinFakeIPFilterDomains = []string{
 	"stun.163.com",
 	"stun.cloudflare.com",
 	"stun.l.google.com",
-
 	// 5. BT / PT Trackers & NAS Direct Resolving
 	"+.tracker.*",
 	"tracker.*",
@@ -254,7 +250,6 @@ var BuiltinFakeIPFilterDomains = []string{
 	"+.zspace.cn",
 	"+.zspace.com.cn",
 	"+.zspace.cc",
-
 	// 6. Core Domestic Internet Services
 	"+.baidu.com",
 	"+.bdstatic.com",
@@ -312,7 +307,6 @@ func NormalizeFakeIPDomain(raw string) (string, error) {
 	if strings.ContainsAny(d, " \t\r\n/\\@:?#!$%^&()=~`\"'<>;,") {
 		return "", fmt.Errorf("invalid characters in domain %q", raw)
 	}
-
 	prefix := ""
 	core := d
 	switch {
@@ -332,7 +326,6 @@ func NormalizeFakeIPDomain(raw string) (string, error) {
 	if prefix == "" && core != "localhost" && !strings.Contains(core, ".") {
 		return "", fmt.Errorf("domain %q must contain at least one dot", raw)
 	}
-
 	labels := strings.Split(core, ".")
 	for _, lbl := range labels {
 		if lbl == "" || len(lbl) > 63 {
@@ -453,7 +446,6 @@ func (s *Subscription) SetNodeDisabled(p ProxyNode, disabled bool) {
 	fpKey := BuildNodeDisableFingerprint(p)
 	rawName := strings.TrimSpace(p.Name)
 	plainName := stripSubPrefixForMatch(rawName, s.Name)
-
 	next := make([]string, 0, len(s.DisabledNodes)+1)
 	seen := make(map[string]bool, len(s.DisabledNodes)+1)
 	for _, entry := range s.DisabledNodes {
@@ -776,7 +768,6 @@ func WriteFileAtomicSecure(destPath string, data []byte) error {
 	}
 	tmpPath := tmpFile.Name()
 	defer os.Remove(tmpPath)
-
 	if err := tmpFile.Chmod(0600); err != nil {
 		tmpFile.Close()
 		return err
@@ -867,7 +858,6 @@ func (ir *ConfigIR) Clone() *ConfigIR {
 		return nil
 	}
 	cp := *ir
-
 	if ir.DNS.FakeIPBuiltinEnabled != nil {
 		v := *ir.DNS.FakeIPBuiltinEnabled
 		cp.DNS.FakeIPBuiltinEnabled = &v
@@ -885,7 +875,6 @@ func (ir *ConfigIR) Clone() *ConfigIR {
 			}
 		}
 	}
-
 	if ir.Subscriptions != nil {
 		cp.Subscriptions = make([]Subscription, len(ir.Subscriptions))
 		for i, sub := range ir.Subscriptions {
@@ -898,7 +887,6 @@ func (ir *ConfigIR) Clone() *ConfigIR {
 			cp.Subscriptions[i] = sCopy
 		}
 	}
-
 	if ir.Proxies != nil {
 		cp.Proxies = make([]ProxyNode, len(ir.Proxies))
 		for i, p := range ir.Proxies {
@@ -908,7 +896,6 @@ func (ir *ConfigIR) Clone() *ConfigIR {
 			cp.Proxies[i] = pCopy
 		}
 	}
-
 	if ir.Groups != nil {
 		cp.Groups = make([]StrategyGroup, len(ir.Groups))
 		for i, g := range ir.Groups {
@@ -919,13 +906,11 @@ func (ir *ConfigIR) Clone() *ConfigIR {
 			cp.Groups[i] = gCopy
 		}
 	}
-
 	cp.Rules = append([]Rule(nil), ir.Rules...)
 	cp.DevicePolicies = append([]DevicePolicy(nil), ir.DevicePolicies...)
 	cp.Profiles = append([]Profile(nil), ir.Profiles...)
 	cp.AdBlockWhitelist = append([]string(nil), ir.AdBlockWhitelist...)
 	cp.DNSRewrites = append([]DNSRewriteRule(nil), ir.DNSRewrites...)
-
 	if ir.UserOverrides != nil {
 		cp.UserOverrides = &UserOverrideRules{
 			ForceDirectDomains: append([]string(nil), ir.UserOverrides.ForceDirectDomains...),
@@ -945,6 +930,5 @@ func (ir *ConfigIR) Clone() *ConfigIR {
 			SingleDeviceGuideExpanded: ir.FamilyScenes.SingleDeviceGuideExpanded,
 		}
 	}
-
 	return &cp
 }

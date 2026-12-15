@@ -19,19 +19,15 @@ type FrontDispatcher struct {
 	mu      sync.Mutex
 	started bool
 	closed  bool
-
 	dnsUDPConn *net.UDPConn
 	dnsTCPList net.Listener
 	mixedList  net.Listener
 	clashList  net.Listener
-
 	dnsUpstream   atomic.Pointer[string]
 	mixedUpstream atomic.Pointer[string]
 	clashUpstream atomic.Pointer[string]
-
 	// 低内存退避切核期间开启微缓冲重试（<=300ms），保证 :53 DNS 零超时
 	fallbackBuffering atomic.Bool
-
 	stopCh chan struct{}
 }
 
@@ -53,7 +49,6 @@ func (d *FrontDispatcher) StartWithAddrs(dnsAddr, mixedAddr, clashAddr string) e
 		d.stopCh = make(chan struct{})
 		d.closed = false
 	}
-
 	var udpConn *net.UDPConn
 	var dnsTCP, mixedLn, clashLn net.Listener
 	cleanup := func() {
@@ -70,7 +65,6 @@ func (d *FrontDispatcher) StartWithAddrs(dnsAddr, mixedAddr, clashAddr string) e
 			_ = clashLn.Close()
 		}
 	}
-
 	if dnsAddr != "" {
 		uAddr, err := net.ResolveUDPAddr("udp", dnsAddr)
 		if err != nil {
@@ -102,13 +96,11 @@ func (d *FrontDispatcher) StartWithAddrs(dnsAddr, mixedAddr, clashAddr string) e
 			return err
 		}
 	}
-
 	d.dnsUDPConn = udpConn
 	d.dnsTCPList = dnsTCP
 	d.mixedList = mixedLn
 	d.clashList = clashLn
 	d.started = true
-
 	if d.dnsUDPConn != nil {
 		netutil.SafeGo("FrontDNSUDP", d.serveDNSUDP)
 	}
@@ -308,7 +300,6 @@ func (d *FrontDispatcher) proxyTCPConn(clientConn net.Conn, upstreamPtr *atomic.
 	var upstreamConn net.Conn
 	var dialErr error
 	deadline := time.Now().Add(300 * time.Millisecond)
-
 	for {
 		ptr := upstreamPtr.Load()
 		target := ""
@@ -331,7 +322,6 @@ func (d *FrontDispatcher) proxyTCPConn(clientConn net.Conn, upstreamPtr *atomic.
 		}
 	}
 	defer upstreamConn.Close()
-
 	// Linux 下两个 *net.TCPConn 之间 io.Copy 自动触发零拷贝 splice(2)，存量连接独立生命周期随旧槽自然排空
 	done := make(chan struct{}, 2)
 	netutil.SafeGo("FrontTCPCopyUp", func() {
@@ -368,7 +358,6 @@ func probeInternalDNS(addr string, timeout time.Duration) bool {
 	pkt = append(pkt, 9)
 	pkt = append(pkt, []byte("localhost")...)
 	pkt = append(pkt, 0, 0, 1, 0, 1)
-
 	resp, err := exchangeUDPOnce(addr, pkt, timeout)
 	if err != nil || len(resp) < 12 {
 		return false

@@ -36,7 +36,6 @@ type Client struct {
 	lastLogin  time.Time
 	isV4       bool
 	useHTTPS   bool
-
 	// 🛡️ 师父防雷补丁 4: 熔断器与失败计数 (防止高并发雪崩与挂起)
 	failCount        int
 	circuitOpenUntil time.Time
@@ -55,7 +54,6 @@ type RPCResponse struct {
 	Result int             `json:"Result"`
 	ErrMsg string          `json:"ErrMsg"`
 	Data   json.RawMessage `json:"Data,omitempty"`
-
 	// 4.0+ envelope fields
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
@@ -205,7 +203,6 @@ func (c *Client) executeLoginAttempt(targetURL string, payload any) (*RPCRespons
 	if err != nil {
 		return nil, "", "", err
 	}
-
 	currentURL := targetURL
 	for redirectCount := 0; redirectCount < 3; redirectCount++ {
 		req, err := http.NewRequest(http.MethodPost, currentURL, bytes.NewReader(bodyBytes))
@@ -215,12 +212,10 @@ func (c *Client) executeLoginAttempt(targetURL string, payload any) (*RPCRespons
 		req.Header.Set("Content-Type", "application/json;charset=utf-8")
 		req.Header.Set("Accept", "application/json, text/javascript, */*; q=0.01")
 		req.Header.Set("User-Agent", "CubeX-Host-Symbiosis/1.0")
-
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
 			return nil, "", "", err
 		}
-
 		if resp.StatusCode == http.StatusMovedPermanently || resp.StatusCode == http.StatusFound ||
 			resp.StatusCode == http.StatusTemporaryRedirect || resp.StatusCode == http.StatusPermanentRedirect {
 			loc := resp.Header.Get("Location")
@@ -237,18 +232,15 @@ func (c *Client) executeLoginAttempt(targetURL string, payload any) (*RPCRespons
 				continue
 			}
 		}
-
 		respBytes, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
 			return nil, "", "", err
 		}
-
 		var rpcResp RPCResponse
 		if err := json.Unmarshal(sanitizeIKuaiJSONNil(respBytes), &rpcResp); err != nil {
 			return nil, "", "", fmt.Errorf("解析爱快响应异常: %w (响应内容: %s)", err, string(respBytes))
 		}
-
 		sessKey := ""
 		for _, cookie := range resp.Cookies() {
 			if cookie.Name == "sess_key" && cookie.Value != "" {
@@ -264,10 +256,8 @@ func (c *Client) executeLoginAttempt(targetURL string, payload any) (*RPCRespons
 				}
 			}
 		}
-
 		return &rpcResp, sessKey, currentURL, nil
 	}
-
 	return nil, "", "", fmt.Errorf("爱快鉴权重定向过多")
 }
 
@@ -299,7 +289,6 @@ func (c *Client) loginLocked() error {
 	cfg := c.cfg
 	baseURL := c.getBaseURLLocked()
 	c.mu.Unlock()
-
 	// Candidate URLs (auto-resolving port 80 HTTP to 443 HTTPS redirect, plus custom HTTPS port fallback on 4.0.310+)
 	candidateURLs := []string{baseURL + "/Action/login"}
 	if cfg.Port == 80 {
@@ -313,13 +302,11 @@ func (c *Client) loginLocked() error {
 		}
 		candidateURLs = append(candidateURLs, fmt.Sprintf("%s://%s/Action/login", altScheme, net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))))
 	}
-
 	login4 := map[string]string{
 		"username": cfg.User,
 		"passwd":   md5Str(cfg.Password),
 		"pass":     base64Str("salt_11" + cfg.Password),
 	}
-
 	login3 := RPCRequest{
 		FuncName: "login",
 		Action:   "show",
@@ -330,7 +317,6 @@ func (c *Client) loginLocked() error {
 			"remember_password": "",
 		},
 	}
-
 	var lastErr error
 	for _, candURL := range candidateURLs {
 		// 1. Try iKuai 4.0+ modern flat login with salt_11
@@ -353,7 +339,6 @@ func (c *Client) loginLocked() error {
 		} else if !rpcResp4.IsSuccess() {
 			lastErr = fmt.Errorf("%s", rpcResp4.ErrorMessage())
 		}
-
 		// 2. Try iKuai 3.x standard RPC login
 		rpcResp3, sessKey3, finalURL3, err3 := c.executeLoginAttempt(candURL, login3)
 		if err3 == nil && rpcResp3.IsSuccess() && sessKey3 != "" {
@@ -375,7 +360,6 @@ func (c *Client) loginLocked() error {
 			lastErr = fmt.Errorf("%s", rpcResp3.ErrorMessage())
 		}
 	}
-
 	return fmt.Errorf("爱快鉴权失败: %v (请检查管理员账号与密码)", lastErr)
 }
 
@@ -388,10 +372,8 @@ func (c *Client) ensureValidSession() (string, error) {
 		return sess, nil
 	}
 	c.mu.Unlock()
-
 	c.authMu.Lock()
 	defer c.authMu.Unlock()
-
 	c.mu.Lock()
 	if c.sessKey != "" && time.Since(c.lastLogin) < 15*time.Minute {
 		sess := c.sessKey
@@ -399,11 +381,9 @@ func (c *Client) ensureValidSession() (string, error) {
 		return sess, nil
 	}
 	c.mu.Unlock()
-
 	if err := c.loginLocked(); err != nil {
 		return "", err
 	}
-
 	c.mu.Lock()
 	sess := c.sessKey
 	c.mu.Unlock()
@@ -419,10 +399,8 @@ func (c *Client) forceRelogin(failedSess string) (string, error) {
 		return sess, nil
 	}
 	c.mu.Unlock()
-
 	c.authMu.Lock()
 	defer c.authMu.Unlock()
-
 	c.mu.Lock()
 	if c.sessKey != "" && c.sessKey != failedSess && time.Since(c.lastLogin) < 15*time.Minute {
 		sess := c.sessKey
@@ -430,11 +408,9 @@ func (c *Client) forceRelogin(failedSess string) (string, error) {
 		return sess, nil
 	}
 	c.mu.Unlock()
-
 	if err := c.loginLocked(); err != nil {
 		return "", err
 	}
-
 	c.mu.Lock()
 	sess := c.sessKey
 	c.mu.Unlock()
@@ -451,29 +427,24 @@ func (c *Client) Call(funcName, action string, param any) (*RPCResponse, error) 
 		return nil, fmt.Errorf("爱快管理中枢服务熔断保护中 (将在 %v 后重试)", rem)
 	}
 	c.mu.Unlock()
-
 	// 2. 双检锁获取有效 Session
 	sess, err := c.ensureValidSession()
 	if err != nil {
 		c.recordFailure()
 		return nil, err
 	}
-
 	reqBody := RPCRequest{
 		FuncName: funcName,
 		Action:   action,
 		Param:    param,
 	}
-
 	bodyBytes, err := json.Marshal(reqBody)
 	if err != nil {
 		return nil, err
 	}
-
 	url := c.getBaseURL() + "/Action/call"
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, err
@@ -484,7 +455,6 @@ func (c *Client) Call(funcName, action string, param any) (*RPCResponse, error) 
 	if sess != "" {
 		req.AddCookie(&http.Cookie{Name: "sess_key", Value: sess})
 	}
-
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		c.recordFailure()
@@ -497,10 +467,8 @@ func (c *Client) Call(funcName, action string, param any) (*RPCResponse, error) 
 		c.recordFailure()
 		return nil, readErr
 	}
-
 	var rpcResp RPCResponse
 	unmarshalErr := json.Unmarshal(sanitizeIKuaiJSONNil(respBytes), &rpcResp)
-
 	// 3. 🛡️ 师父防雷补丁 4: 会话失效自动单飞重登重试 (HTTP 401/403、非 JSON 登录跳转或 10001/10003)
 	needRelogin := statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden || unmarshalErr != nil ||
 		rpcResp.Result == 10001 || rpcResp.Result == 10003 || rpcResp.Code == 10001 || rpcResp.Code == 10003 ||
@@ -533,12 +501,10 @@ func (c *Client) Call(funcName, action string, param any) (*RPCResponse, error) 
 			}
 		}
 	}
-
 	if unmarshalErr != nil {
 		c.recordFailure()
 		return nil, fmt.Errorf("解析响应失败 (HTTP %d): %w", statusCode, unmarshalErr)
 	}
-
 	if rpcResp.IsSuccess() {
 		c.recordSuccess()
 	}
@@ -567,18 +533,15 @@ func (c *Client) GetSysStat() (*SysStatInfo, error) {
 	if !resp.IsSuccess() {
 		return nil, fmt.Errorf("查询系统状态失败: %s", resp.ErrorMessage())
 	}
-
 	info := &SysStatInfo{
 		SysName: "爱快 iKuai 路由系统",
 		Version: "4.x",
 		Arch:    "x86_64",
 	}
-
 	payload := resp.Payload()
 	if len(payload) == 0 {
 		return info, nil
 	}
-
 	var dataMap map[string]any
 	if err := json.Unmarshal(payload, &dataMap); err == nil {
 		if ver, ok := dataMap["verinfo"].(map[string]any); ok {
@@ -598,7 +561,6 @@ func (c *Client) GetSysStat() (*SysStatInfo, error) {
 				info.Arch = a
 			}
 		}
-
 		// CPU load handling: 3.x object {"load": "2%"} or 4.0 array ["0.50%", "1.98%"]
 		if cpuObj, ok := dataMap["cpu"].(map[string]any); ok {
 			if load, ok := cpuObj["load"].(string); ok {
@@ -613,7 +575,6 @@ func (c *Client) GetSysStat() (*SysStatInfo, error) {
 				}
 			}
 		}
-
 		// Memory: {"used": "512MB", "total": "4096MB"} or {"used": "22%", "total": 1902852 (kB)}
 		if mem, ok := dataMap["memory"].(map[string]any); ok {
 			if used, ok := mem["used"].(string); ok {
@@ -629,7 +590,6 @@ func (c *Client) GetSysStat() (*SysStatInfo, error) {
 				}
 			}
 		}
-
 		// Uptime: "120h" or seconds integer (e.g. 3309)
 		if up, ok := dataMap["uptime"].(string); ok {
 			info.Uptime = up
@@ -644,7 +604,6 @@ func (c *Client) GetSysStat() (*SysStatInfo, error) {
 			}
 		}
 	}
-
 	return info, nil
 }
 
@@ -663,7 +622,6 @@ func (c *Client) getDHCPConfig() (string, []map[string]any, error) {
 			return "dhcp_server", dData.Data, nil
 		}
 	}
-
 	// 2. Fallback to legacy func_name: dhcp
 	resp, err = c.Call("dhcp", "show", map[string]string{
 		"TYPE":  "data,total",
@@ -676,7 +634,6 @@ func (c *Client) getDHCPConfig() (string, []map[string]any, error) {
 		_ = json.Unmarshal(resp.Payload(), &dData)
 		return "dhcp", dData.Data, nil
 	}
-
 	return "", nil, fmt.Errorf("无法查询爱快 DHCP 服务配置")
 }
 
@@ -836,7 +793,6 @@ func (c *Client) InspectRouting(cubexIP string) (hasRoute bool, hasDNS bool, det
 		}
 		return false
 	}
-
 	checkV3 := func() bool {
 		routeResp3, err3 := c.Call("route_static", "show", map[string]string{
 			"TYPE":  "data,total",
@@ -877,11 +833,9 @@ func (c *Client) InspectRouting(cubexIP string) (hasRoute bool, hasDNS bool, det
 		}
 		return false
 	}
-
 	c.mu.Lock()
 	isV4 := c.isV4
 	c.mu.Unlock()
-
 	if isV4 {
 		hasRoute = checkV4()
 		if !hasRoute {
@@ -893,7 +847,6 @@ func (c *Client) InspectRouting(cubexIP string) (hasRoute bool, hasDNS bool, det
 			hasRoute = checkV4()
 		}
 	}
-
 	// 2. Check DHCP server DNS
 	_, dhcpList, errDHCP := c.getDHCPConfig()
 	if errDHCP == nil {
@@ -905,7 +858,6 @@ func (c *Client) InspectRouting(cubexIP string) (hasRoute bool, hasDNS bool, det
 			}
 		}
 	}
-
 	msgParts := []string{}
 	if hasRoute {
 		msgParts = append(msgParts, "静态路由 198.18.0.0/15 就绪")
@@ -924,7 +876,6 @@ func (c *Client) InspectRouting(cubexIP string) (hasRoute bool, hasDNS bool, det
 		msgParts = append(msgParts, mwInfo.Details)
 	}
 	details = strings.Join(msgParts, " · ")
-
 	return hasRoute, hasDNS, details, nil
 }
 
@@ -954,7 +905,6 @@ func (c *Client) DetectLANInterface(targetIP string) string {
 	if parsedTarget == nil {
 		return "lan1"
 	}
-
 	// 1. Try querying "lan" show (standard iKuai 3.x/4.x LAN interface list)
 	resp, err := c.Call("lan", "show", map[string]string{
 		"TYPE":  "data,total",
@@ -991,7 +941,6 @@ func (c *Client) DetectLANInterface(targetIP string) string {
 			}
 		}
 	}
-
 	// 2. Fallback to DHCP server configs
 	_, dhcpList, errDHCP := c.getDHCPConfig()
 	if errDHCP == nil && len(dhcpList) > 0 {
@@ -1014,7 +963,6 @@ func (c *Client) DetectLANInterface(targetIP string) string {
 			}
 		}
 	}
-
 	// 3. Fallback to VLAN interface configs (vlan show)
 	respVlan, errVlan := c.Call("vlan", "show", map[string]string{
 		"TYPE":  "data,total",
@@ -1045,7 +993,6 @@ func (c *Client) DetectLANInterface(targetIP string) string {
 			}
 		}
 	}
-
 	return "lan1"
 }
 
@@ -1058,12 +1005,10 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 	if cubexIP == "" || parsedIP == nil || parsedIP.To4() == nil || (parsedIP.IsLoopback() && !hostIsLoopback) {
 		return nil, fmt.Errorf("CubeX IP 无效 (%q)，无法配置爱快静态路由下一跳", cubexIP)
 	}
-
 	logs := []string{}
 	// Dynamically discover which LAN interface contains CubeX IP (prevents multi-LAN / VLAN packet loss)
 	routeLanIf := c.DetectLANInterface(cubexIP)
 	logs = append(logs, fmt.Sprintf("动态匹配 CubeX (%s) 所属爱快 LAN 接口: %s", cubexIP, routeLanIf))
-
 	// 1. Inspect DHCP server: query existing settings and safely preserve them
 	optLanIf := routeLanIf
 	fnDHCP, dhcpList, errDHCP := c.getDHCPConfig()
@@ -1080,7 +1025,6 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 			currDNS1, _ := d["dns1"].(string)
 			currDNS2, _ := d["dns2"].(string)
 			gw, _ := d["gateway"].(string)
-
 			if (currDNS1 != cubexIP || currDNS2 != "") && idVal != nil {
 				// Never populate dns2 during active CubeX takeover to prevent dual-DNS race bypassing Fake-IP.
 				clearedBackup := currDNS2
@@ -1108,7 +1052,6 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 			}
 		}
 	}
-
 	// 1.1 Custom DHCP Option 6 synchronization
 	opt6Logs, opt6Err := c.ApplyDHCPOption6(cubexIP, optLanIf)
 	if len(opt6Logs) > 0 {
@@ -1117,13 +1060,11 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 	if opt6Err != nil {
 		logs = append(logs, fmt.Sprintf("⚠️ 爱快 DHCP Option 6 同步告警: %v", opt6Err))
 	}
-
 	// 2. Static route injection: Try 4.0 static_rt first
 	route4Resp, err4 := c.Call("static_rt", "show", map[string]string{
 		"TYPE":  "data,total",
 		"limit": "0,100",
 	})
-
 	routeHandledV4 := false
 	if err4 == nil && route4Resp.IsSuccess() && len(route4Resp.Payload()) > 0 {
 		routeHandledV4 = true
@@ -1140,7 +1081,6 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 		if uErr := json.Unmarshal(route4Resp.Payload(), &rData); uErr != nil {
 			return logs, fmt.Errorf("解析爱快 4.0 静态路由响应失败: %w", uErr)
 		}
-
 		delV4Route := func(id, rowID any) {
 			if id != nil {
 				_, _ = c.Call("static_rt", "del", map[string]any{"id": id})
@@ -1148,7 +1088,6 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 				_, _ = c.Call("static_rt", "del", map[string]any{"rowid": rowID})
 			}
 		}
-
 		has15 := false
 		has18 := false
 		has19 := false
@@ -1175,7 +1114,6 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 				}
 			}
 		}
-
 		hasRoute := has15 || (has18 && has19)
 		if hasRoute {
 			logs = append(logs, fmt.Sprintf("爱快 4.0 完整 Fake-IP 静态路由 (198.18.0.0/15) -> %s 已存在，无需重复添加", cubexIP))
@@ -1186,7 +1124,6 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 			}
 			logs = append(logs, "清理残缺旧版单 /16 爱快 4.0 静态路由，升级为完整 198.18.0.0/15 双核覆盖")
 		}
-
 		if !hasRoute {
 			// Note: iKuai 4.0.317 strictly validates tagname length (<= 15 chars)
 			addResp, addErr := c.Call("static_rt", "add", map[string]any{
@@ -1229,7 +1166,6 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 			}
 		}
 	}
-
 	if !routeHandledV4 {
 		// Fallback to iKuai 3.x route_static
 		routeResp, err := c.Call("route_static", "show", map[string]string{
@@ -1239,7 +1175,6 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("查询爱快静态路由失败: %w", err)
 		}
-
 		var rData struct {
 			Data []struct {
 				ID      any    `json:"id"`
@@ -1253,7 +1188,6 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 				return logs, fmt.Errorf("解析爱快 3.x 静态路由响应失败: %w", uErr)
 			}
 		}
-
 		has15 := false
 		has18 := false
 		has19 := false
@@ -1284,7 +1218,6 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 				}
 			}
 		}
-
 		hasRoute := has15 || (has18 && has19)
 		if hasRoute {
 			logs = append(logs, fmt.Sprintf("静态路由 198.18.0.0/15 -> %s 已存在，无需重复添加", cubexIP))
@@ -1294,7 +1227,6 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 			}
 			logs = append(logs, "清理残缺旧版单 /16 爱快 3.x 静态路由，升级为完整 198.18.0.0/15 双核覆盖")
 		}
-
 		if !hasRoute {
 			addResp, err := c.Call("route_static", "add", map[string]string{
 				"ip":        "198.18.0.0",
@@ -1337,7 +1269,6 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 			}
 		}
 	}
-
 	// 3. Multi-WAN policy anti-hijack exemption (both iKuai 4.0+ and 3.x)
 	mwLogs, mwErr := c.ApplyMultiWANExemption(cubexIP, routeLanIf)
 	if len(mwLogs) > 0 {
@@ -1346,7 +1277,6 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 	if mwErr != nil {
 		logs = append(logs, fmt.Sprintf("⚠️ 多线流控豁免同步告警: %v", mwErr))
 	}
-
 	return logs, nil
 }
 
@@ -1397,7 +1327,6 @@ func (c *Client) InspectMultiWANPolicy(cubexIP string) (*MultiWANPolicyInfo, err
 	info := &MultiWANPolicyInfo{
 		WANInterfaces: make([]string, 0),
 	}
-
 	inspectTable := func(fn string) {
 		resp, err := c.Call(fn, "show", map[string]string{
 			"TYPE":  "data,total",
@@ -1423,16 +1352,13 @@ func (c *Client) InspectMultiWANPolicy(cubexIP string) (*MultiWANPolicyInfo, err
 			}
 		}
 	}
-
 	// 1. Query stream_ip (多线负载与IP分流) 及 4.0 stream_ipport (五元组/端口分流)
 	inspectTable("stream_ip")
 	inspectTable("stream_ipport")
-
 	// 2. Fallback query stream_port if neither stream_ip nor stream_ipport had rules
 	if !info.HasMultiWAN {
 		inspectTable("stream_port")
 	}
-
 	if info.HasMultiWAN {
 		if info.FakeIPProtected {
 			info.Details = fmt.Sprintf("已检测到多线负载 (%d条分流规则)，Fake-IP 豁免保护已就绪", info.RuleCount)
@@ -1442,7 +1368,6 @@ func (c *Client) InspectMultiWANPolicy(cubexIP string) (*MultiWANPolicyInfo, err
 	} else {
 		info.Details = "单线或未配置多线分流规则"
 	}
-
 	return info, nil
 }
 
@@ -1454,11 +1379,9 @@ func (c *Client) ApplyMultiWANExemption(cubexIP, lanIf string) ([]string, error)
 	if err != nil || !mwInfo.HasMultiWAN {
 		return logs, nil
 	}
-
 	if lanIf == "" {
 		lanIf = c.DetectLANInterface(cubexIP)
 	}
-
 	alreadyConfigured := false
 	dedupTable := func(fn string) (tableSupported bool) {
 		respShow, errShow := c.Call(fn, "show", map[string]string{
@@ -1492,15 +1415,12 @@ func (c *Client) ApplyMultiWANExemption(cubexIP, lanIf string) ([]string, error)
 		}
 		return true
 	}
-
 	// 1. 深度扫描 stream_ip 与 4.0 stream_ipport 去重与冲突清理
 	_ = dedupTable("stream_ip")
 	hasIPPortTable := dedupTable("stream_ipport")
-
 	if alreadyConfigured {
 		return logs, nil
 	}
-
 	// 2. 优先注入 stream_ip；若固件不支持 stream_ip 则回退写入 4.0 stream_ipport (mode=0，规避 >=4.0.210 移除 mode=5)
 	payload := map[string]any{
 		"enabled":   "yes",
@@ -1537,7 +1457,6 @@ func (c *Client) ApplyMultiWANExemption(cubexIP, lanIf string) ([]string, error)
 			logs = append(logs, fmt.Sprintf("成功在爱快 4.0 端口/五元组分流 (stream_ipport) 中注入 Fake-IP 豁免规则: 198.18.0.0/15 -> %s", lanIf))
 		}
 	}
-
 	return logs, nil
 }
 
@@ -1579,10 +1498,8 @@ func (c *Client) SetBypassEscape(cubexIP, backupDNS string, escape bool) ([]stri
 	if backupDNS == "" {
 		backupDNS = "223.5.5.5"
 	}
-
 	var logs []string
 	var errs []string
-
 	// 1. Toggle Fake-IP static route enabled state (4.0 static_rt -> fallback 3.x route_static), never deleting rules
 	targetEnabled := "yes"
 	actionLabel := "恢复启用"
@@ -1590,7 +1507,6 @@ func (c *Client) SetBypassEscape(cubexIP, backupDNS string, escape bool) ([]stri
 		targetEnabled = "no"
 		actionLabel = "临时停用"
 	}
-
 	toggleRouteTable := func(funcName string) (handled bool, toggled int) {
 		resp, err := c.Call(funcName, "show", map[string]string{"TYPE": "data,total", "limit": "0,100"})
 		if err != nil || resp == nil || !resp.IsSuccess() || len(resp.Payload()) == 0 {
@@ -1624,7 +1540,6 @@ func (c *Client) SetBypassEscape(cubexIP, backupDNS string, escape bool) ([]stri
 		}
 		return true, toggled
 	}
-
 	if ok4, cnt4 := toggleRouteTable("static_rt"); ok4 {
 		if cnt4 > 0 {
 			logs = append(logs, fmt.Sprintf("爱快 4.0 静态回指路由 198.18.0.0/15 已%s (%d 条，规则完好保留)", actionLabel, cnt4))
@@ -1634,7 +1549,6 @@ func (c *Client) SetBypassEscape(cubexIP, backupDNS string, escape bool) ([]stri
 			logs = append(logs, fmt.Sprintf("爱快 3.x 静态回指路由 198.18.0.0/15 已%s (%d 条，规则完好保留)", actionLabel, cnt3))
 		}
 	}
-
 	// 2. Switch DHCP primary DNS safely (escape: cubexIP -> backupDNS; restore: -> cubexIP)
 	if fnDHCP, dhcpList, errDHCP := c.getDHCPConfig(); errDHCP == nil && len(dhcpList) > 0 {
 		for _, d := range dhcpList {
@@ -1675,7 +1589,6 @@ func (c *Client) SetBypassEscape(cubexIP, backupDNS string, escape bool) ([]stri
 	} else if errDHCP != nil {
 		errs = append(errs, fmt.Sprintf("getDHCPConfig err: %v", errDHCP))
 	}
-
 	if len(errs) > 0 && len(logs) == 0 {
 		return logs, fmt.Errorf("iKuai SetBypassEscape(%v) failed: %s", escape, strings.Join(errs, "; "))
 	}
@@ -1694,7 +1607,6 @@ func (c *Client) RemoveBypass(cubexIP, backupDNS string) ([]string, error) {
 			firstErr = e
 		}
 	}
-
 	cubexIP = strings.TrimSpace(cubexIP)
 	// When cubexIP is empty, infer historic CubeX gateway from existing 198.18.0.0/15 static routes first
 	// so we never accidentally overwrite an unrelated DHCP primary DNS.
@@ -1737,7 +1649,6 @@ func (c *Client) RemoveBypass(cubexIP, backupDNS string) ([]string, error) {
 			}
 		}
 	}
-
 	// 1. Restore DHCP server dns1 if pointing to cubexIP (or inferred historic CubeX gateway)
 	fnDHCP, dhcpList, errDHCP := c.getDHCPConfig()
 	if errDHCP != nil {
@@ -1761,7 +1672,6 @@ func (c *Client) RemoveBypass(cubexIP, backupDNS string) ([]string, error) {
 			}
 		}
 	}
-
 	// 2. Remove CubeX DHCP Option 6 (across all iKuai option tables)
 	for _, fn := range []string{"dhcp_option", "dhcp_opts", "dhcp_custom"} {
 		resp, err := c.Call(fn, "show", map[string]string{"TYPE": "data,total", "limit": "0,50"})
@@ -1796,7 +1706,6 @@ func (c *Client) RemoveBypass(cubexIP, backupDNS string) ([]string, error) {
 			}
 		}
 	}
-
 	// 3. Remove 4.0 static_rt CubeX routes
 	if route4Resp, err4 := c.Call("static_rt", "show", map[string]string{"TYPE": "data,total", "limit": "0,100"}); err4 == nil && route4Resp.IsSuccess() {
 		var rData struct {
@@ -1825,7 +1734,6 @@ func (c *Client) RemoveBypass(cubexIP, backupDNS string) ([]string, error) {
 			}
 		}
 	}
-
 	// 4. Remove 3.x route_static CubeX routes
 	if route3Resp, err3 := c.Call("route_static", "show", map[string]string{"TYPE": "data,total", "limit": "0,100"}); err3 == nil && route3Resp.IsSuccess() {
 		var rData struct {
@@ -1847,7 +1755,6 @@ func (c *Client) RemoveBypass(cubexIP, backupDNS string) ([]string, error) {
 			}
 		}
 	}
-
 	// 5. Remove Multi-WAN exemptions (stream_ip & 4.0 stream_ipport)
 	for _, mwFn := range []string{"stream_ip", "stream_ipport"} {
 		if mwResp, mwErr := c.Call(mwFn, "show", map[string]string{"TYPE": "data,total", "limit": "0,100"}); mwErr == nil && mwResp.IsSuccess() {
@@ -1868,7 +1775,6 @@ func (c *Client) RemoveBypass(cubexIP, backupDNS string) ([]string, error) {
 			}
 		}
 	}
-
 	if len(logs) == 0 && firstErr == nil {
 		logs = append(logs, "✓ [爱快] 未发现残留 CubeX 旁路配置，状态已纯净")
 	}

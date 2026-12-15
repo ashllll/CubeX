@@ -41,7 +41,6 @@ func (d *LinuxDriver) Preflight(ctx context.Context, spec deployer.TargetSpec) (
 	report := &deployer.PreflightReport{
 		Platform: deployer.PlatformLinux,
 	}
-
 	if spec.LocalMode {
 		topo := netenv.DetectHostTopology("", "")
 		report.DetectedGateway = topo.GatewayIP
@@ -52,7 +51,6 @@ func (d *LinuxDriver) Preflight(ctx context.Context, spec deployer.TargetSpec) (
 		report.FastestMirror = ProbeFastestDomesticMirror(ctx, d.httpClient, d.mirrors)
 		return report, nil
 	}
-
 	if strings.TrimSpace(spec.Host) == "" {
 		report.Checks = append(report.Checks, deployer.PreflightCheckItem{
 			ID:          "ssh_host",
@@ -63,7 +61,6 @@ func (d *LinuxDriver) Preflight(ctx context.Context, spec deployer.TargetSpec) (
 		})
 		return report, nil
 	}
-
 	sshCfg := buildSSHHostConfig(spec, "linux")
 	info, err := d.ssh.Probe(ctx, sshCfg)
 	if err != nil {
@@ -76,7 +73,6 @@ func (d *LinuxDriver) Preflight(ctx context.Context, spec deployer.TargetSpec) (
 		})
 		return report, nil
 	}
-
 	arch := normalizeArch(fmt.Sprint(info["arch"]))
 	osName := fmt.Sprint(info["os_name"])
 	report.DetectedArch = arch
@@ -88,7 +84,6 @@ func (d *LinuxDriver) Preflight(ctx context.Context, spec deployer.TargetSpec) (
 		Severity: deployer.SeverityOK,
 		Summary:  fmt.Sprintf("已连接 %s (%s %s)", sshCfg.Host, osName, arch),
 	})
-
 	probeOut, _ := d.ssh.Run(ctx, sshCfg, "sh -c 'if [ -c /dev/net/tun ]; then printf TUN_OK; else printf TUN_MISS; fi; printf \"|\"; if command -v docker >/dev/null 2>&1; then printf DOCKER_OK; else printf BARE_OK; fi'")
 	if strings.Contains(probeOut, "TUN_OK") {
 		report.Checks = append(report.Checks, deployer.PreflightCheckItem{
@@ -156,7 +151,6 @@ func (d *LinuxDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _ *
 		InstallDir: installDir,
 		Metadata:   make(map[string]string),
 	}
-
 	if spec.LocalMode {
 		sink.OnStepStart("linux-prepare-store", "初始化本机单目录持久化存储")
 		layout, err := config.EnsureStoreLayout(d.workDir)
@@ -181,28 +175,23 @@ func (d *LinuxDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _ *
 		}
 		sink.OnStepDone("linux-prepare-store", fmt.Sprintf("单卷清单已写入 %s", filepath.ToSlash(layout.ManifestPath)))
 		sink.SetProgress(45)
-
 		sink.OnStepStart("linux-deploy-service", "校验本机 CubeX 控制面运行态")
 		sink.OnStepDone("linux-deploy-service", "本机守护实例已就绪")
 		sink.SetProgress(70)
-
 		sink.OnPhase(deployer.PhaseLinkingHost, "同步本机网络协议栈参数")
 		sink.OnStepStart("linux-netstack-tuning", "校准内核转发与防环路栈")
 		sink.OnStepDone("linux-netstack-tuning", "本机协议栈校验通过")
 		sink.SetProgress(82)
-
 		topo := netenv.DetectHostTopology("", "")
 		if topo.LocalIP != "" {
 			receipt.PanelURL = fmt.Sprintf("http://%s:%d", topo.LocalIP, port)
 		}
 		return receipt, nil
 	}
-
 	if strings.TrimSpace(spec.Host) == "" {
 		return receipt, errors.New("missing remote Linux host")
 	}
 	sshCfg := buildSSHHostConfig(spec, "linux")
-
 	sink.OnStepStart("linux-prepare-store", "在远端 Linux 创建 /app/store 持久化目录")
 	prepCmd := fmt.Sprintf(
 		"mkdir -p '%s/store/data' '%s/store/etc/rules' && modprobe tun 2>/dev/null || true",
@@ -216,7 +205,6 @@ func (d *LinuxDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _ *
 	receipt.CreatedPaths = append(receipt.CreatedPaths, installDir+"/store")
 	sink.OnStepDone("linux-prepare-store", fmt.Sprintf("%s/store 单卷目录已就绪", installDir))
 	sink.SetProgress(35)
-
 	sink.OnStepStart("linux-deploy-service", "在远端拉起 CubeX 双核守护容器/服务")
 	deployScript := fmt.Sprintf(
 		"if command -v docker >/dev/null 2>&1; then "+
@@ -237,14 +225,12 @@ func (d *LinuxDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _ *
 	sink.Logf("info", "远端容器已启动: %s", strings.TrimSpace(out))
 	sink.OnStepDone("linux-deploy-service", "CubeX 容器已通过单卷 /app/store 启动")
 	sink.SetProgress(68)
-
 	sink.OnPhase(deployer.PhaseLinkingHost, "正在校准宿主机内核转发参数...")
 	sink.OnStepStart("linux-netstack-tuning", "配置 ip_forward=1 与 rp_filter=0")
 	tuneCmd := "sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true; sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true"
 	_, _ = d.ssh.Run(ctx, sshCfg, tuneCmd)
 	sink.OnStepDone("linux-netstack-tuning", "宿主机转发与非对称路由参数已生效")
 	sink.SetProgress(82)
-
 	receipt.PanelURL = fmt.Sprintf("http://%s:%d", sshCfg.Host, port)
 	return receipt, nil
 }

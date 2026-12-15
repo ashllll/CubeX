@@ -107,7 +107,6 @@ func (d *OpenWrtDriver) Preflight(ctx context.Context, spec deployer.TargetSpec)
 		})
 		return report, nil
 	}
-
 	sysInfo, err := d.ctrl.Probe(ctx, cfg)
 	if err != nil {
 		report.Checks = append(report.Checks, deployer.PreflightCheckItem{
@@ -119,7 +118,6 @@ func (d *OpenWrtDriver) Preflight(ctx context.Context, spec deployer.TargetSpec)
 		})
 		return report, nil
 	}
-
 	report.DetectedOS = firstNonEmpty(sysInfo.Release, "OpenWrt")
 	report.DetectedGateway = cfg.Host
 	report.SuggestedIP = cubexIP
@@ -129,7 +127,6 @@ func (d *OpenWrtDriver) Preflight(ctx context.Context, spec deployer.TargetSpec)
 		Severity: deployer.SeverityOK,
 		Summary:  fmt.Sprintf("已识别 %s (内核 %s, 防火墙 %s, 可用内存 %dMB)", report.DetectedOS, sysInfo.Kernel, sysInfo.FirewallVer, sysInfo.MemoryFreeMB),
 	})
-
 	if cubexIP == "" {
 		report.Checks = append(report.Checks, deployer.PreflightCheckItem{
 			ID:          "openwrt_cubex_ip",
@@ -191,7 +188,6 @@ func (d *OpenWrtDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _
 			"cubex_ip":     cubexIP,
 		},
 	}
-
 	if spec.LocalMode {
 		hm := host.NewManager(d.workDir)
 		_ = hm.SaveConfig(host.HostConfig{
@@ -203,7 +199,6 @@ func (d *OpenWrtDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _
 			PlatformType: "openwrt",
 		})
 	}
-
 	sink.OnPhase(deployer.PhaseLinkingHost, fmt.Sprintf("正在配置 OpenWrt / iStoreOS (%s)...", cfg.Host))
 	sink.OnStepStart("openwrt-uci-bypass", "下发 UCI 198.18.0.0/15 静态回指与 dnsmasq 0 环路")
 	logs, err := d.ctrl.ApplySymbiosis(ctx, cfg, cubexIP, spec.EnableIPv6)
@@ -216,11 +211,9 @@ func (d *OpenWrtDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _
 	}
 	sink.OnStepDone("openwrt-uci-bypass", "UCI 静态路由与 dnsmasq 规则已生效")
 	sink.SetProgress(65)
-
 	sink.OnStepStart("openwrt-nft-offload", "配置 firewall4 / nftables Flow Offloading 豁免")
 	sink.OnStepDone("openwrt-nft-offload", "Flow Offloading 分流豁免已激活")
 	sink.SetProgress(82)
-
 	receipt.AppliedHostRules = []string{"uci:network.cubex_fakeip", "firewall:cubex_offload_exempt"}
 	return receipt, nil
 }

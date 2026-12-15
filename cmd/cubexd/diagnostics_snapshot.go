@@ -126,11 +126,9 @@ func (s *Server) loadAndApplyHealthSnapshot(ir *schema.ConfigIR) {
 	if err != nil {
 		return
 	}
-
 	now := time.Now()
 	var records map[string]NodeSnapshotV2Record
 	migratedFromV1 := false
-
 	var v2 NodeDiagnosticsSnapshotV2
 	if uErr := json.Unmarshal(raw, &v2); uErr == nil && v2.Version >= diagnosticsSnapshotVersion && v2.Records != nil {
 		records = v2.Records
@@ -153,7 +151,6 @@ func (s *Server) loadAndApplyHealthSnapshot(ir *schema.ConfigIR) {
 		}
 		migratedFromV1 = true
 	}
-
 	fpByName := make(map[string]string)
 	idxByName := make(map[string]int)
 	if ir != nil {
@@ -166,11 +163,9 @@ func (s *Server) loadAndApplyHealthSnapshot(ir *schema.ConfigIR) {
 			fpByName[p.Name] = schema.ComputeNodeContentFingerprint(p)
 		}
 	}
-
 	restoredCount := 0
 	mismatchedCount := 0
 	expiredCount := 0
-
 	s.delayCacheMu.Lock()
 	if s.delayCache == nil {
 		s.delayCache = make(map[string]delayCacheEntry)
@@ -183,7 +178,6 @@ func (s *Server) loadAndApplyHealthSnapshot(ir *schema.ConfigIR) {
 		if migratedFromV1 && nodeExistsInIR && rec.Fingerprint == "" {
 			rec.Fingerprint = expectedFP
 		}
-
 		// 若节点仍在配置中但连接参数指纹失配，说明节点已更换 IP/端口/密钥，立即作废旧评分回退 STANDBY
 		if nodeExistsInIR && rec.Fingerprint != "" && rec.Fingerprint != expectedFP {
 			mismatchedCount++
@@ -198,7 +192,6 @@ func (s *Server) loadAndApplyHealthSnapshot(ir *schema.ConfigIR) {
 		if nodeExistsInIR && rec.Fingerprint == "" {
 			rec.Fingerprint = expectedFP
 		}
-
 		keep, applyHealth := applyDiagnosticsTTLDecay(&rec, now)
 		if !keep || !applyHealth {
 			expiredCount++
@@ -209,7 +202,6 @@ func (s *Server) loadAndApplyHealthSnapshot(ir *schema.ConfigIR) {
 			}
 			continue
 		}
-
 		s.setDelayCacheEntryLocked(name, delayCacheEntry{
 			result:      rec.Result,
 			testedAt:    rec.TestedAt,
@@ -229,18 +221,15 @@ func (s *Server) loadAndApplyHealthSnapshot(ir *schema.ConfigIR) {
 		restoredCount++
 	}
 	s.delayCacheMu.Unlock()
-
 	if ir != nil && len(ir.Proxies) > 0 && (restoredCount > 0 || mismatchedCount > 0 || expiredCount > 0) {
 		schema.SyncAllStrategyGroups(ir)
 		if s.engMgr != nil {
 			s.engMgr.UpdateIR(ir)
 		}
 	}
-
 	if migratedFromV1 || mismatchedCount > 0 || expiredCount > 0 {
 		s.savePersistentDelayCacheForce()
 	}
-
 	log.Printf("[Diagnostics] 冷启健康快照水合完成: 恢复=%d (指纹失配作废=%d, 超期回退STANDBY=%d, v1平滑迁移=%v)",
 		restoredCount, mismatchedCount, expiredCount, migratedFromV1)
 }
@@ -256,7 +245,6 @@ func (s *Server) invalidateChangedNodeHealth(ir *schema.ConfigIR) int {
 			fpByName[p.Name] = schema.ComputeNodeContentFingerprint(p)
 		}
 	}
-
 	var purged []string
 	s.delayCacheMu.Lock()
 	for name, entry := range s.delayCache {
@@ -267,7 +255,6 @@ func (s *Server) invalidateChangedNodeHealth(ir *schema.ConfigIR) int {
 		}
 	}
 	s.delayCacheMu.Unlock()
-
 	if len(purged) > 0 {
 		for _, name := range purged {
 			if s.ewmaMgr != nil {
@@ -312,7 +299,6 @@ func (s *Server) scheduleSavePersistentDelayCache() {
 
 func (s *Server) savePersistentDelayCacheForce() {
 	s.diagnosticsDirty.Store(false)
-
 	var fpByName map[string]string
 	if s.engMgr != nil {
 		if ir := s.engMgr.GetIR(); ir != nil {
@@ -324,7 +310,6 @@ func (s *Server) savePersistentDelayCacheForce() {
 			}
 		}
 	}
-
 	now := time.Now()
 	var ewmaAll map[string]probe.NodeEWMA
 	if s.ewmaMgr != nil {
@@ -334,7 +319,6 @@ func (s *Server) savePersistentDelayCacheForce() {
 	if s.triangleEngine != nil {
 		triAll = s.triangleEngine.GetAllScores()
 	}
-
 	s.delayCacheMu.RLock()
 	recordsList := make([]NodeSnapshotV2Record, 0, len(s.delayCache))
 	for name, entry := range s.delayCache {
@@ -362,7 +346,6 @@ func (s *Server) savePersistentDelayCacheForce() {
 		recordsList = append(recordsList, rec)
 	}
 	s.delayCacheMu.RUnlock()
-
 	maxCap := maxDiagnosticsSnapshotEntries()
 	if len(recordsList) > maxCap {
 		sort.Slice(recordsList, func(i, j int) bool {
@@ -370,12 +353,10 @@ func (s *Server) savePersistentDelayCacheForce() {
 		})
 		recordsList = recordsList[:maxCap]
 	}
-
 	recordsMap := make(map[string]NodeSnapshotV2Record, len(recordsList))
 	for _, r := range recordsList {
 		recordsMap[r.NodeName] = r
 	}
-
 	snap := NodeDiagnosticsSnapshotV2{
 		Version: diagnosticsSnapshotVersion,
 		SavedAt: now,

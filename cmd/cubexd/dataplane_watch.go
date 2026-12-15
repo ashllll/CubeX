@@ -57,18 +57,14 @@ func (s *Server) startDataplaneHealthLoop(ctx context.Context) {
 		SuccessStreak:  0,
 	}
 	s.dataplaneSnapshot.Store(initSnap)
-
 	ticker := time.NewTicker(1000 * time.Millisecond)
 	defer ticker.Stop()
-
 	httpClient := netutil.NewBoundedHTTPClient(400 * time.Millisecond)
-
 	failStreak := 0
 	successStreak := 0
 	isHealthy := true
 	bootStart := time.Now()
 	const bootGrace = 15 * time.Second
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -85,12 +81,10 @@ func (s *Server) startDataplaneHealthLoop(ctx context.Context) {
 				})
 				return
 			}
-
 			// During initial cold-boot readiness grace or intentional switching grace, maintain healthy optimistic snapshot
 			if s.engMgr != nil && ((!s.engMgr.IsCoreReady() && time.Since(bootStart) < bootGrace) || s.engMgr.IsSwitchingInGracePeriod()) {
 				continue
 			}
-
 			tStart := time.Now()
 			activeEngine := s.engMgr.GetActiveEngine()
 			clashPort := 9090
@@ -103,7 +97,6 @@ func (s *Server) startDataplaneHealthLoop(ctx context.Context) {
 					dnsPort = ir.Network.DNSPort
 				}
 			}
-
 			// 1. Verify active core process alive & Clash API responsive
 			coreAlive := s.engMgr == nil || (s.engMgr.IsCoreReady() && s.engMgr.GetCurrentProcPID() > 0)
 			clashOK := false
@@ -113,10 +106,8 @@ func (s *Server) startDataplaneHealthLoop(ctx context.Context) {
 				}
 				netutil.DrainAndCloseBody(resp)
 			}
-
 			// 2. Verify TUN interface UP on Linux when TUN mode is enabled
 			tunOK := probeTunInterfaceReady(s.engMgr)
-
 			// 3. End-to-End Synthetic DNS Sentinel Probe (health.cubex.local -> 127.0.20.26, strict NOERROR)
 			lanIP := getLocalLANIP()
 			dnsSentinelOK := probeSyntheticDNSSentinel("127.0.0.1", dnsPort, 80*time.Millisecond)
@@ -130,10 +121,8 @@ func (s *Server) startDataplaneHealthLoop(ctx context.Context) {
 				}
 			}
 			dnsOK := dnsSentinelOK
-
 			probePass := coreAlive && clashOK && tunOK && dnsSentinelOK
 			prevHealthy := isHealthy
-
 			// Hysteresis State Machine:
 			// - Transition to Unhealthy requires 2 consecutive probe failures (avoids DNS micro-jitter false alarms)
 			// - Transition to Healthy requires 3 consecutive probe successes (ensures rock-solid recovery before failback)
@@ -150,14 +139,12 @@ func (s *Server) startDataplaneHealthLoop(ctx context.Context) {
 					isHealthy = false
 				}
 			}
-
 			stateStr := "healthy"
 			statusStr := "ok"
 			if !isHealthy {
 				stateStr = "degraded"
 				statusStr = "degraded"
 			}
-
 			snap := &DataplaneHealthSnapshot{
 				Status:          statusStr,
 				State:           stateStr,
@@ -180,7 +167,6 @@ func (s *Server) startDataplaneHealthLoop(ctx context.Context) {
 				continue
 			}
 			s.restoreFailOpenIfHealthy(ctx, snap)
-
 			// State transition hook: record human-readable blackbox timeline & trigger iKuai Fail-Open escape/restore
 			if prevHealthy != isHealthy {
 				s.onDataplaneHealthTransition(isHealthy, snap)
@@ -205,7 +191,6 @@ func (s *Server) healthzDataplaneHandler() http.HandlerFunc {
 			})
 			return
 		}
-
 		// 1. 计划内切核宽限态 (Grace Period): 在主动热切换 1500ms 窗口内返回 200 OK + switching，杜绝 Netwatch 误熔断
 		if s.engMgr != nil && s.engMgr.IsSwitchingInGracePeriod() {
 			w.WriteHeader(http.StatusOK)
@@ -223,7 +208,6 @@ func (s *Server) healthzDataplaneHandler() http.HandlerFunc {
 			})
 			return
 		}
-
 		// 2. 微秒级非阻塞读取后台独立协程维护的原子快照 (杜绝高频轮询打爆本地 DNS 与 goroutine 堆积)
 		snap := s.dataplaneSnapshot.Load()
 		if snap == nil {
@@ -241,7 +225,6 @@ func (s *Server) healthzDataplaneHandler() http.HandlerFunc {
 			})
 			return
 		}
-
 		if snap.Healthy {
 			w.WriteHeader(http.StatusOK)
 		} else {
@@ -292,7 +275,6 @@ func probeDNSLiveness(ip string, dnsPort int, timeout time.Duration) bool {
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
-
 	// Minimal DNS A query for "probe.test" (ID 0x1234, RD=1)
 	query := []byte{
 		0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -351,7 +333,6 @@ func parseDNSARecordMatches(pkt []byte, expectedTxID uint16, expectedIP net.IP) 
 	if anCount < 1 {
 		return false
 	}
-
 	offset := 12
 	skipName := func() bool {
 		for offset < len(pkt) {
@@ -371,7 +352,6 @@ func parseDNSARecordMatches(pkt []byte, expectedTxID uint16, expectedIP net.IP) 
 		}
 		return false
 	}
-
 	for i := 0; i < qdCount; i++ {
 		if !skipName() || offset+4 > len(pkt) {
 			return false
@@ -406,7 +386,6 @@ func probeSyntheticDNSSentinel(ip string, dnsPort int, timeout time.Duration) bo
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
-
 	const txID = 0x2026
 	query := buildDNSAQueryPacket(txID, compiler.CubexHealthSentinelHost)
 	if _, err := conn.Write(query); err != nil {
@@ -500,7 +479,6 @@ func (s *Server) onDataplaneHealthTransition(nowHealthy bool, snap *DataplaneHea
 		summary := fmt.Sprintf("检测到数据面异常（%s），正在请求可用的主路由逃生配置", reasonText)
 		telemetry.GetGlobalFlightRecorder().Record(telemetry.CatHAFailover, "CRIT", summary, snap.ProbeDurationMs)
 	}
-
 	if s.hostMgr != nil {
 		escape := !nowHealthy
 		SafeGo("IKuaiFailOpenEscape", func() {

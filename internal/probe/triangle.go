@@ -15,17 +15,14 @@ type NodeTriangleMetrics struct {
 	DelayIdx   uint8      `json:"delay_idx"`
 	DelayCount uint8      `json:"delay_count"`
 	lastDelay  uint16     // for jitter calculation
-
 	// Jitter ring buffer (10 samples of |Delay_i - Delay_{i-1}|)
 	Jitters     [10]uint16 `json:"jitters"`
 	JitterIdx   uint8      `json:"jitter_idx"`
 	JitterCount uint8      `json:"jitter_count"`
-
 	// Passive throughput high-water mark (Kbps) with peak-hold & decay
 	PeakBandwidthKbps uint32 `json:"peak_bandwidth_kbps"`
 	LastPeakUpdate    int64  `json:"last_peak_update"` // unix timestamp in seconds
 	SampledBytes      uint64 `json:"sampled_bytes"`    // total bytes observed passively
-
 	// Evaluated scores (cached to avoid redundant computation)
 	MedianDelayMs  uint16  `json:"median_delay_ms"`
 	MeanJitterMs   uint16  `json:"mean_jitter_ms"`
@@ -95,20 +92,17 @@ func (te *TriangleEngine) RecordLatency(nodeName string, delayMs int) {
 	}
 	te.mu.Lock()
 	defer te.mu.Unlock()
-
 	m, ok := te.nodes[nodeName]
 	if !ok {
 		m = &NodeTriangleMetrics{}
 		te.nodes[nodeName] = m
 	}
-
 	safeDelay := uint16(delayMs)
 	if delayMs > 65535 {
 		safeDelay = 65535
 	} else if delayMs < 0 {
 		safeDelay = 0
 	}
-
 	// 1. Calculate jitter if there was a previous valid delay
 	if m.lastDelay > 0 && safeDelay > 0 {
 		var diff uint16
@@ -126,14 +120,12 @@ func (te *TriangleEngine) RecordLatency(nodeName string, delayMs int) {
 	if safeDelay > 0 {
 		m.lastDelay = safeDelay
 	}
-
 	// 2. Insert into Delays ring buffer
 	m.Delays[m.DelayIdx] = safeDelay
 	m.DelayIdx = (m.DelayIdx + 1) % 10
 	if m.DelayCount < 10 {
 		m.DelayCount++
 	}
-
 	// 3. Re-evaluate metrics immediately
 	te.evaluateNodeLocked(m)
 }
@@ -146,21 +138,17 @@ func (te *TriangleEngine) RecordPassiveTraffic(nodeName string, transferredBytes
 	}
 	te.mu.Lock()
 	defer te.mu.Unlock()
-
 	m, ok := te.nodes[nodeName]
 	if !ok {
 		m = &NodeTriangleMetrics{}
 		te.nodes[nodeName] = m
 	}
-
 	m.SampledBytes += transferredBytes
-
 	// Only sample peak throughput if burst is >= 256KB and duration >= 100ms
 	if transferredBytes >= 256*1024 && durationMs >= 100 {
 		// rate in Kbps = (bytes * 8) / (durationMs)
 		rateKbps := uint32((transferredBytes * 8) / uint64(durationMs))
 		nowSec := time.Now().Unix()
-
 		// Peak-Hold: update if higher
 		if rateKbps > m.PeakBandwidthKbps {
 			m.PeakBandwidthKbps = rateKbps
@@ -176,7 +164,6 @@ func (te *TriangleEngine) RecordPassiveTraffic(nodeName string, transferredBytes
 			m.LastPeakUpdate = nowSec
 		}
 	}
-
 	te.evaluateNodeLocked(m)
 }
 
@@ -188,13 +175,11 @@ func (te *TriangleEngine) RecordActiveBandwidthSample(nodeName string, speedMbps
 	}
 	te.mu.Lock()
 	defer te.mu.Unlock()
-
 	m, ok := te.nodes[nodeName]
 	if !ok {
 		m = &NodeTriangleMetrics{}
 		te.nodes[nodeName] = m
 	}
-
 	nowSec := time.Now().Unix()
 	kbps := uint32(speedMbps * 1024)
 	if kbps < 1 {
@@ -243,7 +228,6 @@ func (te *TriangleEngine) evaluateNodeLocked(m *NodeTriangleMetrics) {
 			m.LatencyScore = scoreLatency(m.MedianDelayMs)
 		}
 	}
-
 	// 2. Calculate Mean Jitter
 	if m.JitterCount == 0 {
 		m.MeanJitterMs = 0
@@ -256,7 +240,6 @@ func (te *TriangleEngine) evaluateNodeLocked(m *NodeTriangleMetrics) {
 		m.MeanJitterMs = uint16(sum / uint32(m.JitterCount))
 		m.JitterScore = scoreJitter(m.MeanJitterMs)
 	}
-
 	// 3. Calculate Bandwidth Score
 	if m.SampledBytes == 0 || m.PeakBandwidthKbps == 0 {
 		// Neutral baseline (75.0) when no large traffic passed through
@@ -264,18 +247,15 @@ func (te *TriangleEngine) evaluateNodeLocked(m *NodeTriangleMetrics) {
 	} else {
 		m.BandwidthScore = scoreBandwidth(m.PeakBandwidthKbps)
 	}
-
 	// 4. Calculate Weighted Total Score
 	m.TotalScore = (m.LatencyScore * te.latencyWeight) +
 		(m.JitterScore * te.jitterWeight) +
 		(m.BandwidthScore * te.bandwidthWeight)
-
 	if m.TotalScore > 100.0 {
 		m.TotalScore = 100.0
 	} else if m.TotalScore < 0.0 {
 		m.TotalScore = 0.0
 	}
-
 	// 5. Determine Grade
 	if m.TotalScore >= 90.0 {
 		m.Grade = "S 极致稳定"
@@ -288,7 +268,6 @@ func (te *TriangleEngine) evaluateNodeLocked(m *NodeTriangleMetrics) {
 	} else {
 		m.Grade = "C 波动劣化 (建议避让)"
 	}
-
 	m.LastEvalAt = time.Now().Unix()
 }
 
@@ -356,7 +335,6 @@ func scoreBandwidth(kbps uint32) float64 {
 func (te *TriangleEngine) GetNodeScore(nodeName string) NodeTriangleMetrics {
 	te.mu.RLock()
 	defer te.mu.RUnlock()
-
 	m, ok := te.nodes[nodeName]
 	if !ok || m == nil {
 		return NodeTriangleMetrics{
@@ -365,7 +343,6 @@ func (te *TriangleEngine) GetNodeScore(nodeName string) NodeTriangleMetrics {
 			Grade:          "A 优质推荐",
 		}
 	}
-
 	return *m
 }
 
@@ -373,7 +350,6 @@ func (te *TriangleEngine) GetNodeScore(nodeName string) NodeTriangleMetrics {
 func (te *TriangleEngine) GetAllScores() map[string]NodeTriangleMetrics {
 	te.mu.RLock()
 	defer te.mu.RUnlock()
-
 	out := make(map[string]NodeTriangleMetrics, len(te.nodes))
 	for k, m := range te.nodes {
 		out[k] = *m
@@ -389,11 +365,9 @@ func (te *TriangleEngine) UpdateWeights(wLat, wJit, wBw float64) {
 	}
 	te.mu.Lock()
 	defer te.mu.Unlock()
-
 	te.latencyWeight = wLat / sum
 	te.jitterWeight = wJit / sum
 	te.bandwidthWeight = wBw / sum
-
 	// Re-evaluate all nodes with new weights
 	for _, m := range te.nodes {
 		te.evaluateNodeLocked(m)

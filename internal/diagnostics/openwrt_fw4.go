@@ -100,32 +100,27 @@ func checkOpenWrtFW4ForwardWithDeps(ctx context.Context, deps openwrtFW4Deps) Ch
 		item.Detail = "非 OpenWrt / ImmortalWrt 宿主，无需调整 UCI fw4 区域转发策略"
 		return item
 	}
-
 	var issues []string
 	lanIdx, lanFwd, lanFound := findOpenWrtLANZoneIndex(ctx, deps)
 	if lanFound && lanFwd != "ACCEPT" {
 		issues = append(issues, fmt.Sprintf("firewall.@zone[%d](name=lan).forward=%q (应为 ACCEPT，否则可能把 Fake-IP 转发拒回无法连到端口)", lanIdx, lanFwd))
 	}
-
 	bypassTarget, _ := deps.runUCICmd(ctx, "-q", "get", "firewall.cubex_bypass.target")
 	bypassDst, _ := deps.runUCICmd(ctx, "-q", "get", "firewall.cubex_bypass.dest_ip")
 	if strings.TrimSpace(bypassTarget) != "ACCEPT" || strings.TrimSpace(bypassDst) != "198.18.0.0/15" {
 		issues = append(issues, "缺少 firewall.cubex_bypass (198.18.0.0/15 ACCEPT) 放行规则")
 	}
-
 	if deps.isFW4Host != nil && deps.isFW4Host(ctx) {
 		hairpinTarget, _ := deps.runUCICmd(ctx, "-q", "get", "firewall.cubex_fakeip_hairpin.target")
 		if strings.TrimSpace(hairpinTarget) != "MASQUERADE" {
 			issues = append(issues, "缺少 fw4 下的 firewall.cubex_fakeip_hairpin 对称回环规则")
 		}
 	}
-
 	if len(issues) == 0 {
 		item.Passed = true
 		item.Detail = "OpenWrt LAN 区域转发与 198.18.0.0/15 fw4 放行规则均已正确就绪"
 		return item
 	}
-
 	item.Passed = false
 	item.Detail = strings.Join(issues, "；")
 	item.Remediation = "请执行体检【一键代修】或按 lan 名称定位后设置 firewall.cubex_bypass (dest_ip=198.18.0.0/15, target=ACCEPT) 并执行 /etc/init.d/firewall reload"
@@ -138,7 +133,6 @@ func autoFixOpenWrtFW4ForwardWithDeps(ctx context.Context, deps openwrtFW4Deps, 
 		res.Message = "当前非 OpenWrt / ImmortalWrt 宿主机环境，跳过 fw4 UCI 修复。"
 		return res
 	}
-
 	lanIdx, lanFwd, lanFound := findOpenWrtLANZoneIndex(ctx, deps)
 	if lanFound {
 		_ = os.MkdirAll(backupDir, 0700)
@@ -159,7 +153,6 @@ func autoFixOpenWrtFW4ForwardWithDeps(ctx context.Context, deps openwrtFW4Deps, 
 			}
 		}
 	}
-
 	cmds := [][]string{
 		{"-q", "delete", "firewall.cubex_bypass"},
 		{"set", "firewall.cubex_bypass=rule"},
@@ -201,7 +194,6 @@ func autoFixOpenWrtFW4ForwardWithDeps(ctx context.Context, deps openwrtFW4Deps, 
 	if deps.reloadFirewall != nil {
 		_ = deps.reloadFirewall(ctx)
 	}
-
 	res.Status = "fixed"
 	if lanFound {
 		res.Message = "已按 name='lan'（zone[" + strconv.Itoa(lanIdx) + "]）备份原转发策略并放行 198.18.0.0/15 fw4 转发与 Hairpin NAT。"

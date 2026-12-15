@@ -163,14 +163,12 @@ func (m *ConsoleAuthManager) VerifyPassword(password string) bool {
 func (m *ConsoleAuthManager) SetPassword(currentPassword, newPassword string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	if m.cfg.Enabled && m.cfg.PasswordHash != "" {
 		candidate := hashConsolePassword(m.cfg.Salt, currentPassword)
 		if subtle.ConstantTimeCompare([]byte(candidate), []byte(m.cfg.PasswordHash)) != 1 {
 			return fmt.Errorf("当前控制台密码不正确")
 		}
 	}
-
 	newPassword = strings.TrimSpace(newPassword)
 	if newPassword == "" {
 		m.cfg = consoleAuthConfig{
@@ -181,11 +179,9 @@ func (m *ConsoleAuthManager) SetPassword(currentPassword, newPassword string) er
 		_ = m.saveSessionsLocked()
 		return m.saveLocked()
 	}
-
 	if len(newPassword) < 4 {
 		return fmt.Errorf("控制台访问密码长度至少为 4 位")
 	}
-
 	salt, err := randomHex(16)
 	if err != nil {
 		return err
@@ -209,7 +205,6 @@ func (m *ConsoleAuthManager) CreateSession() (string, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	now := time.Now()
 	for k, exp := range m.sessions {
 		if now.After(exp) {

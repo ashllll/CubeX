@@ -161,7 +161,6 @@ func (r *FlightRecorder) Record(cat EventCategory, level, summary string, costMs
 	nowMs := time.Now().UnixMilli()
 	cleanSummary := truncateUTF8Bytes(summary, maxSummaryBytes)
 	grp := NormalizeTimelineGroup(cat)
-
 	r.mu.Lock()
 	// 60s sliding-window burst folding across the last 5 slots for WARN/CRIT and high-frequency DNS jitter:
 	// prevents alert storms from evicting useful 24h milestones while preserving discrete INFO milestones.
@@ -198,7 +197,6 @@ func (r *FlightRecorder) Record(cat EventCategory, level, summary string, costMs
 			}
 		}
 	}
-
 	seq := r.seqGen.Add(1)
 	ev := FlightEvent{
 		Seq:         seq,
@@ -217,7 +215,6 @@ func (r *FlightRecorder) Record(cat EventCategory, level, summary string, costMs
 	}
 	shouldBroadcast := r.broadcast
 	r.mu.Unlock()
-
 	if shouldBroadcast {
 		GetGlobalSSEBroadcaster().BroadcastPayload("timeline_event", ev)
 	}
@@ -227,7 +224,6 @@ func (r *FlightRecorder) Record(cat EventCategory, level, summary string, costMs
 func (r *FlightRecorder) Snapshot(limit int) []FlightEvent {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-
 	if limit <= 0 || limit > r.count {
 		limit = r.count
 	}
@@ -253,10 +249,8 @@ func (r *FlightRecorder) Timeline24H(hours int, groupFilter string, limit int) T
 	if filter == "" {
 		filter = "all"
 	}
-
 	nowMs := time.Now().UnixMilli()
 	cutoffMs := nowMs - int64(hours)*3600*1000
-
 	counts := map[string]int{
 		"engine_switch": 0,
 		"node_failover": 0,
@@ -265,7 +259,6 @@ func (r *FlightRecorder) Timeline24H(hours int, groupFilter string, limit int) T
 		"dns_jitter":    0,
 		"doctor_fix":    0,
 	}
-
 	r.mu.RLock()
 	events := make([]FlightEvent, 0, limit)
 	total24h := 0
@@ -297,7 +290,6 @@ func (r *FlightRecorder) Timeline24H(hours int, groupFilter string, limit int) T
 	capVal := r.cap
 	ramMB := r.ramTierMB
 	r.mu.RUnlock()
-
 	headline := "过去 24 小时网络运行平稳，未检测到异常抖动或切线"
 	if total24h > 0 {
 		switch {
@@ -311,7 +303,6 @@ func (r *FlightRecorder) Timeline24H(hours int, groupFilter string, limit int) T
 			headline = fmt.Sprintf("过去 24 小时运行平稳，共记录 %d 次常规优化与维护，全程无断流", total24h)
 		}
 	}
-
 	return TimelineSnapshot{
 		Headline:      headline,
 		Total24h:      total24h,
@@ -355,7 +346,6 @@ func NewSSEBroadcaster() *SSEBroadcaster {
 func (b *SSEBroadcaster) CloseAll() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-
 	if b.closed {
 		return
 	}
@@ -374,13 +364,11 @@ func (b *SSEBroadcaster) BroadcastPayload(eventName string, payload any) {
 		return // 无浏览器打开 WebUI 或已停机时，0 序列化开销、0 CPU 消耗！
 	}
 	b.mu.RUnlock()
-
 	rawJSON, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
 	frame := []byte(fmt.Sprintf("event: %s\ndata: %s\n\n", eventName, rawJSON))
-
 	b.mu.RLock()
 	for ch := range b.clients {
 		select {
@@ -406,12 +394,10 @@ func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
-
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
-
 	ch := make(chan []byte, 4)
 	b.mu.Lock()
 	if b.closed {
@@ -421,7 +407,6 @@ func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	b.clients[ch] = struct{}{}
 	b.mu.Unlock()
-
 	defer func() {
 		b.mu.Lock()
 		if _, exists := b.clients[ch]; exists {
@@ -430,16 +415,13 @@ func (b *SSEBroadcaster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		b.mu.Unlock()
 	}()
-
 	// 首帧发送连接确认；若写失败（对端瞬断）立即退出并触发 defer 回收
 	if _, err := w.Write([]byte("event: connected\ndata: {\"status\":\"ok\"}\n\n")); err != nil {
 		return
 	}
 	flusher.Flush()
-
 	keepAlive := time.NewTicker(20 * time.Second)
 	defer keepAlive.Stop()
-
 	ctx := r.Context()
 	for {
 		select {

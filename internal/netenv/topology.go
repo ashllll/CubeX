@@ -44,25 +44,21 @@ func DetectHostTopologyWithProcRoute(procPath, envHostIPOverride, envGatewayOver
 	if gatewayIP == "" {
 		gatewayIP = strings.TrimSpace(os.Getenv("CUBEX_GATEWAY_IP"))
 	}
-
 	topo := HostTopology{
 		LocalIP:    localIP,
 		GatewayIP:  gatewayIP,
 		FakeIPCIDR: DefaultFakeIPCIDR,
 	}
-
 	// 1. 直接解析 Linux 内核 /proc/net/route 获取默认路由网卡与网关 IP
 	iface, gwIP := parseProcNetDefaultRoute(procPath)
 	topo.Interface = iface
 	if topo.GatewayIP == "" {
 		topo.GatewayIP = gwIP
 	}
-
 	// 2. 通过标准库 net.Interfaces 获取对应网卡或首个非环回网卡的真实 IPv4
 	if topo.LocalIP == "" {
 		topo.LocalIP = resolveInterfaceIPv4(topo.Interface)
 	}
-
 	// 3. 若处于无 /proc 虚拟化环境（如开发宿主或测试），尝试 UDP 出站探针推断本机地址
 	if topo.LocalIP == "" {
 		if conn, err := net.Dial("udp", "223.5.5.5:80"); err == nil {
@@ -74,7 +70,6 @@ func DetectHostTopologyWithProcRoute(procPath, envHostIPOverride, envGatewayOver
 			_ = conn.Close()
 		}
 	}
-
 	// 4. 严格完备性判定与自环防御
 	switch {
 	case topo.LocalIP == "" && topo.GatewayIP == "":
@@ -92,7 +87,6 @@ func DetectHostTopologyWithProcRoute(procPath, envHostIPOverride, envGatewayOver
 	default:
 		topo.Ready = true
 	}
-
 	return topo
 }
 
@@ -103,13 +97,11 @@ func parseProcNetDefaultRoute(procPath string) (iface string, gatewayIP string) 
 		return "", ""
 	}
 	defer f.Close()
-
 	scanner := bufio.NewScanner(f)
 	// 跳过首行表头: Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT
 	if !scanner.Scan() {
 		return "", ""
 	}
-
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
 		if len(fields) < 4 {

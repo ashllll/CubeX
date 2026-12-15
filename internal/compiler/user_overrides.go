@@ -66,7 +66,6 @@ func (m *UserOverrideManager) UpdateSpec(spec UserOverrideSpec) error {
 		ForceProxyDomains:  normalizeDomainList(spec.ForceProxyDomains),
 		ForceRejectDomains: normalizeDomainList(spec.ForceRejectDomains),
 	}
-
 	m.mu.Lock()
 	m.current = cleaned
 	err := m.saveToDiskLocked()
@@ -86,7 +85,6 @@ func (m *UserOverrideManager) CompilePatch(primaryProxyGroup string) *CompiledOv
 		MihomoPrependRules:  make([]string, 0, len(spec.ForceDirectDomains)+len(spec.ForceProxyDomains)+len(spec.ForceRejectDomains)),
 		SingBoxPrependRules: make([]map[string]any, 0, 3),
 	}
-
 	// 1. 最高优：屏蔽规则 (REJECT / block)
 	if len(spec.ForceRejectDomains) > 0 {
 		for _, d := range spec.ForceRejectDomains {
@@ -97,12 +95,10 @@ func (m *UserOverrideManager) CompilePatch(primaryProxyGroup string) *CompiledOv
 			"outbound":      "block",
 		})
 	}
-
 	proxySet := make(map[string]struct{}, len(spec.ForceProxyDomains))
 	for _, d := range spec.ForceProxyDomains {
 		proxySet[d] = struct{}{}
 	}
-
 	// 2. 次高优：强制代理规则 (PROXY) — 优先级高于 ForceDirectDomains
 	if len(spec.ForceProxyDomains) > 0 {
 		for _, d := range spec.ForceProxyDomains {
@@ -113,7 +109,6 @@ func (m *UserOverrideManager) CompilePatch(primaryProxyGroup string) *CompiledOv
 			"outbound":      primaryProxyGroup,
 		})
 	}
-
 	// 3. 第三优：强制直连规则 (DIRECT) + 同步注入 Fake-IP 免劫持白名单（剔除已被 ForceProxyDomains 覆盖的域）
 	var effectiveDirect []string
 	for _, d := range spec.ForceDirectDomains {
@@ -130,7 +125,6 @@ func (m *UserOverrideManager) CompilePatch(primaryProxyGroup string) *CompiledOv
 			"outbound":      "direct",
 		})
 	}
-
 	return patch
 }
 

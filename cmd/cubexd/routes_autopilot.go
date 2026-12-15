@@ -20,21 +20,17 @@ func (s *Server) handleAutoPilotStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	w.Header().Set("Content-Type", "application/json")
 	buf := perf.GetBuffer()
 	defer perf.PutBuffer(buf)
-
 	var quarantined map[string]int64
 	if s.circuitBreaker != nil {
 		quarantined = s.circuitBreaker.GetQuarantinedNodes()
 	}
-
 	var failOpenRep dataplane.FailOpenStatusReport
 	if s.failOpenCtrl != nil {
 		failOpenRep = s.failOpenCtrl.GetStatusReport()
 	}
-
 	var scavengeCount uint64
 	var lastScavenge int64
 	var softLimitMiB int64 = 24
@@ -42,7 +38,6 @@ func (s *Server) handleAutoPilotStatus(w http.ResponseWriter, r *http.Request) {
 		scavengeCount, lastScavenge = s.memGuard.GetScavengeStats()
 		softLimitMiB = s.memGuard.LimitMiB()
 	}
-
 	status := map[string]any{
 		"autopilot_enabled": true,
 		"circuit_breaker": map[string]any{
@@ -57,7 +52,6 @@ func (s *Server) handleAutoPilotStatus(w http.ResponseWriter, r *http.Request) {
 		},
 		"timestamp": time.Now().UnixMilli(),
 	}
-
 	_ = json.NewEncoder(w).Encode(status)
 }
 

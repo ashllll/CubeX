@@ -52,14 +52,12 @@ func (c *RuntimeCoordinator) CoordinatedSwitchEngine(ctx context.Context, target
 	if c.scheduler != nil {
 		c.scheduler.NotifyEngineSwitched()
 	}
-
 	// Step 2: 置位 ROS 热重载模式（不切断回程路由，由 ROS 2.2s 防抖窗口平滑保护）
 	if c.haGuard != nil {
 		drainCtx, drainCancel := context.WithTimeout(ctx, 2*time.Second)
 		_ = c.haGuard.GracefulDrain(drainCtx, false)
 		drainCancel()
 	}
-
 	// Step 3: 执行 60ms 进程组同步屏障切核与 VFS 预热启动
 	var res *engine.SwitchResult
 	var err error
@@ -69,7 +67,6 @@ func (c *RuntimeCoordinator) CoordinatedSwitchEngine(ctx context.Context, target
 			return res, fmt.Errorf("coordinated engine switch failed: %w", err)
 		}
 	}
-
 	// Step 4: 刷新 EWMA 静默锁并主动通知 ROS 恢复就绪态
 	if c.scheduler != nil {
 		c.scheduler.NotifyEngineSwitched()
@@ -79,7 +76,6 @@ func (c *RuntimeCoordinator) CoordinatedSwitchEngine(ctx context.Context, target
 		_ = c.haGuard.NotifyEngineReady(readyCtx)
 		readyCancel()
 	}
-
 	// Step 5: 强制回收切核期间产生的临时堆对象与归还操作系统内存
 	runtime.GC()
 	debug.FreeOSMemory()

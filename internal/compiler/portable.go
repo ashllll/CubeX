@@ -147,7 +147,6 @@ func prepareIRForPortable(ir *schema.ConfigIR) {
 	filtered, _ := FilterProxiesForPortable(ir.Proxies)
 	ir.Proxies = filtered
 	ir.Groups = ReconcilePolicyGroups(ir.Groups, ir.Proxies)
-
 	// 清空家庭局域网设备策略、本地 DNS 重写与内网 IP 锚点
 	ir.DevicePolicies = nil
 	ir.DNSRewrites = nil
@@ -156,7 +155,6 @@ func prepareIRForPortable(ir *schema.ConfigIR) {
 	ir.Network.RouteAllTraffic = false
 	ir.Network.AllowLAN = false
 	ir.Network.TunInterface = ""
-
 	// 过滤 DirectDNS 中的内网路由器/回环地址，保证漫游到 4G/5G 时可独立解析
 	cleanDirect := make([]string, 0, len(ir.DNS.DirectDNS))
 	for _, ep := range ir.DNS.DirectDNS {
@@ -168,7 +166,6 @@ func prepareIRForPortable(ir *schema.ConfigIR) {
 		cleanDirect = []string{"223.5.5.5", "119.29.29.29"}
 	}
 	ir.DNS.DirectDNS = cleanDirect
-
 	// 过滤 RemoteDNS / FallbackDNS 中的内网地址，确保纯公网加密解析
 	cleanRemote := make([]string, 0, len(ir.DNS.RemoteDNS))
 	for _, ep := range ir.DNS.RemoteDNS {
@@ -180,7 +177,6 @@ func prepareIRForPortable(ir *schema.ConfigIR) {
 		cleanRemote = []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"}
 	}
 	ir.DNS.RemoteDNS = cleanRemote
-
 	cleanFallback := make([]string, 0, len(ir.DNS.FallbackDNS))
 	for _, ep := range ir.DNS.FallbackDNS {
 		if !isPrivateOrLocalDNSEndpoint(ep) {

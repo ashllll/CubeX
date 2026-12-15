@@ -38,7 +38,6 @@ func (d *FnOSDriver) Platform() deployer.PlatformType {
 func (d *FnOSDriver) Preflight(ctx context.Context, spec deployer.TargetSpec) (*deployer.PreflightReport, error) {
 	port := normalizeListenPort(spec.ListenPort)
 	report := &deployer.PreflightReport{Platform: deployer.PlatformFnOS}
-
 	if spec.LocalMode {
 		topo := netenv.DetectHostTopology("", "")
 		report.DetectedGateway = topo.GatewayIP
@@ -48,7 +47,6 @@ func (d *FnOSDriver) Preflight(ctx context.Context, spec deployer.TargetSpec) (*
 		report.ExistingInstall = existing
 		return report, nil
 	}
-
 	if strings.TrimSpace(spec.Host) == "" {
 		report.Checks = append(report.Checks, deployer.PreflightCheckItem{
 			ID:          "fnos_host",
@@ -59,7 +57,6 @@ func (d *FnOSDriver) Preflight(ctx context.Context, spec deployer.TargetSpec) (*
 		})
 		return report, nil
 	}
-
 	sshCfg := buildSSHHostConfig(spec, "linux")
 	probeCmd := "uname -m; if [ -d /vol1/@appdata/cubex ]; then echo VOL_APPDATA; elif [ -d /vol1/1000/docker/cubex ]; then echo VOL_DOCKER; elif [ -d /vol1 ]; then echo VOL1_READY; else echo VOL_CUSTOM; fi"
 	out, err := d.ssh.Run(ctx, sshCfg, probeCmd)
@@ -73,14 +70,12 @@ func (d *FnOSDriver) Preflight(ctx context.Context, spec deployer.TargetSpec) (*
 		})
 		return report, nil
 	}
-
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) > 0 {
 		report.DetectedArch = normalizeArch(lines[0])
 	}
 	report.DetectedOS = "fnOS"
 	report.SuggestedIP = sshCfg.Host
-
 	storeSummary := "已自动定位统一单卷目录 /vol1/@appdata/cubex（杜绝多路径数据孤岛）"
 	if strings.Contains(out, "VOL_DOCKER") {
 		storeSummary = "检测到存量 /vol1/1000/docker/cubex 数据，将原地无损复用为单卷底座"
@@ -140,7 +135,6 @@ func (d *FnOSDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _ *d
 		InstallDir: storePath,
 		Metadata:   make(map[string]string),
 	}
-
 	if spec.LocalMode {
 		sink.OnStepStart("fnos-unify-store", "校验飞牛容器内 /app/store 单卷持久化契约")
 		layout, err := config.EnsureStoreLayout(d.workDir)
@@ -162,26 +156,22 @@ func (d *FnOSDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _ *d
 		})
 		sink.OnStepDone("fnos-unify-store", fmt.Sprintf("飞牛单卷清单已同步 (%s)", filepath.ToSlash(layout.ManifestPath)))
 		sink.SetProgress(50)
-
 		sink.OnStepStart("fnos-launch-container", "确认飞牛容器守护进程在线")
 		sink.OnStepDone("fnos-launch-container", "容器守护就绪")
 		sink.OnPhase(deployer.PhaseLinkingHost, "校准飞牛伴生防火墙豁免...")
 		sink.OnStepStart("fnos-companion-fw", "确认内网影音直通与转发规则")
 		sink.OnStepDone("fnos-companion-fw", "飞牛内网零损耗直通已生效")
 		sink.SetProgress(82)
-
 		topo := netenv.DetectHostTopology("", "")
 		if topo.LocalIP != "" {
 			receipt.PanelURL = fmt.Sprintf("http://%s:%d", topo.LocalIP, port)
 		}
 		return receipt, nil
 	}
-
 	if strings.TrimSpace(spec.Host) == "" {
 		return receipt, errors.New("missing fnOS host")
 	}
 	sshCfg := buildSSHHostConfig(spec, "linux")
-
 	sink.OnStepStart("fnos-unify-store", "在飞牛 NAS 收敛单目录持久化存储")
 	resolveCmd := fmt.Sprintf(
 		"STORE='%s'; "+
@@ -199,7 +189,6 @@ func (d *FnOSDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _ *d
 	receipt.InstallDir = resolvedStore
 	sink.OnStepDone("fnos-unify-store", fmt.Sprintf("已锁定飞牛持久化目录: %s", resolvedStore))
 	sink.SetProgress(40)
-
 	sink.OnStepStart("fnos-launch-container", "拉起飞牛单卷 CubeX 容器")
 	runCmd := fmt.Sprintf(
 		"docker rm -f cubex >/dev/null 2>&1 || true; "+
@@ -216,13 +205,11 @@ func (d *FnOSDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _ *d
 	receipt.Metadata["deployed_container"] = "true"
 	sink.OnStepDone("fnos-launch-container", "飞牛 CubeX 容器已启动")
 	sink.SetProgress(68)
-
 	sink.OnPhase(deployer.PhaseLinkingHost, "配置飞牛伴生转发参数...")
 	sink.OnStepStart("fnos-companion-fw", "加固 ip_forward 与非对称旁路参数")
 	_, _ = d.ssh.Run(ctx, sshCfg, "sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true; sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true")
 	sink.OnStepDone("fnos-companion-fw", "飞牛伴生网络栈已加固")
 	sink.SetProgress(82)
-
 	receipt.PanelURL = fmt.Sprintf("http://%s:%d", sshCfg.Host, port)
 	return receipt, nil
 }

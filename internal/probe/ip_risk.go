@@ -57,25 +57,21 @@ func (p *IPQualityProber) Inspect(ctx context.Context, proxyURL string) (*IPQual
 		}
 		transport.Proxy = http.ProxyURL(parsedProxy)
 	}
-
 	customClient := &http.Client{
 		Transport: transport,
 		Timeout:   6 * time.Second,
 	}
-
 	// 1. Query IP intelligence
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.ip.sb/geoip", nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "CubeX-IPQuality/5.5")
-
 	resp, err := customClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("ip info query failed: %w", err)
 	}
 	defer netutil.DrainAndCloseBody(resp)
-
 	var geo struct {
 		IP      string `json:"ip"`
 		Country string `json:"country"`
@@ -85,17 +81,14 @@ func (p *IPQualityProber) Inspect(ctx context.Context, proxyURL string) (*IPQual
 		ISP     string `json:"isp"`
 		ASNOrg  string `json:"asn_organization"`
 	}
-
 	if err := json.NewDecoder(resp.Body).Decode(&geo); err != nil {
 		return nil, fmt.Errorf("decode geo response failed: %w", err)
 	}
-
 	// 2. Classify IP type & risk based on ISP/Org heuristics
 	orgLower := strings.ToLower(geo.Org + " " + geo.ISP + " " + geo.ASNOrg)
 	ipType := "Residential"
 	riskScore := 10
 	riskLevel := "Clean"
-
 	datacenterKeywords := []string{"amazon", "aws", "google", "cloud", "microsoft", "azure", "alibaba", "oracle", "digitalocean", "linode", "vultr", "ovh", "hetzner", "choopa", "m247", "datacenter", "hosting"}
 	for _, kw := range datacenterKeywords {
 		if strings.Contains(orgLower, kw) {
@@ -105,7 +98,6 @@ func (p *IPQualityProber) Inspect(ctx context.Context, proxyURL string) (*IPQual
 			break
 		}
 	}
-
 	features := []string{"Google Gemini", "GitHub Copilot"}
 	if ipType == "Residential" {
 		features = append(features, "OpenAI", "4K Streaming")
@@ -114,7 +106,6 @@ func (p *IPQualityProber) Inspect(ctx context.Context, proxyURL string) (*IPQual
 	} else {
 		features = append(features, "跨境业务协同")
 	}
-
 	return &IPQualityResult{
 		IP:        geo.IP,
 		Country:   geo.Country,

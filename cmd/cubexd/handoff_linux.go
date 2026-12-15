@@ -112,13 +112,19 @@ func (s *Server) enableHandoff(unit, addr string, ln net.Listener, child bool) e
 				return err
 			}
 			s.draining.Store(true)
-			log.Printf("Transferred control of live Mihomo PID %d", pid)
-			go func() {
+			engName := "core"
+			if s.engMgr != nil {
+				if active := s.engMgr.GetActiveEngine(); active != "" {
+					engName = string(active)
+				}
+			}
+			log.Printf("Transferred control of live %s PID %d", engName, pid)
+			SafeGo("HandoffExit", func() {
 				time.Sleep(300 * time.Millisecond)
 				control.Close()
 				// The successor owns the core. Normal shutdown would stop it.
 				os.Exit(0)
-			}()
+			})
 			return nil
 		})
 	}
@@ -132,7 +138,7 @@ func (s *Server) enableHandoff(unit, addr string, ln net.Listener, child bool) e
 		w.WriteHeader(http.StatusNoContent)
 	})
 	api := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second}
-	go func() { _ = api.Serve(control) }()
+	SafeGo("HandoffControlAPI", func() { _ = api.Serve(control) })
 	if child {
 		unix.CloseOnExec(6)
 		f := os.NewFile(6, "handoff-ready")
@@ -204,7 +210,10 @@ func (s *Server) transferPanel(unit, addr string, ln *net.TCPListener, pid int, 
 	}
 	defer rd.Close()
 	cmd := exec.Command(next, "-dir", s.workDir, "-listen", addr, "-handoff")
-	cmd.Env = append(os.Environ(), "CUBEX_INHERIT_MIHOMO_PID="+strconv.Itoa(pid))
+	cmd.Env = append(os.Environ(),
+		"CUBEX_INHERIT_CORE_PID="+strconv.Itoa(pid),
+		"CUBEX_INHERIT_MIHOMO_PID="+strconv.Itoa(pid),
+	)
 	cmd.ExtraFiles = []*os.File{listener, pipes[0], pipes[1], wr}
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	err = cmd.Start()
@@ -259,6 +268,8 @@ func (s *Server) transferPanel(unit, addr string, ln *net.TCPListener, pid int, 
 		if err == nil && main == id {
 			committed = true
 			_ = os.Remove(next + ".sha256")
+			// The previous controller binary has been replaced by the new one; remove the old copy.
+			_ = os.Remove(next)
 			return nil
 		}
 		if err == nil && main == strconv.Itoa(os.Getpid()) {

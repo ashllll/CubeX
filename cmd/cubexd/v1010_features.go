@@ -40,7 +40,6 @@ func (s *Server) applyDevicePolicyAndReload(ip, mac, mode, boundNode string) (bo
 	default:
 		normMode = "proxy"
 	}
-
 	boundNode = strings.TrimSpace(boundNode)
 	if normMode == "node" {
 		if strings.EqualFold(boundNode, "DIRECT") {
@@ -50,7 +49,6 @@ func (s *Server) applyDevicePolicyAndReload(ip, mac, mode, boundNode string) (bo
 			normMode = "proxy"
 		}
 	}
-
 	if normMode == "node" {
 		if err := s.devMgr.SetPolicy(ip, mac, "node", boundNode); err != nil {
 			return false, err
@@ -60,7 +58,6 @@ func (s *Server) applyDevicePolicyAndReload(ip, mac, mode, boundNode string) (bo
 			return false, err
 		}
 	}
-
 	reloaded := false
 	var reloadErr error
 	if s.engMgr != nil {
@@ -78,7 +75,6 @@ func (s *Server) applyDevicePolicyAndReload(ip, mac, mode, boundNode string) (bo
 			}
 		}
 	}
-
 	if s.staleFlowKiller != nil && ip != "" && ip != "-" {
 		SafeGo("KillClientConns", func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
@@ -88,7 +84,6 @@ func (s *Server) applyDevicePolicyAndReload(ip, mac, mode, boundNode string) (bo
 			}
 		})
 	}
-
 	return reloaded, reloadErr
 }
 
@@ -125,7 +120,6 @@ func (s *Server) handleDeviceVerify(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"ok": false, "error": "缺少 ip 参数"})
 		return
 	}
-
 	mode := ""
 	boundNode := ""
 	if s.devMgr != nil {
@@ -162,19 +156,16 @@ func (s *Server) handleDeviceVerify(w http.ResponseWriter, r *http.Request) {
 	if mode == "bypass" {
 		mode = "direct"
 	}
-
 	activeEng := schema.EngineMihomo
 	if s.engMgr != nil {
 		activeEng = s.engMgr.GetActiveEngine()
 	}
-
 	effectiveLayer := "gateway_kernel"
 	effectiveLayerLabel := "网关内核分流生效"
 	if s.rosMgr != nil && s.rosMgr.IsConfigured() {
 		effectiveLayer = "routeros_hardware"
 		effectiveLayerLabel = "RouterOS 主路由 + 内核双层联动"
 	}
-
 	report := deviceVerifyReport{
 		OK:                  true,
 		IP:                  targetIP,
@@ -185,7 +176,6 @@ func (s *Server) handleDeviceVerify(w http.ResponseWriter, r *http.Request) {
 		ActiveEngine:        string(activeEng),
 		CheckedAt:           time.Now().Format("15:04:05"),
 	}
-
 	// 1. Inspect compiled config artifact on disk to verify actual rule emission
 	layout := config.ResolveStorageLayout(s.workDir)
 	cidr := targetIP + "/32"
@@ -207,10 +197,8 @@ func (s *Server) handleDeviceVerify(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-
 	// 2. Query active core Clash API /connections for real-time traffic confirmation
 	s.inspectLiveDeviceConnections(targetIP, &report)
-
 	// 3. Build human-readable verification verdict
 	switch mode {
 	case "media":
@@ -274,7 +262,6 @@ func (s *Server) handleDeviceVerify(w http.ResponseWriter, r *http.Request) {
 		report.Summary = fmt.Sprintf("旁路智能分流运行中（%s，当前活跃：加速 %d 条 / 直连 %d 条）",
 			effectiveLayerLabel, report.LiveProxiedConns, report.LiveDirectConns)
 	}
-
 	sendJSON(w, report)
 }
 
@@ -289,7 +276,6 @@ func (s *Server) inspectMihomoDeviceRules(yamlText, cidr string, rep *deviceVeri
 	} else {
 		candidates = strings.Split(yamlText, "\n")
 	}
-
 	for _, line := range candidates {
 		trim := strings.TrimSpace(line)
 		if !strings.Contains(trim, prefix) {
@@ -370,7 +356,6 @@ func (s *Server) inspectLiveDeviceConnections(targetIP string, rep *deviceVerify
 		return
 	}
 	defer netutil.DrainAndCloseBody(resp)
-
 	var connData struct {
 		Connections []struct {
 			Metadata struct {
@@ -420,7 +405,6 @@ func (s *Server) classifyHouseholdDevice(dev device.Device) string {
 	combined := strings.ToLower(strings.TrimSpace(dev.Name + " " + dev.HostName + " " + dev.MAC))
 	brand, _, _, _, _ := netenv.LookupOUI(dev.MAC)
 	combined += " " + strings.ToLower(brand)
-
 	// NAS / media servers first
 	for _, kw := range []string{"nas", "fnos", "飞牛", "synology", "群晖", "qnap", "威联通", "zspace", "极空间", "unraid", "truenas", "emby", "plex", "jellyfin", "pve"} {
 		if strings.Contains(combined, kw) {
@@ -488,14 +472,12 @@ func (s *Server) handleFamilyScenes(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"ok": false, "error": "引擎配置尚未初始化"})
 		return
 	}
-
 	if r.Method == http.MethodGet {
 		ir := s.engMgr.GetIR()
 		cfg := schema.FamilyScenesConfig{}
 		if ir.FamilyScenes != nil {
 			cfg = *ir.FamilyScenes
 		}
-
 		devices := []device.Device{}
 		if s.devMgr != nil {
 			devices = s.devMgr.GetDevices()
@@ -520,7 +502,6 @@ func (s *Server) handleFamilyScenes(w http.ResponseWriter, r *http.Request) {
 				gameCandidates = append(gameCandidates, item)
 			}
 		}
-
 		topo := netenv.DetectHostTopology("", "")
 		localIP := compiler.ResolveCubexLocalIPv4(topo.LocalIP)
 		dnsPort := ir.Network.DNSPort
@@ -531,7 +512,6 @@ func (s *Server) handleFamilyScenes(w http.ResponseWriter, r *http.Request) {
 		if mixedPort <= 0 {
 			mixedPort = 7890
 		}
-
 		cubexLocal := map[string]any{"access_url": "http://cubex.local:2026", "running": false, "bound_ip": localIP}
 		if s.mdnsResponder != nil {
 			st := s.mdnsResponder.Status()
@@ -542,7 +522,6 @@ func (s *Server) handleFamilyScenes(w http.ResponseWriter, r *http.Request) {
 				"fallback_note": st.FallbackNote,
 			}
 		}
-
 		sendJSON(w, map[string]any{
 			"ok":     true,
 			"scenes": cfg,
@@ -567,21 +546,17 @@ func (s *Server) handleFamilyScenes(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	var req schema.FamilyScenesConfig
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-
 	ir := s.engMgr.GetIR()
 	ir.FamilyScenes = &req
-
 	var affectedIoT, affectedNAS int
 	if s.devMgr != nil {
 		devices := s.devMgr.GetDevices()
@@ -608,7 +583,6 @@ func (s *Server) handleFamilyScenes(w http.ResponseWriter, r *http.Request) {
 		}
 		s.syncDevicePoliciesToIR(ir)
 	}
-
 	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
@@ -622,12 +596,10 @@ func (s *Server) handleFamilyScenes(w http.ResponseWriter, r *http.Request) {
 	} else {
 		reloaded = true
 	}
-
 	s.logBuffer.Add("INFO", "SCENES", fmt.Sprintf(
 		"家庭场景已更新: 智能家居直连保护=%v(新切换%d台) · 新设备默认直连=%v · NAS影音PT保护=%v(新切换%d台) · 游戏低延迟=%v",
 		req.IoTDirectUmbrella, affectedIoT, req.NewDevicesDefaultDirect, req.NASMediaPTGuard, affectedNAS, req.GamingLowLatency,
 	))
-
 	sendJSON(w, map[string]any{
 		"ok":           true,
 		"scenes":       req,

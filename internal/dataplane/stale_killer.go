@@ -41,14 +41,12 @@ func (sfk *StaleFlowKiller) deleteBatch(ctx context.Context, ids []string) int {
 	// 针对批量清理设定 800ms 强制超时与 8 并发信号量，防止海量连接时协程阻塞与 CPU 尖峰
 	batchCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
 	defer cancel()
-
 	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	var killMu sync.Mutex
 	killed := 0
 	failed := 0
 	var firstErr error
-
 loop:
 	for _, id := range ids {
 		select {
@@ -88,7 +86,6 @@ func (sfk *StaleFlowKiller) KillNodeConnections(ctx context.Context, targetNode 
 	if sfk.api == nil || sfk.api.BaseURL == "" || targetNode == "" || targetNode == "DIRECT" || targetNode == "REJECT" {
 		return 0, nil
 	}
-
 	// 500ms 节点级别防抖，防止短时间内重入风暴，并定期清理超过 60s 的陈旧记录
 	now := time.Now().UnixMilli()
 	sfk.mu.Lock()
@@ -103,12 +100,10 @@ func (sfk *StaleFlowKiller) KillNodeConnections(ctx context.Context, targetNode 
 	}
 	sfk.lastKillTime[targetNode] = now
 	sfk.mu.Unlock()
-
 	data, err := sfk.api.GetConnections(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("fetch connections failed: %w", err)
 	}
-
 	matchedIDs := make([]string, 0, 32)
 	for _, c := range data.Connections {
 		for _, chainItem := range c.Chains {
@@ -126,12 +121,10 @@ func (sfk *StaleFlowKiller) KillStalledConnections(ctx context.Context) (int, er
 	if sfk.api == nil || sfk.api.BaseURL == "" {
 		return 0, nil
 	}
-
 	data, err := sfk.api.GetConnections(ctx)
 	if err != nil {
 		return 0, err
 	}
-
 	stalledIDs := make([]string, 0, 16)
 	for _, c := range data.Connections {
 		if c.Upload > 1024 && c.Download == 0 && len(c.Chains) > 0 && c.Chains[0] != "DIRECT" {
@@ -146,12 +139,10 @@ func (sfk *StaleFlowKiller) KillClientConnections(ctx context.Context, clientIP 
 	if sfk.api == nil || sfk.api.BaseURL == "" || clientIP == "" || clientIP == "-" {
 		return 0, nil
 	}
-
 	data, err := sfk.api.GetConnections(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("fetch connections failed: %w", err)
 	}
-
 	matchedIDs := make([]string, 0, 16)
 	for _, c := range data.Connections {
 		if c.Metadata.SourceIP == clientIP {

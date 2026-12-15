@@ -65,7 +65,6 @@ func (g *TokenGuard) IssueSession(candidate string) (string, time.Time, bool) {
 	}
 	sid := hex.EncodeToString(raw)
 	exp := time.Now().UTC().Add(g.sessionTTL)
-
 	g.mu.Lock()
 	g.pruneExpiredLocked(time.Now().UTC())
 	g.sessions[sid] = exp

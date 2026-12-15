@@ -37,13 +37,11 @@ func NewManager(rootDir string) *Manager {
 // ExportBackup packs all configuration states into a single BackupData struct.
 func (m *Manager) ExportBackup(version string) (*BackupData, error) {
 	dataDir := config.ResolveStorageLayout(m.rootDir).DataDir
-
 	b := &BackupData{
 		Version:   version,
 		Timestamp: time.Now().Unix(),
 		CreatedAt: time.Now().Format("2006-01-02 15:04:05"),
 	}
-
 	// 1. Export IR & State
 	for _, fn := range []string{"config.ir.json", "cubex-state.json", "state.json"} {
 		stateFile := filepath.Join(dataDir, fn)
@@ -53,25 +51,21 @@ func (m *Manager) ExportBackup(version string) (*BackupData, error) {
 			break
 		}
 	}
-
 	// 2. Export Host Config
 	hostFile := filepath.Join(dataDir, "host-config.json")
 	if d, err := os.ReadFile(hostFile); err == nil {
 		b.HostConfig = json.RawMessage(d)
 	}
-
 	// 3. Export ROS Config
 	rosFile := filepath.Join(dataDir, "ros-config.json")
 	if d, err := os.ReadFile(rosFile); err == nil {
 		b.ROSConfig = json.RawMessage(d)
 	}
-
 	// 5. Export Devices
 	devFile := filepath.Join(dataDir, "devices.json")
 	if d, err := os.ReadFile(devFile); err == nil {
 		b.Devices = json.RawMessage(d)
 	}
-
 	return b, nil
 }
 
@@ -159,18 +153,15 @@ func (m *Manager) ImportBackup(b *BackupData) error {
 	if b == nil || (len(b.IR) == 0 && len(b.State) == 0) {
 		return fmt.Errorf("无效的备份文件：缺失核心配置状态")
 	}
-
 	dataDir := config.ResolveStorageLayout(m.rootDir).DataDir
 	if err := os.MkdirAll(dataDir, 0755); err != nil {
 		return fmt.Errorf("无法创建数据目录: %w", err)
 	}
-
 	// 1. Restore IR & State
 	corePayload := b.IR
 	if len(corePayload) == 0 {
 		corePayload = b.State
 	}
-
 	if len(corePayload) > 0 {
 		for _, fn := range []string{"config.ir.json", "cubex-state.json", "state.json"} {
 			stateFile := filepath.Join(dataDir, fn)
@@ -179,7 +170,6 @@ func (m *Manager) ImportBackup(b *BackupData) error {
 			}
 		}
 	}
-
 	// 2. Restore host-config.json if present
 	if len(b.HostConfig) > 0 {
 		hostFile := filepath.Join(dataDir, "host-config.json")
@@ -187,7 +177,6 @@ func (m *Manager) ImportBackup(b *BackupData) error {
 			return fmt.Errorf("恢复 host-config.json 失败: %w", err)
 		}
 	}
-
 	// 3. Restore ros-config.json if present
 	if len(b.ROSConfig) > 0 {
 		rosFile := filepath.Join(dataDir, "ros-config.json")
@@ -195,7 +184,6 @@ func (m *Manager) ImportBackup(b *BackupData) error {
 			return fmt.Errorf("恢复 ros-config.json 失败: %w", err)
 		}
 	}
-
 	// 5. Restore devices.json if present
 	if len(b.Devices) > 0 {
 		devFile := filepath.Join(dataDir, "devices.json")
@@ -203,6 +191,5 @@ func (m *Manager) ImportBackup(b *BackupData) error {
 			return fmt.Errorf("恢复 devices.json 失败: %w", err)
 		}
 	}
-
 	return nil
 }

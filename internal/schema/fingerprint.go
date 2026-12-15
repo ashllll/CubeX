@@ -17,14 +17,12 @@ import (
 func ComputeNodeContentFingerprint(p ProxyNode) string {
 	b := strings.Builder{}
 	b.Grow(192)
-
 	writeKV := func(k, v string) {
 		b.WriteString(k)
 		b.WriteByte('=')
 		b.WriteString(v)
 		b.WriteByte('|')
 	}
-
 	writeKV("type", strings.ToLower(strings.TrimSpace(p.Type)))
 	writeKV("server", strings.ToLower(strings.TrimSpace(p.Server)))
 	writeKV("port", fmt.Sprintf("%d", p.Port))
@@ -41,7 +39,6 @@ func ComputeNodeContentFingerprint(p ProxyNode) string {
 	if len(p.ALPN) > 0 {
 		writeKV("alpn", strings.Join(p.ALPN, ","))
 	}
-
 	if len(p.RawConfig) > 0 {
 		extractRaw := func(key string) {
 			v, ok := p.RawConfig[key]
@@ -79,7 +76,6 @@ func ComputeNodeContentFingerprint(p ProxyNode) string {
 			extractRaw(k)
 		}
 	}
-
 	sum := sha256.Sum256([]byte(b.String()))
 	return hex.EncodeToString(sum[:12])
 }

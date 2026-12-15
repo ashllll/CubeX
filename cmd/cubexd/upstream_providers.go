@@ -22,17 +22,14 @@ func (s *Server) handleHADrain(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	var req struct {
 		Mode string `json:"mode"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-
 	if req.Mode == "maintenance" {
 		s.isMaintenance.Store(true)
 		if s.rosMgr != nil {
@@ -48,7 +45,6 @@ func (s *Server) handleHADrain(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-
 	if req.Mode == "resume" {
 		s.isMaintenance.Store(false)
 		if s.rosMgr != nil {
@@ -63,7 +59,6 @@ func (s *Server) handleHADrain(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-
 	sendJSON(w, map[string]any{
 		"ok":          true,
 		"maintenance": s.isMaintenance.Load(),
@@ -77,7 +72,6 @@ func (s *Server) handleEWMAMatrix(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"ok": false, "error": "ir not initialized"})
 		return
 	}
-
 	type PyramidTier struct {
 		Group          string                 `json:"group"`
 		ActiveNode     string                 `json:"active_node"`
@@ -87,7 +81,6 @@ func (s *Server) handleEWMAMatrix(w http.ResponseWriter, r *http.Request) {
 		TotalNodes     int                    `json:"total_nodes"`
 		LastSwitchTime string                 `json:"last_switch_time,omitempty"`
 	}
-
 	groups := make([]PyramidTier, 0, len(ir.Groups))
 	for _, grp := range ir.Groups {
 		if grp.Type != "select" && grp.Type != "urltest" && grp.Type != "url-test" {
@@ -97,12 +90,10 @@ func (s *Server) handleEWMAMatrix(w http.ResponseWriter, r *http.Request) {
 		if len(allNodes) == 0 {
 			continue
 		}
-
 		ranks := s.ewmaMgr.RankNodes(allNodes)
 		var activeItem map[string]any
 		hotItems := make([]map[string]any, 0, 3)
 		coldItems := make([]map[string]any, 0, len(ranks))
-
 		for idx, rk := range ranks {
 			info := map[string]any{
 				"name":             rk.NodeName,
@@ -117,23 +108,19 @@ func (s *Server) handleEWMAMatrix(w http.ResponseWriter, r *http.Request) {
 				info["loss_rate"] = snap.LossRate
 				info["grade"] = snap.Grade
 			}
-
 			if rk.NodeName == grp.Now {
 				activeItem = info
 			}
-
 			if idx < 3 && rk.NodeName != grp.Now {
 				hotItems = append(hotItems, info)
 			} else if rk.NodeName != grp.Now {
 				coldItems = append(coldItems, info)
 			}
 		}
-
 		lastSwitchStr := ""
 		if snap, ok := s.ewmaMgr.GetNodeSnapshot(grp.Now); ok && !snap.LastSwitchAt.IsZero() {
 			lastSwitchStr = snap.LastSwitchAt.Format("2006-01-02 15:04:05")
 		}
-
 		groups = append(groups, PyramidTier{
 			Group:          grp.Name,
 			ActiveNode:     grp.Now,
@@ -144,7 +131,6 @@ func (s *Server) handleEWMAMatrix(w http.ResponseWriter, r *http.Request) {
 			LastSwitchTime: lastSwitchStr,
 		})
 	}
-
 	sendJSON(w, map[string]any{
 		"ok":        true,
 		"groups":    groups,
@@ -158,7 +144,6 @@ func (s *Server) handleUpstreamMatrix(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"ok": false, "error": "upstream registry not initialized"})
 		return
 	}
-
 	report := s.upstreamReg.ProbeAll(r.Context(), 5*time.Second)
 	sendJSON(w, map[string]any{
 		"ok":     true,
@@ -172,7 +157,6 @@ func (s *Server) handleUpstreamUpgrade(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	var req struct {
 		ProviderID string `json:"provider_id"`
 	}
@@ -181,7 +165,6 @@ func (s *Server) handleUpstreamUpgrade(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"ok": false, "error": "provider_id required"})
 		return
 	}
-
 	// 代理至 rosMgr 传统升级总线，同时支持四维插件化升级
 	switch req.ProviderID {
 	case "control_plane", "control.cubexd":
@@ -272,7 +255,6 @@ func (s *Server) registerDefaultUpstreamProviders() {
 	if s.upstreamReg == nil {
 		return
 	}
-
 	// D1: Control Plane
 	s.upstreamReg.Register(&defaultBridgeProvider{
 		id:          "control.cubexd",
@@ -294,7 +276,6 @@ func (s *Server) registerDefaultUpstreamProviders() {
 			}, nil
 		},
 	})
-
 	// D2: Mihomo Core
 	s.upstreamReg.Register(&defaultBridgeProvider{
 		id:          "core.mihomo",
@@ -316,7 +297,6 @@ func (s *Server) registerDefaultUpstreamProviders() {
 			}, nil
 		},
 	})
-
 	// D2: sing-box Core
 	s.upstreamReg.Register(&defaultBridgeProvider{
 		id:          "core.singbox",
@@ -338,7 +318,6 @@ func (s *Server) registerDefaultUpstreamProviders() {
 			}, nil
 		},
 	})
-
 	// D3: Rule Catalog
 	s.upstreamReg.Register(&defaultBridgeProvider{
 		id:          "rules.catalog",
@@ -362,7 +341,6 @@ func (s *Server) registerDefaultUpstreamProviders() {
 			}, nil
 		},
 	})
-
 	// D4: Host Symbiosis (RouterOS)
 	s.upstreamReg.Register(&defaultBridgeProvider{
 		id:          "host.ros",
@@ -385,5 +363,3 @@ func (s *Server) registerDefaultUpstreamProviders() {
 		},
 	})
 }
-
-

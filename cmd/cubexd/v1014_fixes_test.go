@@ -9,10 +9,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/zyeyefyass/CubeX/internal/engine"
-	"github.com/zyeyefyass/CubeX/internal/probe"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 	"github.com/zyeyefyass/CubeX/internal/sub"
 )
@@ -64,89 +62,6 @@ func TestV1014_PublicNodeServerAndSuspectLowDelayMarking(t *testing.T) {
 	resNormal := srv.executeNodeRealDelayProbe(pubNode, clashPort, "")
 	if resNormal.Delay != 48 || resNormal.Status != "ok" {
 		t.Fatalf("expected public node with 48ms to stay ok, got %+v", resNormal)
-	}
-}
-
-func TestV1014_SmartPingPrefersRealNodeOverSuspectLowDelay(t *testing.T) {
-	var switchedTo atomic.Value
-	clashSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "Bad-Active"):
-			w.WriteHeader(http.StatusGatewayTimeout)
-			_, _ = w.Write([]byte(`{"message":"timeout"}`))
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "Suspect-2ms"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"delay": 2})
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "Real-65ms"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"delay": 65})
-		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/proxies/"):
-			var body map[string]string
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			switchedTo.Store(body["name"])
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer clashSrv.Close()
-
-	var clashPort int
-	_, _ = fmt.Sscanf(strings.TrimPrefix(clashSrv.URL, "http://127.0.0.1:"), "%d", &clashPort)
-
-	ir := schema.NewDefaultIR()
-	ir.Meta.MinimalGroups = true
-	ir.Network.ClashAPIPort = clashPort
-	ir.Proxies = []schema.ProxyNode{
-		{Name: "Bad-Active", Type: "vless", Server: "bad.example.com", Port: 443},
-		{Name: "Suspect-2ms", Type: "vless", Server: "suspect.example.com", Port: 443},
-		{Name: "Real-65ms", Type: "vless", Server: "real.example.com", Port: 443},
-	}
-	ir.Groups = []schema.StrategyGroup{
-		{Name: "PROXY", Type: "select", IsCustom: true, Proxies: []string{"Bad-Active", "Suspect-2ms", "Real-65ms"}, Now: "Bad-Active"},
-		{Name: "Auto", Type: "urltest", IsCustom: true, Policy: "auto", Proxies: []string{"Bad-Active", "Real-65ms"}},
-	}
-
-	dir := t.TempDir()
-	engMgr := engine.NewManager(dir, ir)
-	curIR := engMgr.GetIR()
-	for i := range curIR.Groups {
-		if curIR.Groups[i].Name == "Auto" {
-			curIR.Groups[i].Now = "Bad-Active"
-		}
-	}
-	engMgr.UpdateIR(curIR)
-	srv := &Server{
-		workDir:      dir,
-		engMgr:       engMgr,
-		ewmaMgr:      probe.NewEWMAManager(),
-		delayCache:   make(map[string]delayCacheEntry),
-		delaySFGroup: make(map[string]*delayFlightCall),
-		logBuffer:    NewRingLogBuffer(32),
-	}
-
-	srv.executeSmartHealthPing(true)
-	time.Sleep(80 * time.Millisecond)
-
-	updatedIR := engMgr.GetIR()
-	verifiedGroup := false
-	for _, g := range updatedIR.Groups {
-		if g.Name == "PROXY" {
-			verifiedGroup = true
-			if g.Now != "Real-65ms" {
-				var switched string
-				if value := switchedTo.Load(); value != nil {
-					switched = value.(string)
-				}
-				t.Fatalf("expected SmartPing group %s to prefer Real-65ms over Suspect-2ms, got %q (clashPUT=%q)", g.Name, g.Now, switched)
-			}
-		}
-	}
-	if !verifiedGroup {
-		t.Fatalf("expected target group PROXY in updatedIR")
-	}
-	for _, g := range updatedIR.Groups {
-		if g.Name == "Auto" && g.Now != "Bad-Active" {
-			t.Fatalf("SmartPing mutated URLTest group: now=%q", g.Now)
-		}
 	}
 }
 

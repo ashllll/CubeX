@@ -39,7 +39,6 @@ func probeTunDevicePath(devPath string) (bool, string) {
 	if info.IsDir() {
 		return false, fmt.Sprintf("TUN 设备路径 %s 异常为目录而非字符设备，请移除后重建字符设备 (mknod /dev/net/tun c 10 200)", devPath)
 	}
-
 	f, err := os.OpenFile(devPath, os.O_RDWR, 0)
 	if err != nil {
 		return false, classifyTunOpenError(devPath, err)

@@ -280,7 +280,6 @@ func (c *Center) HandleRuleFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-
 	candidates := []string{}
 	if envStore := strings.TrimSpace(os.Getenv("CUBEX_STORE_DIR")); envStore != "" {
 		candidates = append(candidates, filepath.Join(envStore, "etc", "rules", name))
@@ -301,7 +300,6 @@ func (c *Center) HandleRuleFile(w http.ResponseWriter, r *http.Request) {
 		filepath.Join("etc", "rules", name),
 		filepath.Join("rules", name),
 	)
-
 	var found string
 	for _, p := range candidates {
 		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Size() > 0 {
@@ -313,7 +311,6 @@ func (c *Center) HandleRuleFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	http.ServeFile(w, r, found)

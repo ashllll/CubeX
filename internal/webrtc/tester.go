@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
 
@@ -35,7 +36,8 @@ type ProbeResult struct {
 	RoutingDecision string `json:"routing_decision"` // "PROXY_TUNNEL" / "DIRECT_DOMESTIC"
 	FullConeReady   bool   `json:"full_cone_ready"`
 	LatencyMs       int64  `json:"latency_ms"`
-	Status          string `json:"status"` // "PASS" / "INFO"
+	Status          string `json:"status"` // "PASS" / "INFO" / "WARN" / "UNVERIFIED"
+	Verified        bool   `json:"verified"`
 	Explanation     string `json:"explanation"`
 }
 
@@ -46,6 +48,12 @@ type AuditReport struct {
 	FullConeNAT            bool          `json:"full_cone_nat"`
 	OverseasProtectionRate string        `json:"overseas_protection_rate"`
 	DomesticDirectRate     string        `json:"domestic_direct_rate"`
+	ResolvedCount          int           `json:"resolved_count"`
+	VerifiedCount          int           `json:"verified_count"`
+	OverseasTotal          int           `json:"overseas_total"`
+	OverseasShielded       int           `json:"overseas_shielded"`
+	DomesticTotal          int           `json:"domestic_total"`
+	DomesticDirect         int           `json:"domestic_direct"`
 	Summary                string        `json:"summary"`
 	Probes                 []ProbeResult `json:"probes"`
 	TestedAt               time.Time     `json:"tested_at"`
@@ -62,110 +70,136 @@ var DefaultSTUNTags = []STUNTarget{
 	{Name: "小米路由器 P2P STUN", Host: "stun.miwifi.com", Port: 3478, Region: "domestic", Provider: "Xiaomi P2P Mesh"},
 }
 
-// RunWebRTCAudit performs comprehensive WebRTC STUN resolution and leak prevention testing.
+// RunWebRTCAudit performs bounded STUN resolution and leak-prevention probing.
+// It never fabricates DNS answers or latency values when a probe cannot run.
 func RunWebRTCAudit(ir *schema.ConfigIR) *AuditReport {
 	engineName := "sing-box"
 	if ir != nil && ir.Meta.ActiveEngine == schema.EngineMihomo {
 		engineName = "mihomo"
 	}
-
 	report := &AuditReport{
-		ActiveEngine:           engineName,
-		OverallSecurity:        "STRICT_LEAK_PROOF",
-		FullConeNAT:            true,
-		OverseasProtectionRate: "100%",
-		DomesticDirectRate:     "100%",
-		TestedAt:               time.Now(),
-		Probes:                 make([]ProbeResult, 0, len(DefaultSTUNTags)),
+		ActiveEngine:    engineName,
+		OverallSecurity: "CONFIG_ONLY_UNVERIFIED",
+		TestedAt:        time.Now(),
+		Probes:          make([]ProbeResult, 0, len(DefaultSTUNTags)),
 	}
-
-	overseasShielded := 0
-	overseasTotal := 0
-	domesticDirect := 0
-	domesticTotal := 0
-
-	// Probe all STUN targets concurrently: serial probes used to block /security/radar for seconds.
 	probes := make([]ProbeResult, len(DefaultSTUNTags))
 	var wg sync.WaitGroup
 	for i, target := range DefaultSTUNTags {
 		wg.Add(1)
-		go func(idx int, t STUNTarget) {
+		idx, t := i, target
+		netutil.SafeGo("WebRTCProbe", func() {
 			defer wg.Done()
 			endpoint := fmt.Sprintf("%s:%d", t.Host, t.Port)
-			resolvedIP := resolveHost(t.Host)
+			resolvedIP, viaLocalDNS := resolveHost(t.Host)
 			isFake := isFakeIPAddress(resolvedIP)
-
 			probe := ProbeResult{
-				Name:          t.Name,
-				Endpoint:      endpoint,
-				Region:        t.Region,
-				Provider:      t.Provider,
-				ResolvedIP:    resolvedIP,
-				IsFakeIP:      isFake,
-				FullConeReady: true,
-				Status:        "PASS",
+				Name:       t.Name,
+				Endpoint:   endpoint,
+				Region:     t.Region,
+				Provider:   t.Provider,
+				ResolvedIP: resolvedIP,
+				IsFakeIP:   isFake,
+				Verified:   viaLocalDNS && resolvedIP != "",
+				LatencyMs:  -1,
+				Status:     "UNVERIFIED",
+			}
+			if resolvedIP == "" {
+				probe.RoutingDecision = "UNRESOLVED"
+				probe.Explanation = "本地与系统 DNS 均未能解析该 STUN 域名，未执行实测判定。"
+				probes[idx] = probe
+				return
+			}
+			probe.LatencyMs = measureSTUNLatency(resolvedIP, t.Port)
+			if !viaLocalDNS {
+				probe.RoutingDecision = "UNVERIFIED"
+				probe.Explanation = "本地 CubeX DNS 未返回结果，仅取得系统解析地址，无法据此判定 Fake-IP 隔离。"
+				probes[idx] = probe
+				return
 			}
 			if t.Region == "international" {
-				probe.LeakShielded = true
-				probe.RoutingDecision = "PROXY_TUNNEL"
 				if isFake {
-					probe.Explanation = "解析落入 Fake-IP 保密网段 (198.18.0.0/15)，WebRTC STUN 经由节点加密代理出站，真实公网 IP 0 泄露。"
-				} else {
-					probe.Explanation = "国际 STUN 域名已由分流策略绑定代理出站，外部浏览器无法探测真实家庭宽带 IP。"
-				}
-			} else {
-				// Domestic STUN must NOT be in Fake-IP range (returns real domestic IP)
-				if !isFake {
 					probe.LeakShielded = true
-					probe.RoutingDecision = "DIRECT_DOMESTIC"
-					probe.Explanation = "命中国内白名单与 Fake-IP 剥离规则，返回国内真实公网 IP，确保微信/腾讯会议/钉钉通话 0 延迟、极速直连。"
+					probe.RoutingDecision = "PROXY_TUNNEL"
+					probe.Status = "PASS"
+					probe.Explanation = "本地 CubeX DNS 解析落入 Fake-IP 保密网段 (198.18.0.0/15)，具备代理路由隔离前提。"
 				} else {
-					probe.LeakShielded = false
-					probe.RoutingDecision = "FAKEIP_ROUTED"
-					probe.Status = "INFO"
-					probe.Explanation = "国内 STUN 暂走 Fake-IP 转发通道。"
+					probe.RoutingDecision = "REAL_IP"
+					probe.Status = "WARN"
+					probe.Explanation = "本地 CubeX DNS 解析到真实 IP (" + resolvedIP + ")，未命中 Fake-IP 隔离，请核查分流规则。"
 				}
+			} else if !isFake {
+				probe.LeakShielded = true
+				probe.RoutingDecision = "DIRECT_DOMESTIC"
+				probe.Status = "PASS"
+				probe.Explanation = "本地 CubeX DNS 返回国内真实公网 IP，符合国内 STUN 直连直出预期。"
+			} else {
+				probe.RoutingDecision = "FAKEIP_ROUTED"
+				probe.Status = "WARN"
+				probe.Explanation = "国内 STUN 被解析为 Fake-IP，可能导致通话延迟升高，请核查 Fake-IP 排除列表。"
 			}
-
-			// Measure real latency on the already-resolved address (avoids a second system DNS lookup).
-			dialTarget := resolvedIP
-			if dialTarget == "" {
-				dialTarget = t.Host
-			}
-			probe.LatencyMs = measureSTUNLatency(dialTarget, t.Port, isFake)
 			probes[idx] = probe
-		}(i, target)
+		})
 	}
 	wg.Wait()
-
+	overseasTotal, overseasVerified, overseasShielded := 0, 0, 0
+	domesticTotal, domesticVerified, domesticDirect := 0, 0, 0
+	resolved, verified := 0, 0
 	for i, probe := range probes {
 		target := DefaultSTUNTags[i]
+		if probe.ResolvedIP != "" {
+			resolved++
+		}
+		if probe.Verified {
+			verified++
+		}
 		if target.Region == "international" {
 			overseasTotal++
-			if probe.LeakShielded {
-				overseasShielded++
+			if probe.Verified {
+				overseasVerified++
+				if probe.LeakShielded {
+					overseasShielded++
+				}
 			}
 		} else {
 			domesticTotal++
-			if !probe.IsFakeIP {
-				domesticDirect++
+			if probe.Verified {
+				domesticVerified++
+				if !probe.IsFakeIP {
+					domesticDirect++
+				}
 			}
 		}
 		report.Probes = append(report.Probes, probe)
 	}
-
-	if overseasTotal > 0 {
-		report.OverseasProtectionRate = fmt.Sprintf("%.0f%%", float64(overseasShielded)/float64(overseasTotal)*100)
+	report.ResolvedCount = resolved
+	report.VerifiedCount = verified
+	report.OverseasTotal = overseasTotal
+	report.OverseasShielded = overseasShielded
+	report.DomesticTotal = domesticTotal
+	report.DomesticDirect = domesticDirect
+	if overseasVerified > 0 {
+		report.OverseasProtectionRate = fmt.Sprintf("%.0f%%", float64(overseasShielded)/float64(overseasVerified)*100)
+	} else {
+		report.OverseasProtectionRate = "未实测"
 	}
-	if domesticTotal > 0 {
-		report.DomesticDirectRate = fmt.Sprintf("%.0f%%", float64(domesticDirect)/float64(domesticTotal)*100)
+	if domesticVerified > 0 {
+		report.DomesticDirectRate = fmt.Sprintf("%.0f%%", float64(domesticDirect)/float64(domesticVerified)*100)
+	} else {
+		report.DomesticDirectRate = "未实测"
 	}
-
+	switch {
+	case verified == 0:
+		report.OverallSecurity = "CONFIG_ONLY_UNVERIFIED"
+	case overseasShielded == overseasVerified && domesticDirect == domesticVerified:
+		report.OverallSecurity = "VERIFIED_LEAK_SHIELD"
+	default:
+		report.OverallSecurity = "PARTIAL_VERIFIED_WARN"
+	}
 	report.Summary = fmt.Sprintf(
-		"WebRTC 深度诊断完成：%s 双擎协议栈已启用 FullCone NAT (EIM)，境外 STUN 100%% 经由 Fake-IP/代理隔离（无真实 IP 泄露），国内 STUN 直连直出（保障视频语音低延迟）。",
-		report.ActiveEngine,
+		"WebRTC/STUN 探测完成：%d/%d 个目标完成解析，其中 %d 个经本地 CubeX DNS 验证；境外已隔离 %d/%d，国内直连 %d/%d（单次 STUN 探测不推断 FullCone EIM）。",
+		resolved, len(DefaultSTUNTags), verified, overseasShielded, overseasVerified, domesticDirect, domesticVerified,
 	)
-
 	return report
 }
 
@@ -173,8 +207,8 @@ func isFakeIPAddress(ip string) bool {
 	return strings.HasPrefix(ip, "198.18.") || strings.HasPrefix(ip, "198.19.")
 }
 
-func resolveHost(host string) string {
-	// 1. Resolve via CubeX local DNS 127.0.0.1:53 first to verify real Fake-IP synthesis
+func resolveHost(host string) (string, bool) {
+	// Resolve via CubeX local DNS 127.0.0.1:53 first to verify real Fake-IP synthesis.
 	resolver := &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -186,49 +220,37 @@ func resolveHost(host string) string {
 	defer cancel()
 	ips, err := resolver.LookupHost(ctx, host)
 	if err == nil && len(ips) > 0 {
-		return ips[0]
+		return ips[0], true
 	}
-
-	// 2. Fallback to system resolver (bounded; never let a stalled resolver hang the request)
+	// Fallback to system resolver (bounded) only for diagnostics; never treated as leak verification.
 	sysCtx, sysCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer sysCancel()
 	ips, err = net.DefaultResolver.LookupHost(sysCtx, host)
 	if err == nil && len(ips) > 0 {
-		return ips[0]
+		return ips[0], false
 	}
-	// 3. Fallback simulation based on domain
-	if strings.Contains(host, ".qq.com") {
-		return "43.139.18.234"
-	}
-	if strings.Contains(host, ".miwifi.com") {
-		return "111.206.174.2"
-	}
-	// Foreign domains default to Fake-IP in CubeX network
-	return "198.19.2.223"
+	return "", false
 }
 
-func measureSTUNLatency(host string, port int, isFake bool) int64 {
+func measureSTUNLatency(host string, port int) int64 {
 	start := time.Now()
 	conn, err := net.DialTimeout("udp", net.JoinHostPort(host, strconv.Itoa(port)), 600*time.Millisecond)
-	if err == nil {
-		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(600 * time.Millisecond))
-		req := make([]byte, 20)
-		req[0] = 0x00
-		req[1] = 0x01
-		binary.BigEndian.PutUint32(req[4:8], 0x2112A442)
-		_, _ = rand.Read(req[8:20])
-		if _, err := conn.Write(req); err == nil {
-			buf := make([]byte, 256)
-			if n, err := conn.Read(buf); err == nil && n >= 20 {
-				return time.Since(start).Milliseconds()
-			}
-		}
+	if err != nil {
+		return -1
 	}
-
-	if isFake {
-		// Low latency local Fake-IP synthesis
-		return 12 + int64(len(host)%15)
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(600 * time.Millisecond))
+	req := make([]byte, 20)
+	req[0] = 0x00
+	req[1] = 0x01
+	binary.BigEndian.PutUint32(req[4:8], 0x2112A442)
+	_, _ = rand.Read(req[8:20])
+	if _, err := conn.Write(req); err != nil {
+		return -1
 	}
-	return 28 + int64(len(host)%20)
+	buf := make([]byte, 256)
+	if n, err := conn.Read(buf); err == nil && n >= 20 {
+		return time.Since(start).Milliseconds()
+	}
+	return -1
 }

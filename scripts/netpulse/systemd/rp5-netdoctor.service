@@ -1,0 +1,23 @@
+[Unit]
+Description=Diagnose persistent rp5 gateway faults with the LAN model
+Wants=rp5-netdoctor-users.service
+After=network.target rp5-netdoctor-users.service
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=rp5-netdoctor
+StateDirectoryMode=0700
+EnvironmentFile=/etc/rp5-netdoctor/monitor.env
+LoadCredential=model-key:/etc/rp5-netdoctor/model-key
+LoadCredential=sendkey:/etc/scope-recall-watchdog/serverchan.key
+ExecStart=/usr/bin/python3 -B /usr/local/lib/rp5-netdoctor/netdoctor.py
+TimeoutStartSec=150
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

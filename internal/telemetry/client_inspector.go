@@ -59,10 +59,8 @@ func (ci *ClientInspector) InspectTopLANActivity(ctx context.Context) (*LANInspe
 	if err != nil {
 		return nil, err
 	}
-
 	clientMap := make(map[string]*ClientTrafficSummary, 16)
 	domainMap := make(map[string]*DomainTrafficSummary, 32)
-
 	for _, c := range snap.Connections {
 		srcIP := c.Metadata.SourceIP
 		if srcIP == "" {
@@ -76,7 +74,6 @@ func (ci *ClientInspector) InspectTopLANActivity(ctx context.Context) (*LANInspe
 		if len(c.Chains) > 0 {
 			outbound = c.Chains[0]
 		}
-
 		// 1. 归并局域网源 IP 指标
 		cs, ok := clientMap[srcIP]
 		if !ok {
@@ -90,7 +87,6 @@ func (ci *ClientInspector) InspectTopLANActivity(ctx context.Context) (*LANInspe
 		cs.ActiveConns++
 		cs.UploadTotal += c.Upload
 		cs.DownloadTotal += c.Download
-
 		// 2. 归并目标域名指标
 		if targetHost != "" {
 			ds, ok := domainMap[targetHost]
@@ -106,7 +102,6 @@ func (ci *ClientInspector) InspectTopLANActivity(ctx context.Context) (*LANInspe
 			ds.DownloadTotal += c.Download
 		}
 	}
-
 	clients := make([]ClientTrafficSummary, 0, len(clientMap))
 	for _, v := range clientMap {
 		clients = append(clients, *v)
@@ -120,7 +115,6 @@ func (ci *ClientInspector) InspectTopLANActivity(ctx context.Context) (*LANInspe
 	if len(clients) > 10 {
 		clients = clients[:10]
 	}
-
 	domains := make([]DomainTrafficSummary, 0, len(domainMap))
 	for _, v := range domainMap {
 		domains = append(domains, *v)
@@ -134,7 +128,6 @@ func (ci *ClientInspector) InspectTopLANActivity(ctx context.Context) (*LANInspe
 	if len(domains) > 15 {
 		domains = domains[:15]
 	}
-
 	return &LANInspectorReport{
 		TotalActiveConns: len(snap.Connections),
 		TopClients:       clients,
@@ -151,12 +144,10 @@ func (ci *ClientInspector) KickClientConnections(ctx context.Context, targetSour
 	if ci.api == nil {
 		return 0, fmt.Errorf("clash api client not initialized")
 	}
-
 	snap, err := ci.api.GetConnections(ctx)
 	if err != nil {
 		return 0, err
 	}
-
 	kicked := 0
 	for _, c := range snap.Connections {
 		if c.Metadata.SourceIP == targetSourceIP && c.ID != "" {

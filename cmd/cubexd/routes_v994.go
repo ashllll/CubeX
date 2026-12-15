@@ -106,7 +106,6 @@ func (s *Server) handleConfigFakeIPFilter(w http.ResponseWriter, r *http.Request
 		sendJSON(w, map[string]any{"error": "IR not initialized"})
 		return
 	}
-
 	switch r.Method {
 	case http.MethodGet:
 		custom := make([]string, len(ir.DNS.FakeIPFilter))
@@ -117,7 +116,6 @@ func (s *Server) handleConfigFakeIPFilter(w http.ResponseWriter, r *http.Request
 			"custom_domains":  custom,
 		})
 		return
-
 	case http.MethodPost:
 		var req struct {
 			BuiltinEnabled *bool    `json:"builtin_enabled"`
@@ -128,14 +126,12 @@ func (s *Server) handleConfigFakeIPFilter(w http.ResponseWriter, r *http.Request
 			sendJSON(w, map[string]any{"error": "invalid json: " + err.Error()})
 			return
 		}
-
 		normalized, err := schema.NormalizeFakeIPDomains(req.CustomDomains)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			sendJSON(w, map[string]any{"error": err.Error()})
 			return
 		}
-
 		builtinEnabled := ir.DNS.IsFakeIPBuiltinEnabled()
 		if req.BuiltinEnabled != nil {
 			builtinEnabled = *req.BuiltinEnabled
@@ -143,25 +139,21 @@ func (s *Server) handleConfigFakeIPFilter(w http.ResponseWriter, r *http.Request
 		ir.DNS.SetFakeIPBuiltinEnabled(builtinEnabled)
 		ir.DNS.FakeIPFilter = normalized
 		ir.UpdatedAt = time.Now()
-
 		if err := s.UpdateIRAndReload(ir, 50*time.Millisecond); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			sendJSON(w, map[string]any{"error": "failed to persist IR: " + err.Error()})
 			return
 		}
-
 		if s.logBuffer != nil {
 			s.logBuffer.Add("INFO", "DNS", fmt.Sprintf("Fake-IP 兼容白名单已更新 (builtin=%v, builtin_count=%d, custom=%d)",
 				builtinEnabled, schema.BuiltinFakeIPFilterCount(), len(normalized)))
 		}
-
 		sendJSON(w, map[string]any{
 			"builtin_enabled": builtinEnabled,
 			"builtin_count":   schema.BuiltinFakeIPFilterCount(),
 			"custom_domains":  normalized,
 		})
 		return
-
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -177,7 +169,6 @@ func (s *Server) handleThreeLightCheck(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	var ir *schema.ConfigIR
 	var activeEngine schema.EngineType
 	if s.engMgr != nil {
@@ -188,15 +179,12 @@ func (s *Server) handleThreeLightCheck(w http.ResponseWriter, r *http.Request) {
 		activeEngine = ir.Meta.ActiveEngine
 	}
 	activeEngine = schema.NormalizeEngineType(activeEngine)
-
 	cfg := s.resolveThreeLightConfig(ir)
-
 	rawFakeIPRange := config.DefaultFakeIPRange
 	if ir != nil && strings.TrimSpace(ir.DNS.FakeIPRange) != "" {
 		rawFakeIPRange = strings.TrimSpace(ir.DNS.FakeIPRange)
 	}
 	fakeIPCIDR := compiler.ResolveCoreFakeIPRange(rawFakeIPRange, activeEngine)
-
 	// Cap total end-to-end probe duration strictly within 3–4 seconds even when all probes time out.
 	probeTimeout := cfg.ProbeTimeout
 	if probeTimeout <= 0 || probeTimeout > 2500*time.Millisecond {
@@ -205,12 +193,10 @@ func (s *Server) handleThreeLightCheck(w http.ResponseWriter, r *http.Request) {
 	totalBudget := 3500 * time.Millisecond
 	checkCtx, cancel := context.WithTimeout(r.Context(), totalBudget)
 	defer cancel()
-
 	hostChecker := diagnostics.CheckTransparentForwarding
 	if cfg.HostForwardChecker != nil {
 		hostChecker = cfg.HostForwardChecker
 	}
-
 	var (
 		domesticRes threeLightConnResult
 		proxyRes    threeLightConnResult
@@ -218,7 +204,6 @@ func (s *Server) handleThreeLightCheck(w http.ResponseWriter, r *http.Request) {
 		hostRisk    diagnostics.TransparentForwardStatus
 		wg          sync.WaitGroup
 	)
-
 	wg.Add(4)
 	SafeGo("ThreeLightDomesticProbe", func() {
 		defer wg.Done()
@@ -237,10 +222,8 @@ func (s *Server) handleThreeLightCheck(w http.ResponseWriter, r *http.Request) {
 		hostRisk = hostChecker(checkCtx)
 	})
 	wg.Wait()
-
 	dualProxyHint := detectDualProxyHint(r)
 	transparentRes, diagnosis := buildThreeLightDiagnosis(cfg.MixedPort, activeEngine, fakeIPCIDR, proxyRes, dnsRes, hostRisk, dualProxyHint)
-
 	sendJSON(w, map[string]any{
 		"domestic":             domesticRes,
 		"proxy":                proxyRes,
@@ -283,7 +266,6 @@ func buildThreeLightDiagnosis(
 	}
 	asymmetricRisk := hostRisk.AsymmetricRisk || dualProxyHint
 	coreLabel := engineDisplayLabel(activeEngine)
-
 	tr := threeLightTransparentResult{
 		OK:             proxyRes.OK && dnsRes.OK && !hostRisk.AsymmetricRisk,
 		MixedPort:      mixedPort,
@@ -292,7 +274,6 @@ func buildThreeLightDiagnosis(
 		AsymmetricRisk: asymmetricRisk,
 		RiskReasons:    riskReasons,
 	}
-
 	var diagnosis string
 	switch {
 	case proxyRes.OK && !dnsRes.OK && hostRisk.AsymmetricRisk:
@@ -322,7 +303,6 @@ func buildThreeLightDiagnosis(
 			diagnosis += fmt.Sprintf(" 另检测到透明转发风险（%s）。", strings.Join(riskReasons, "；"))
 		}
 	}
-
 	tr.Detail = diagnosis
 	return tr, diagnosis
 }
@@ -338,7 +318,6 @@ func (s *Server) resolveThreeLightConfig(ir *schema.ConfigIR) threeLightProbeCon
 			dnsPort = ir.Network.DNSPort
 		}
 	}
-
 	proxyAddr := config.ResolveMixedProxyAddr(irMixedPort)
 	mixedPort := irMixedPort
 	if _, pStr, err := net.SplitHostPort(proxyAddr); err == nil {
@@ -349,7 +328,6 @@ func (s *Server) resolveThreeLightConfig(ir *schema.ConfigIR) threeLightProbeCon
 	if mixedPort <= 0 {
 		mixedPort = 7890
 	}
-
 	cfg := threeLightProbeConfig{
 		DomesticTargets:  []string{"223.5.5.5:53", "119.29.29.29:53"},
 		ProxyAddr:        proxyAddr,
@@ -359,7 +337,6 @@ func (s *Server) resolveThreeLightConfig(ir *schema.ConfigIR) threeLightProbeCon
 		FakeIPTestDomain: "www.google.com",
 		ProbeTimeout:     2 * time.Second,
 	}
-
 	if s.threeLightCfg != nil {
 		if len(s.threeLightCfg.DomesticTargets) > 0 {
 			cfg.DomesticTargets = append([]string(nil), s.threeLightCfg.DomesticTargets...)
@@ -406,7 +383,6 @@ func probeDomesticReachabilityCtx(ctx context.Context, targets []string, timeout
 	// Dial domestic targets concurrently so multiple unreachable endpoints still finish within a single timeout budget.
 	pCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-
 	type dialOutcome struct {
 		target  string
 		elapsed int
@@ -429,7 +405,6 @@ func probeDomesticReachabilityCtx(ctx context.Context, targets []string, timeout
 			ch <- dialOutcome{target: tgt, elapsed: elapsed, err: err}
 		})
 	}
-
 	var lastErr error
 	for i := 0; i < len(targets); i++ {
 		select {
@@ -466,7 +441,6 @@ func probeProxyReachabilityCtx(ctx context.Context, proxyAddr, probeURL string, 
 	if err != nil {
 		return threeLightConnResult{OK: false, Detail: "本地代理地址无效: " + err.Error()}
 	}
-
 	tr := &http.Transport{
 		Proxy:                 http.ProxyURL(proxyURL),
 		DialContext:           (&net.Dialer{Timeout: timeout}).DialContext,
@@ -474,20 +448,16 @@ func probeProxyReachabilityCtx(ctx context.Context, proxyAddr, probeURL string, 
 		DisableKeepAlives:     true,
 	}
 	defer tr.CloseIdleConnections()
-
 	client := &http.Client{
 		Transport: tr,
 		Timeout:   timeout,
 	}
-
 	pCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-
 	req, err := http.NewRequestWithContext(pCtx, http.MethodGet, probeURL, nil)
 	if err != nil {
 		return threeLightConnResult{OK: false, Detail: "构造代理探针失败: " + err.Error()}
 	}
-
 	start := time.Now()
 	resp, err := client.Do(req)
 	elapsed := int(time.Since(start).Milliseconds())
@@ -499,7 +469,6 @@ func probeProxyReachabilityCtx(ctx context.Context, proxyAddr, probeURL string, 
 		}
 	}
 	netutil.DrainAndCloseBody(resp)
-
 	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
 		if elapsed <= 0 {
 			elapsed = 1
@@ -510,7 +479,6 @@ func probeProxyReachabilityCtx(ctx context.Context, proxyAddr, probeURL string, 
 			Detail:    fmt.Sprintf("代理链路连通正常 (%s, HTTP %d, %dms)", proxyAddr, resp.StatusCode, elapsed),
 		}
 	}
-
 	return threeLightConnResult{
 		OK:        false,
 		LatencyMs: elapsed,
@@ -530,7 +498,6 @@ func probeFakeIPDNSResolutionCtx(ctx context.Context, dnsAddr, domain, fakeIPCID
 	if err != nil {
 		_, fakeNet, _ = net.ParseCIDR(config.DefaultFakeIPRange)
 	}
-
 	ipStr, err := queryDNSARecordCtx(ctx, dnsAddr, domain, timeout)
 	if err != nil {
 		return threeLightDNSResult{
@@ -539,7 +506,6 @@ func probeFakeIPDNSResolutionCtx(ctx context.Context, dnsAddr, domain, fakeIPCID
 			Detail:     fmt.Sprintf("本地 DNS 解析失败 (%s): %v", dnsAddr, err),
 		}
 	}
-
 	parsed := net.ParseIP(ipStr)
 	if parsed != nil && fakeNet != nil && fakeNet.Contains(parsed) {
 		return threeLightDNSResult{
@@ -548,7 +514,6 @@ func probeFakeIPDNSResolutionCtx(ctx context.Context, dnsAddr, domain, fakeIPCID
 			Detail:     fmt.Sprintf("Fake-IP DNS 映射正常 (%s -> %s)", domain, ipStr),
 		}
 	}
-
 	return threeLightDNSResult{
 		OK:         false,
 		ResolvedIP: ipStr,
@@ -601,7 +566,6 @@ func parseDNSARecordResponse(pkt []byte) (string, error) {
 	if anCount == 0 {
 		return "", fmt.Errorf("no answer records in dns response")
 	}
-
 	offset := 12
 	for i := 0; i < qdCount; i++ {
 		next, ok := skipDNSName(pkt, offset)
@@ -610,7 +574,6 @@ func parseDNSARecordResponse(pkt []byte) (string, error) {
 		}
 		offset = next + 4
 	}
-
 	for i := 0; i < anCount; i++ {
 		next, ok := skipDNSName(pkt, offset)
 		if !ok || next+10 > len(pkt) {
@@ -641,7 +604,6 @@ func queryDNSARecordCtx(ctx context.Context, dnsAddr, domain string, timeout tim
 	}
 	pCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-
 	dialer := &net.Dialer{Timeout: timeout}
 	conn, err := dialer.DialContext(pCtx, "udp", dnsAddr)
 	if err != nil {
@@ -653,7 +615,6 @@ func queryDNSARecordCtx(ctx context.Context, dnsAddr, domain string, timeout tim
 	} else {
 		_ = conn.SetDeadline(time.Now().Add(timeout))
 	}
-
 	if _, err := conn.Write(query); err != nil {
 		return "", err
 	}
@@ -690,13 +651,11 @@ func (s *Server) handleSystemBackupExport(w http.ResponseWriter, r *http.Request
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	var buf bytes.Buffer
 	if err := backup.ExportConfigTarGz(s.workDir, &buf); err != nil {
 		http.Error(w, "failed to export backup archive: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", `attachment; filename="cubex-config-backup.tar.gz"`)
 	w.Header().Set("Cache-Control", "no-store")
@@ -711,9 +670,7 @@ func (s *Server) handleSystemBackupImport(w http.ResponseWriter, r *http.Request
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	r.Body = http.MaxBytesReader(w, r.Body, backup.MaxBackupUploadBytes)
-
 	var stream io.Reader
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	if strings.HasPrefix(ct, "multipart/form-data") {
@@ -748,14 +705,12 @@ func (s *Server) handleSystemBackupImport(w http.ResponseWriter, r *http.Request
 	} else {
 		stream = r.Body
 	}
-
 	restoredItems, err := backup.ImportConfigTarGz(s.workDir, stream, backup.MaxBackupUploadBytes)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-
 	// Reload IR and subsystems if config.ir.json was restored
 	hasIR := false
 	for _, item := range restoredItems {
@@ -792,7 +747,6 @@ func (s *Server) handleSystemBackupImport(w http.ResponseWriter, r *http.Request
 	if s.logBuffer != nil {
 		s.logBuffer.Add("INFO", "BACKUP", fmt.Sprintf("轻量迁移包原子恢复完成，共还原 %d 个核心配置文件", len(restoredItems)))
 	}
-
 	sendJSON(w, map[string]any{
 		"ok":             true,
 		"restored_items": restoredItems,
@@ -808,18 +762,15 @@ func (s *Server) handleProxyActiveRates(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	emptyResp := func() {
 		sendJSON(w, map[string]any{
 			"active_node_rates": map[string]ActiveNodeRate{},
 		})
 	}
-
 	if s.engMgr == nil {
 		emptyResp()
 		return
 	}
-
 	ir := s.engMgr.GetIR()
 	clashPort := 9090
 	clashSecret := ""
@@ -829,19 +780,15 @@ func (s *Server) handleProxyActiveRates(w http.ResponseWriter, r *http.Request) 
 		}
 		clashSecret = ir.Network.ClashSecret
 	}
-
 	clashBase := config.ResolveClashAPIBase(clashPort)
 	apiClient := clashapi.NewClient(clashBase, clashSecret, netutil.NewBoundedHTTPClient(800*time.Millisecond))
-
 	ctx, cancel := context.WithTimeout(r.Context(), 800*time.Millisecond)
 	defer cancel()
-
 	connsResp, err := apiClient.GetConnections(ctx)
 	if err != nil || connsResp == nil {
 		emptyResp()
 		return
 	}
-
 	s.activeRateOnce.Do(func() {
 		if s.activeRateTracker == nil {
 			s.activeRateTracker = newActiveRateTracker()
@@ -889,11 +836,9 @@ func resolveConnectionOutboundNode(chains []string, proxySet, groupSet map[strin
 func (t *activeRateTracker) Compute(conns []clashapi.ConnectionEntry, ir *schema.ConfigIR, now time.Time) map[string]ActiveNodeRate {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
 	if t.prevConns == nil {
 		t.prevConns = make(map[string]connRateSample)
 	}
-
 	proxySet := make(map[string]bool)
 	groupSet := make(map[string]bool)
 	if ir != nil {
@@ -908,16 +853,13 @@ func (t *activeRateTracker) Compute(conns []clashapi.ConnectionEntry, ir *schema
 			}
 		}
 	}
-
 	hasPrevTick := !t.lastSampleAt.IsZero()
 	dt := now.Sub(t.lastSampleAt).Seconds()
 	if !hasPrevTick || dt < 0.05 {
 		dt = 1.0
 	}
-
 	nextPrev := make(map[string]connRateSample, len(conns))
 	rates := make(map[string]ActiveNodeRate)
-
 	for _, c := range conns {
 		if c.ID == "" {
 			continue
@@ -926,12 +868,10 @@ func (t *activeRateTracker) Compute(conns []clashapi.ConnectionEntry, ir *schema
 		if node == "" {
 			continue
 		}
-
 		nextPrev[c.ID] = connRateSample{
 			Upload:   c.Upload,
 			Download: c.Download,
 		}
-
 		var dUp, dDown int64
 		if prev, ok := t.prevConns[c.ID]; ok {
 			if c.Upload > prev.Upload {
@@ -956,13 +896,11 @@ func (t *activeRateTracker) Compute(conns []clashapi.ConnectionEntry, ir *schema
 				continue
 			}
 		}
-
 		cur := rates[node]
 		cur.UpBps += int64(float64(dUp) / dt)
 		cur.DownBps += int64(float64(dDown) / dt)
 		rates[node] = cur
 	}
-
 	t.prevConns = nextPrev
 	t.lastSampleAt = now
 	return rates

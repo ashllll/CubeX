@@ -33,7 +33,6 @@ type EngineFaultStatus struct {
 func (m *Manager) GetEngineFaultStatus() EngineFaultStatus {
 	tunOK, tunMsg := CheckTunDevice()
 	lc := m.GetLifecycleSnapshot()
-
 	m.faultMu.Lock()
 	broken := m.circuitBroken
 	reason := m.circuitBrokenReason
@@ -41,7 +40,6 @@ func (m *Manager) GetEngineFaultStatus() EngineFaultStatus {
 	lastErr := m.lastCoreError
 	failCnt := len(m.failoverHistory)
 	m.faultMu.Unlock()
-
 	st := EngineFaultStatus{
 		CircuitBroken:       broken,
 		CircuitBrokenReason: reason,
@@ -73,7 +71,6 @@ func (m *Manager) ResetCircuitBreaker() {
 	m.circuitBrokenAt = time.Time{}
 	m.failoverHistory = nil
 	m.faultMu.Unlock()
-
 	if m.IsCoreReady() {
 		m.setLifecycleState(LifecycleRunning, "熔断已复位")
 	} else {
@@ -234,6 +231,16 @@ func (d *coreProcDiag) summarize() string {
 	return strings.Join(src[start:], " | ")
 }
 
+func (m *Manager) captureCoreOutputFrom(ownerPID int, pipeType, cleanLine string) {
+	if ownerPID != 0 {
+		cur := m.corePID.Load()
+		if cur == 0 || int64(ownerPID) != cur {
+			return
+		}
+	}
+	m.captureCoreOutput(pipeType, cleanLine)
+}
+
 func (m *Manager) captureCoreOutput(pipeType, cleanLine string) {
 	line := strings.TrimSpace(cleanLine)
 	if line == "" {
@@ -245,7 +252,6 @@ func (m *Manager) captureCoreOutput(pipeType, cleanLine string) {
 		return
 	}
 	isImportant := isHighSignalCoreDiagLine(pipeType, low)
-
 	m.faultMu.Lock()
 	m.recentStderr = append(m.recentStderr, line)
 	if len(m.recentStderr) > maxCoreDiagnosticLines {
@@ -295,9 +301,7 @@ func (m *Manager) tripFailoverCircuit(reason string) {
 	m.circuitBrokenAt = now
 	m.lastCoreError = reason
 	m.faultMu.Unlock()
-
 	m.setLifecycleState(LifecycleDegraded, reason)
-
 	if !already {
 		m.log("ERROR", "SUPERVISOR", fmt.Sprintf("🛑 双核灾备保护已触发熔断，停止自动循环切换！原因: %s", reason))
 		log.Printf("🛑 [Supervisor] Dual-engine failover circuit breaker TRIPPED: %s", reason)
@@ -313,7 +317,6 @@ func (m *Manager) recordFailoverFailureAndMaybeTrip(now time.Time, detail string
 	if maxFail <= 0 {
 		maxFail = defaultFailoverCircuitMaxFailures
 	}
-
 	m.faultMu.Lock()
 	cutoff := now.Add(-win)
 	kept := m.failoverHistory[:0]
@@ -326,7 +329,6 @@ func (m *Manager) recordFailoverFailureAndMaybeTrip(now time.Time, detail string
 	m.failoverHistory = kept
 	failCount := len(kept)
 	m.faultMu.Unlock()
-
 	if failCount >= maxFail {
 		reason := fmt.Sprintf("短时 (%s) 连续发生 %d 次内核异常或切换失败，已中止死循环重试。最后报错: %s", win, failCount, detail)
 		m.tripFailoverCircuit(reason)
@@ -341,12 +343,10 @@ func (m *Manager) runSupervisorFailover(active, standby schema.EngineType, count
 	if m.IsCircuitBroken() {
 		return
 	}
-
 	switchFn := m.switchHook
 	if switchFn == nil {
 		switchFn = m.SwitchEngine
 	}
-
 	if count == 1 {
 		m.log("INFO", "SUPERVISOR", fmt.Sprintf("🛡️ 自愈中枢正在极速重启核心 %s...", active))
 		if _, err := switchFn(active); err == nil {
@@ -371,7 +371,6 @@ func (m *Manager) runSupervisorFailover(active, standby schema.EngineType, count
 			return
 		}
 	}
-
 	m.log("WARN", "SUPERVISOR", fmt.Sprintf("🚨 核心 %s 连续异常，启动双核容灾切换 ➔ %s...", active, standby))
 	res, err := switchFn(standby)
 	if err == nil {
@@ -383,7 +382,6 @@ func (m *Manager) runSupervisorFailover(active, standby schema.EngineType, count
 		m.recordFailoverFailureAndMaybeTrip(time.Now(), fmt.Sprintf("主核 %s 连续异常已切换至 %s", active, standby))
 		return
 	}
-
 	detail := fmt.Sprintf("主核 %s 异常且容灾切换 %s 失败: %v", active, standby, err)
 	if !m.recordFailoverFailureAndMaybeTrip(time.Now(), detail) {
 		// Even on first failure of standby switch during crash count >= 2, trip immediately because both engines are unhealthy.

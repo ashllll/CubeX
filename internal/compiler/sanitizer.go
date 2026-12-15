@@ -28,7 +28,6 @@ func ShouldLogCompilerStat(tag, signature string) bool {
 	now := time.Now()
 	compilerStatMu.Lock()
 	defer compilerStatMu.Unlock()
-
 	if prev, ok := compilerStatThrottle[tag]; ok {
 		if prev.sig == signature && now.Sub(prev.logged) < 60*time.Second {
 			return false
@@ -85,7 +84,6 @@ func SanitizeIR(ir *schema.ConfigIR) {
 	if ir == nil {
 		return
 	}
-
 	// 1. Sanitize Rules
 	cleanRules := make([]schema.Rule, 0, len(ir.Rules))
 	for _, r := range ir.Rules {
@@ -94,10 +92,8 @@ func SanitizeIR(ir *schema.ConfigIR) {
 			log.Printf("[RuleSanitizer] Dropped empty rule for target: %s", r.Target)
 			continue
 		}
-
 		rType := strings.ToLower(strings.TrimSpace(r.Type))
 		isValid := true
-
 		switch rType {
 		case "ip_cidr", "ip-cidr", "src_ip_cidr", "src-ip-cidr":
 			// Must be valid CIDR notation or valid single IP
@@ -112,7 +108,6 @@ func SanitizeIR(ir *schema.ConfigIR) {
 					isValid = false
 				}
 			}
-
 		case "port", "src_port", "src-port":
 			if strings.Contains(trimmedVal, "-") || strings.Contains(trimmedVal, ":") {
 				// Port range
@@ -135,7 +130,6 @@ func SanitizeIR(ir *schema.ConfigIR) {
 					isValid = false
 				}
 			}
-
 		case "domain", "domain_suffix", "domain-suffix", "domain_keyword", "domain-keyword":
 			// Domain must not contain whitespace, unprintable characters, or invalid symbols
 			if strings.ContainsAny(trimmedVal, " \t\r\n/\\@!#$%^&*()=+~`\"'<>?") {
@@ -149,20 +143,17 @@ func SanitizeIR(ir *schema.ConfigIR) {
 				isValid = false
 			}
 		}
-
 		if isValid {
 			r.Value = trimmedVal
 			cleanRules = append(cleanRules, r)
 		}
 	}
 	ir.Rules = cleanRules
-
 	// 2. Sanitize Proxies
 	ir.Proxies = sanitizeAndDeduplicateNodesWithIR(ir.Proxies, ir)
 	if !ir.Network.IPv6 {
 		ir.Proxies = FilterIPv6LiteralNodes(ir.Proxies)
 	}
-
 	// 2b. Auto-extract AI compliant nodes and inject/update "AI 专线" group
 	var validProxyNames []string
 	for _, p := range ir.Proxies {
@@ -171,10 +162,8 @@ func SanitizeIR(ir *schema.ConfigIR) {
 		}
 	}
 	ir.Groups = UpsertAICompliantGroup(ir.Groups, validProxyNames)
-
 	// 3. Reconcile Policy Groups (Clean dangling references & guard against empty outbounds)
 	ir.Groups = ReconcilePolicyGroups(ir.Groups, ir.Proxies)
-
 	// 4. Sanitize DNS (Anti-Recursive DNS Deadlock Guard)
 	SanitizeDNS(&ir.DNS)
 }
@@ -195,12 +184,10 @@ func ReconcilePolicyGroups(groups []schema.StrategyGroup, validNodes []schema.Pr
 	for _, builtin := range []string{"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"} {
 		validSet[builtin] = struct{}{}
 	}
-
 	cleanedGroups := make([]schema.StrategyGroup, 0, len(groups))
 	for _, g := range groups {
 		seenInGroup := make(map[string]struct{}, len(g.Proxies))
 		kept := make([]string, 0, len(g.Proxies))
-
 		for _, member := range g.Proxies {
 			if _, ok := validSet[member]; !ok {
 				continue // 剔除已被净化的脏节点悬空引用
@@ -211,23 +198,19 @@ func ReconcilePolicyGroups(groups []schema.StrategyGroup, validNodes []schema.Pr
 			seenInGroup[member] = struct{}{}
 			kept = append(kept, member)
 		}
-
 		// 空池防崩兜底：若该组所有节点均被净化剔除，强制挂入 DIRECT 保证内核 100% 能启动
 		if len(kept) == 0 {
 			kept = []string{"DIRECT"}
 		}
 		g.Proxies = kept
-
 		// 如果当前选中的 Now 节点已被剔除，自愈回退到第一个有效节点
 		if g.Now != "" {
 			if _, ok := validSet[g.Now]; !ok {
 				g.Now = kept[0]
 			}
 		}
-
 		cleanedGroups = append(cleanedGroups, g)
 	}
-
 	return cleanedGroups
 }
 
@@ -306,20 +289,17 @@ func isAllowedLocalCustomUpstream(p schema.ProxyNode, ir *schema.ConfigIR) bool 
 func sanitizeAndDeduplicateNodesWithIR(nodes []schema.ProxyNode, ir *schema.ConfigIR) []schema.ProxyNode {
 	cleanProxies := make([]schema.ProxyNode, 0, len(nodes))
 	nameSet := make(map[string]bool)
-
 	for _, p := range nodes {
 		if p.Disabled {
 			continue
 		}
 		p.Name = strings.TrimSpace(p.Name)
 		p.Server = strings.TrimSpace(p.Server)
-
 		// 1. Filter out informational or invalid notices (e.g. 剩余流量, 到期时间, 官网)
 		if schema.IsInformationalOrInvalidNode(p.Name) {
 			log.Printf("[NodeSanitizer] Dropped pseudo/notice node: %q", p.Name)
 			continue
 		}
-
 		// 🛡️ Guard against stringified array in Server (e.g. "[1.2.3.4 5.6.7.8]")
 		if strings.HasPrefix(p.Server, "[") && strings.HasSuffix(p.Server, "]") {
 			// Check if it's a valid IPv6 literal like "[2001:db8::1]"
@@ -333,29 +313,24 @@ func sanitizeAndDeduplicateNodesWithIR(nodes []schema.ProxyNode, ir *schema.Conf
 				}
 			}
 		}
-
 		// Sanitize RawConfig if present
 		if len(p.RawConfig) > 0 {
 			p.RawConfig = SanitizeNodeRawConfig(p.RawConfig)
 		}
-
 		if p.Name == "" || p.Server == "" || p.Port <= 0 || p.Port > 65535 {
 			log.Printf("[ProxySanitizer] Dropped invalid proxy (name=%q, server=%q, port=%d)", p.Name, p.Server, p.Port)
 			continue
 		}
-
 		// Server must not contain invalid URI characters or spaces
 		if strings.ContainsAny(p.Server, " \t\r\n/\\") {
 			log.Printf("[ProxySanitizer] Dropped proxy with malformed server host: %q (%s)", p.Name, p.Server)
 			continue
 		}
-
 		// Loopback or dummy servers disguised as proxies (exempt explicit custom local SOCKS5/HTTP upstream on non-self ports)
 		if p.Server == "0.0.0.0" || ((p.Server == "127.0.0.1" || strings.ToLower(p.Server) == "localhost") && !isAllowedLocalCustomUpstream(p, ir)) {
 			log.Printf("[ProxySanitizer] Dropped loopback dummy server: %q (%s)", p.Name, p.Server)
 			continue
 		}
-
 		// Prevent duplicate proxy names which break sing-box outbounds tag uniqueness
 		originalName := p.Name
 		counter := 1
@@ -364,7 +339,6 @@ func sanitizeAndDeduplicateNodesWithIR(nodes []schema.ProxyNode, ir *schema.Conf
 			p.Name = originalName + " " + strconv.Itoa(counter)
 		}
 		nameSet[p.Name] = true
-
 		cleanProxies = append(cleanProxies, p)
 	}
 	return cleanProxies
@@ -673,11 +647,9 @@ func IsLoopbackOrDeadlockDNS(addr string) bool {
 		host = h
 	}
 	host = strings.ToLower(strings.Trim(host, "[]"))
-
 	if host == "localhost" || host == "localhost.localdomain" || host == "0.0.0.0" || host == "::" {
 		return true
 	}
-
 	ip := net.ParseIP(host)
 	if ip != nil {
 		if ip.IsLoopback() || ip.IsUnspecified() {
@@ -722,7 +694,6 @@ func SanitizeDNS(dns *schema.DNSConfig) {
 	if dns == nil {
 		return
 	}
-
 	sanitizeList := func(list []string, defaultList []string, label string) []string {
 		clean := make([]string, 0, len(list))
 		for _, addr := range list {
@@ -741,7 +712,6 @@ func SanitizeDNS(dns *schema.DNSConfig) {
 		}
 		return clean
 	}
-
 	dns.DirectDNS = sanitizeList(dns.DirectDNS, []string{"223.5.5.5", "119.29.29.29"}, "DirectDNS")
 	dns.RemoteDNS = sanitizeList(dns.RemoteDNS, []string{"tls://1.1.1.1", "tls://8.8.8.8"}, "RemoteDNS")
 	dns.FallbackDNS = sanitizeList(dns.FallbackDNS, []string{"tls://1.1.1.1", "tls://8.8.8.8"}, "FallbackDNS")

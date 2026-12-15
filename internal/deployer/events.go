@@ -123,7 +123,6 @@ func (h *EventHub) Publish(ev Event) Event {
 		ev.Timestamp = time.Now().UTC()
 	}
 	ev.Message = h.scrubLocked(ev.Message)
-
 	idx := (h.head + h.count) % h.capacity
 	if h.count == h.capacity {
 		h.ring[h.head] = ev
@@ -132,7 +131,6 @@ func (h *EventHub) Publish(ev Event) Event {
 		h.ring[idx] = ev
 		h.count++
 	}
-
 	targets := make([]chan Event, 0, len(h.subs))
 	for _, sub := range h.subs {
 		if sub.jobID == "" || sub.jobID == ev.JobID {
@@ -140,7 +138,6 @@ func (h *EventHub) Publish(ev Event) Event {
 		}
 	}
 	h.mu.Unlock()
-
 	// 非阻塞投递，防止慢速断开的 HTTP 客户端拖死后台编排主协程
 	for _, ch := range targets {
 		select {
@@ -189,7 +186,6 @@ func (h *EventHub) Subscribe(jobID string, afterSeq uint64) (<-chan Event, []Eve
 		ch:    ch,
 	}
 	h.mu.Unlock()
-
 	unsubscribe := func() {
 		h.mu.Lock()
 		if s, ok := h.subs[subID]; ok {

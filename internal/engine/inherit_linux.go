@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/zyeyefyass/CubeX/internal/config"
@@ -14,9 +16,44 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// InheritMihomo attaches to an existing core without rendering or reloading its configuration.
-// The supervisor passes the read ends of the core's stdout and stderr as descriptors 4 and 5.
-func InheritMihomo(dir string, pid int) (*Manager, error) {
+func inheritedEngineSupported(eng schema.EngineType) bool {
+	return eng == schema.EngineMihomo || eng == schema.EngineSingbox
+}
+
+func inheritedBinaryName(eng schema.EngineType) string {
+	if schema.NormalizeEngineType(eng) == schema.EngineSingbox {
+		return "sing-box"
+	}
+	return "mihomo"
+}
+
+func inheritedBinaryPath(dir string, eng schema.EngineType) string {
+	name := inheritedBinaryName(eng)
+	env := "CUBEX_MIHOMO_BIN"
+	if schema.NormalizeEngineType(eng) == schema.EngineSingbox {
+		env = "CUBEX_SINGBOX_BIN"
+	}
+	if p := strings.TrimSpace(os.Getenv(env)); p != "" {
+		return p
+	}
+	candidates := []string{
+		filepath.Join(dir, "bin", name),
+		filepath.Join(dir, "bin", runtime.GOARCH, name),
+		filepath.Join(dir, name),
+		filepath.Join("/app/bin", name),
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err == nil {
+			return c
+		}
+	}
+	return candidates[0]
+}
+
+// InheritCore attaches to an existing Mihomo or sing-box core without rendering or
+// reloading its configuration. The supervisor passes the read ends of the core's
+// stdout and stderr as descriptors 4 and 5.
+func InheritCore(dir string, pid int) (*Manager, error) {
 	data, err := os.ReadFile(filepath.Join(config.ResolveStorageLayout(dir).DataDir, "config.ir.json"))
 	if err != nil {
 		return nil, err
@@ -25,8 +62,9 @@ func InheritMihomo(dir string, pid int) (*Manager, error) {
 	if err := json.Unmarshal(data, &ir); err != nil {
 		return nil, err
 	}
-	if ir.Meta.ActiveEngine != schema.EngineMihomo || pid <= 1 {
-		return nil, fmt.Errorf("handoff requires a live Mihomo configuration")
+	eng := schema.NormalizeEngineType(ir.Meta.ActiveEngine)
+	if !inheritedEngineSupported(eng) || pid <= 1 {
+		return nil, fmt.Errorf("handoff requires a live Mihomo or sing-box configuration")
 	}
 	fd, err := unix.PidfdOpen(pid, 0)
 	if err != nil {
@@ -38,10 +76,7 @@ func InheritMihomo(dir string, pid int) (*Manager, error) {
 		}
 	}()
 	root := fmt.Sprintf("/proc/%d", pid)
-	binary := os.Getenv("CUBEX_MIHOMO_BIN")
-	if binary == "" {
-		binary = filepath.Join(dir, "bin", "mihomo")
-	}
+	binary := inheritedBinaryPath(dir, eng)
 	want, err := os.Stat(binary)
 	if err != nil {
 		return nil, err
@@ -49,7 +84,7 @@ func InheritMihomo(dir string, pid int) (*Manager, error) {
 	actual, err := os.Stat(root + "/exe")
 	group, groupErr := unix.Getpgid(pid)
 	if err != nil || groupErr != nil || group != pid || !os.SameFile(actual, want) {
-		return nil, fmt.Errorf("unexpected Mihomo executable or process group")
+		return nil, fmt.Errorf("unexpected %s executable or process group", inheritedBinaryName(eng))
 	}
 	pipes := [2]*os.File{os.NewFile(4, "stdout"), os.NewFile(5, "stderr")}
 	for i, pipe := range pipes {
@@ -59,7 +94,7 @@ func InheritMihomo(dir string, pid int) (*Manager, error) {
 		writer, werr := os.Stat(fmt.Sprintf("%s/fd/%d", root, i+1))
 		if ferr != nil || flags&unix.O_ACCMODE != unix.O_RDONLY || rerr != nil || werr != nil ||
 			reader.Mode()&os.ModeNamedPipe == 0 || !os.SameFile(reader, writer) {
-			return nil, fmt.Errorf("wrong Mihomo log pipe %d", i+1)
+			return nil, fmt.Errorf("wrong core log pipe %d", i+1)
 		}
 	}
 	proc, err := os.FindProcess(pid)
@@ -67,12 +102,14 @@ func InheritMihomo(dir string, pid int) (*Manager, error) {
 		return nil, err
 	}
 	m := newManagerWithIR(dir, &ir, ir.Clone())
+	m.activeEngine = eng
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	done := make(chan struct{})
-	m.currentProc, m.procDone = proc, done
+	m.setCurrentProc(proc)
+	m.procDone = done
 	m.logPipes = pipes
-	if !m.probeCoreHealth(schema.EngineMihomo, time.Second) || proc.Signal(unix.Signal(0)) != nil {
+	if !m.probeCoreHealth(eng, time.Second) || proc.Signal(unix.Signal(0)) != nil {
 		close(m.stopCh)
 		return nil, fmt.Errorf("inherited core is not ready")
 	}
@@ -89,17 +126,27 @@ func InheritMihomo(dir string, pid int) (*Manager, error) {
 		}
 	})
 	m.coreReady.Store(true)
-	m.setLifecycleState(LifecycleRunning, "接管运行中的 Mihomo")
+	m.clearLastCoreError()
+	m.setLifecycleState(LifecycleRunning, "接管运行中的 "+inheritedBinaryName(eng))
 	return m, nil
+}
+
+// InheritMihomo is kept for callers/tests that only expect Mihomo handoff.
+func InheritMihomo(dir string, pid int) (*Manager, error) {
+	return InheritCore(dir, pid)
 }
 
 // ActivateInherited starts consumers only after the supervisor gives us ownership.
 func (m *Manager) ActivateInherited() {
 	m.startMonitoring()
+	m.mu.RLock()
+	eng := m.activeEngine
+	pid := int(m.corePID.Load())
+	m.mu.RUnlock()
 	for i, pipe := range m.logPipes {
 		netutil.SafeGo("InheritedLog", func() {
 			defer pipe.Close()
-			m.streamLogPipe(schema.EngineMihomo, []string{"stdout", "stderr"}[i], pipe)
+			m.streamLogPipeWithDiag(eng, []string{"stdout", "stderr"}[i], pipe, nil, pid)
 			// Keep the core writable even after a log line exceeds the scanner limit.
 			_, _ = io.Copy(io.Discard, pipe)
 		})
@@ -114,11 +161,11 @@ func (m *Manager) Handoff(transfer func(int, [2]*os.File) error) error {
 	}
 	m.mu.RLock()
 	proc, done, pipes := m.currentProc, m.procDone, m.logPipes
-	ready := !m.stopping && m.activeEngine == schema.EngineMihomo && m.coreReady.Load()
+	ready := !m.stopping && inheritedEngineSupported(m.activeEngine) && m.coreReady.Load()
 	m.mu.RUnlock()
 	if !ready || proc == nil || done == nil || pipes[0] == nil || pipes[1] == nil || proc.Signal(unix.Signal(0)) != nil {
 		m.switchMu.Unlock()
-		return fmt.Errorf("live Mihomo and log pipes required")
+		return fmt.Errorf("live core and log pipes required")
 	}
 	select {
 	case <-done:

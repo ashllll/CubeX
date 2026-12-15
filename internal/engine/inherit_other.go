@@ -6,6 +6,10 @@ import "errors"
 
 func (m *Manager) ActivateInherited() {}
 
+func InheritCore(string, int) (*Manager, error) {
+	return nil, errors.New("core handoff requires Linux")
+}
+
 func InheritMihomo(string, int) (*Manager, error) {
-	return nil, errors.New("Mihomo handoff requires Linux")
+	return InheritCore("", 0)
 }

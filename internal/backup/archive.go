@@ -59,13 +59,11 @@ func ExportConfigTarGz(rootDir string, w io.Writer) error {
 		return fmt.Errorf("output writer is nil")
 	}
 	dataDir := config.ResolveStorageLayout(rootDir).DataDir
-
 	gw, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
 	if err != nil {
 		return fmt.Errorf("init gzip writer: %w", err)
 	}
 	tw := tar.NewWriter(gw)
-
 	now := time.Now()
 	for _, name := range allowlistedConfigFiles {
 		srcPath := filepath.Join(dataDir, name)
@@ -81,7 +79,6 @@ func ExportConfigTarGz(rootDir string, w io.Writer) error {
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
-
 		payload := desensitizeConfigFile(name, raw)
 		hdr := &tar.Header{
 			Name:     name,
@@ -101,7 +98,6 @@ func ExportConfigTarGz(rootDir string, w io.Writer) error {
 			return fmt.Errorf("write tar body %s: %w", name, err)
 		}
 	}
-
 	if err := tw.Close(); err != nil {
 		_ = gw.Close()
 		return fmt.Errorf("close tar writer: %w", err)
@@ -191,7 +187,6 @@ func validateArchiveEntryName(rawName string, isDir bool) (string, error) {
 	if len(rawName) >= 2 && rawName[1] == ':' {
 		return "", fmt.Errorf("archive entry %q uses forbidden drive prefix", rawName)
 	}
-
 	trimmed := strings.TrimPrefix(rawName, "./")
 	if isDir {
 		trimmed = strings.TrimSuffix(trimmed, "/")
@@ -200,7 +195,6 @@ func validateArchiveEntryName(rawName string, isDir bool) (string, error) {
 		}
 		return "", fmt.Errorf("unexpected directory %q in backup archive", rawName)
 	}
-
 	for _, seg := range strings.Split(trimmed, "/") {
 		if seg == ".." {
 			return "", fmt.Errorf("archive entry %q contains path traversal", rawName)
@@ -214,7 +208,6 @@ func validateArchiveEntryName(rawName string, isDir bool) (string, error) {
 	if strings.Contains(cleaned, "/") {
 		return "", fmt.Errorf("archive entry %q has forbidden nested path", rawName)
 	}
-
 	lower := strings.ToLower(cleaned)
 	if strings.HasSuffix(lower, ".db") || strings.HasSuffix(lower, ".sqlite") || strings.HasSuffix(lower, ".sqlite3") || strings.HasSuffix(lower, ".log") {
 		return "", fmt.Errorf("archive entry %q is a forbidden runtime/database file", rawName)
@@ -234,19 +227,16 @@ func ImportConfigTarGz(rootDir string, r io.Reader, maxCompressedBytes int64) ([
 	if maxCompressedBytes <= 0 {
 		maxCompressedBytes = MaxBackupUploadBytes
 	}
-
 	limited := io.LimitReader(r, maxCompressedBytes+1)
 	gz, err := gzip.NewReader(limited)
 	if err != nil {
 		return nil, fmt.Errorf("invalid gzip stream: %w", err)
 	}
 	defer gz.Close()
-
 	tr := tar.NewReader(gz)
 	staged := make(map[string][]byte)
 	var totalBytes int64
 	entries := 0
-
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -255,12 +245,10 @@ func ImportConfigTarGz(rootDir string, r io.Reader, maxCompressedBytes int64) ([
 		if err != nil {
 			return nil, fmt.Errorf("invalid tar stream: %w", err)
 		}
-
 		entries++
 		if entries > maxBackupEntries {
 			return nil, fmt.Errorf("backup archive exceeds max entries limit (%d)", maxBackupEntries)
 		}
-
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			if _, err := validateArchiveEntryName(hdr.Name, true); err != nil {
@@ -275,7 +263,6 @@ func ImportConfigTarGz(rootDir string, r io.Reader, maxCompressedBytes int64) ([
 		default:
 			return nil, fmt.Errorf("unsupported tar entry type %d for %q", hdr.Typeflag, hdr.Name)
 		}
-
 		targetName, err := validateArchiveEntryName(hdr.Name, false)
 		if err != nil {
 			return nil, err
@@ -283,7 +270,6 @@ func ImportConfigTarGz(rootDir string, r io.Reader, maxCompressedBytes int64) ([
 		if hdr.Size < 0 || hdr.Size > maxBackupEntryBytes {
 			return nil, fmt.Errorf("archive entry %q exceeds size limit", hdr.Name)
 		}
-
 		payload, err := io.ReadAll(io.LimitReader(tr, maxBackupEntryBytes+1))
 		if err != nil {
 			return nil, fmt.Errorf("read entry %q: %w", hdr.Name, err)
@@ -295,7 +281,6 @@ func ImportConfigTarGz(rootDir string, r io.Reader, maxCompressedBytes int64) ([
 		if totalBytes > maxBackupTotalUncompressedBytes {
 			return nil, fmt.Errorf("backup archive exceeds total uncompressed limit")
 		}
-
 		if !json.Valid(payload) {
 			return nil, fmt.Errorf("archive entry %q contains invalid JSON", targetName)
 		}
@@ -304,31 +289,25 @@ func ImportConfigTarGz(rootDir string, r io.Reader, maxCompressedBytes int64) ([
 				return nil, fmt.Errorf("invalid config.ir.json schema: %w", err)
 			}
 		}
-
 		staged[targetName] = payload
 	}
-
 	if len(staged) == 0 {
 		return nil, fmt.Errorf("backup archive contains no restorable configuration files")
 	}
-
 	dataDir := config.ResolveStorageLayout(rootDir).DataDir
 	if err := os.MkdirAll(dataDir, 0700); err != nil {
 		return nil, fmt.Errorf("create data directory: %w", err)
 	}
-
 	restored := make([]string, 0, len(staged))
 	for name := range staged {
 		restored = append(restored, name)
 	}
 	sort.Strings(restored)
-
 	for _, name := range restored {
 		dest := filepath.Join(dataDir, name)
 		if err := schema.WriteFileAtomicSecure(dest, staged[name]); err != nil {
 			return nil, fmt.Errorf("write %s: %w", name, err)
 		}
 	}
-
 	return restored, nil
 }

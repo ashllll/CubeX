@@ -134,22 +134,18 @@ func AlignNodeAirportPrefixes(ir *ConfigIR) {
 	if ir == nil || len(ir.Proxies) == 0 {
 		return
 	}
-
 	subNameMap := make(map[string]string)
 	for _, sub := range ir.Subscriptions {
 		if sub.ID != "" && sub.Name != "" {
 			subNameMap[sub.ID] = sub.Name
 		}
 	}
-
 	renameMap := make(map[string]string)
-
 	for i := range ir.Proxies {
 		p := &ir.Proxies[i]
 		if p.Type == "direct" || p.Type == "block" || p.Type == "reject" {
 			continue
 		}
-
 		if p.SubID == "custom" || strings.HasPrefix(p.Name, "[自建]") || (p.SubID == "" && strings.Contains(strings.ToLower(p.Name), "自建")) {
 			if !strings.HasPrefix(p.Name, "[") {
 				oldName := p.Name
@@ -159,12 +155,10 @@ func AlignNodeAirportPrefixes(ir *ConfigIR) {
 			}
 			continue
 		}
-
 		airportName := ""
 		if p.SubID != "" && subNameMap[p.SubID] != "" {
 			airportName = subNameMap[p.SubID]
 		}
-
 		if airportName != "" {
 			prefix := fmt.Sprintf("[%s]", airportName)
 			if !strings.HasPrefix(p.Name, "[") {
@@ -175,11 +169,9 @@ func AlignNodeAirportPrefixes(ir *ConfigIR) {
 			}
 		}
 	}
-
 	if len(renameMap) == 0 {
 		return
 	}
-
 	// Also update groups referencing old node names
 	for gi := range ir.Groups {
 		g := &ir.Groups[gi]
@@ -199,15 +191,12 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 	if ir == nil {
 		return
 	}
-
 	// 0. Ensure standard DNS port is strictly 53 (never leak or divert to 1053)
 	if ir.Network.DNSPort == 0 || ir.Network.DNSPort == 1053 {
 		ir.Network.DNSPort = 53
 	}
-
 	// 1. Ensure all nodes have airport prefixes
 	AlignNodeAirportPrefixes(ir)
-
 	// Build map of disabled or exhausted subscriptions
 	disabledSubIDs := make(map[string]bool)
 	disabledSubPrefixes := make([]string, 0)
@@ -221,7 +210,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			}
 		}
 	}
-
 	isProxyDisabled := func(p *ProxyNode) bool {
 		if p.Disabled {
 			return true
@@ -236,7 +224,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		}
 		return false
 	}
-
 	isTagDisabled := func(tag string) bool {
 		for _, pfx := range disabledSubPrefixes {
 			if strings.HasPrefix(tag, pfx) {
@@ -245,13 +232,11 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		}
 		return false
 	}
-
 	// 1. Classify all proxies into regional buckets
 	regionNodes := make(map[string][]string)
 	for _, reg := range StandardRegions {
 		regionNodes[reg.ID] = make([]string, 0)
 	}
-
 	for _, p := range ir.Proxies {
 		if p.Type == "direct" || p.Type == "block" || p.Type == "reject" || isProxyDisabled(&p) {
 			continue
@@ -260,13 +245,11 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		if IsInformationalOrInvalidNode(name) {
 			continue
 		}
-
 		// Check if it's a manually added custom node
 		if p.SubID == "custom" || strings.HasPrefix(name, "[自建]") || (p.SubID == "" && strings.Contains(strings.ToLower(name), "自建")) {
 			regionNodes["CUSTOM"] = append(regionNodes["CUSTOM"], name)
 			continue
 		}
-
 		matched := false
 		for _, reg := range StandardRegions {
 			if reg.ID == "CUSTOM" || reg.ID == "OTHERS" {
@@ -290,21 +273,17 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			}
 		}
 	}
-
 	// Universal Health Tiering + Quality Sorting: healthy tested nodes first, STANDBY preserved, broken demoted
 	for regID, nList := range regionNodes {
 		SortNodeNamesByHealthAndQuality(nList, ir.Proxies)
 		regionNodes[regID] = nList
 	}
-
 	// Existing groups map for preserving selections and custom additions
 	existingMap := make(map[string]StrategyGroup)
 	for _, g := range ir.Groups {
 		existingMap[g.Name] = g
 	}
-
 	newGroups := make([]StrategyGroup, 0)
-
 	// Minimal core groups mode: keep only core domestic/overseas/fallback groups + user custom groups.
 	// Built-in & custom rules pointing to pruned groups safely resolve to 🌐 国外流量 / 🐟 漏网之鱼 at compile time.
 	if ir.Meta.MinimalGroups {
@@ -318,10 +297,8 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			}
 		}
 		SortNodeNamesByHealthAndQuality(concreteNodes, ir.Proxies)
-
 		overseasMembers := append([]string(nil), concreteNodes...)
 		overseasMembers = append(overseasMembers, "DIRECT")
-
 		domesticGrp := StrategyGroup{
 			Name:     "🎯 国内流量",
 			Type:     "select",
@@ -333,7 +310,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		if eg, ok := existingMap["🎯 国内流量"]; ok && eg.Now != "" && containsString(domesticGrp.Proxies, eg.Now) {
 			domesticGrp.Now = eg.Now
 		}
-
 		overseasNow := "DIRECT"
 		for _, m := range overseasMembers {
 			if m != "DIRECT" {
@@ -352,7 +328,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			Category: "business",
 			Icon:     "globe",
 		}
-
 		catchAllMembers := make([]string, 0, len(concreteNodes)+2)
 		catchAllMembers = append(catchAllMembers, "🌐 国外流量")
 		catchAllMembers = append(catchAllMembers, concreteNodes...)
@@ -369,7 +344,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			Category: "business",
 			Icon:     "fish",
 		}
-
 		// Keep automatic routes across subscription updates without racing DIRECT against proxies.
 		if g := existingMap[overseasGrp.Name]; g.Type == "urltest" {
 			g.Proxies, g.Now = concreteNodes, ""
@@ -414,9 +388,7 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		ir.Groups = newGroups
 		return
 	}
-
 	regionGroupMembers := make(map[string][]string, len(StandardRegions)*3)
-
 	// 3. Ensure all Regional Strategy Groups exist (Sorted: 地区自动 -> 地区故转 -> 地区容灾)
 	for _, reg := range StandardRegions {
 		nodes := regionNodes[reg.ID]
@@ -439,7 +411,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 				SortNodeNamesByHealthAndQuality(nodes, ir.Proxies)
 			}
 		}
-
 		// (1) 地区自动 (url-test 最优延迟)
 		autoGrp := StrategyGroup{
 			Name:      reg.AutoName,
@@ -456,7 +427,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		}
 		newGroups = append(newGroups, autoGrp)
 		regionGroupMembers[reg.AutoName] = autoGrp.Proxies
-
 		// (2) 地区故转 (fallback 顺位主备)
 		fallGrp := StrategyGroup{
 			Name:     reg.FallName,
@@ -472,7 +442,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		}
 		newGroups = append(newGroups, fallGrp)
 		regionGroupMembers[reg.FallName] = fallGrp.Proxies
-
 		// (3) 地区容灾 (disaster 跨区多活容灾兜底: 健康节点前置，明确失联/熔断节点下沉至容灾尾端)
 		disasterNodes := append([]string{}, nodes...)
 		if failoverRegions, ok := RegionalFailoverOrder[reg.ID]; ok {
@@ -505,7 +474,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		newGroups = append(newGroups, disasterGrp)
 		regionGroupMembers[reg.DisasterName] = disasterGrp.Proxies
 	}
-
 	// 4. Ensure Business Routing Groups exist (Order: 地区自动, 地区故转, 地区容灾)
 	allRegionalCandidateProxies := make([]string, 0)
 	for _, reg := range StandardRegions {
@@ -524,7 +492,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 	SortNodeNamesByHealthAndQuality(concreteNodes, ir.Proxies)
 	allRegionalCandidateProxies = append(allRegionalCandidateProxies, concreteNodes...)
 	allRegionalCandidateProxies = append(allRegionalCandidateProxies, "DIRECT")
-
 	groupContainsHKOrMO := func(groupName string) bool {
 		members, ok := regionGroupMembers[groupName]
 		if !ok {
@@ -537,7 +504,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		}
 		return false
 	}
-
 	isAIOrSensitiveGroup := func(name string) bool {
 		lower := strings.ToLower(name)
 		return strings.Contains(lower, "ai") || strings.Contains(lower, "gemini") ||
@@ -545,24 +511,20 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			strings.Contains(lower, "claude") || strings.Contains(lower, "chatgpt") ||
 			strings.Contains(lower, "tiktok")
 	}
-
 	for _, bg := range StandardBusinessGroups {
 		candidates := append([]string{}, allRegionalCandidateProxies...)
-
 		// 严格合规隔离与专属优化：AI与敏感服务 (Gemini / Antigravity / OpenAI / Claude / TikTok)
 		// 严格禁止中国大陆、中国香港、中国澳门出站，并优先将专线与流媒体/AI解锁节点前置
 		if isAIOrSensitiveGroup(bg.Name) {
 			aiCandidates := make([]string, 0, len(candidates))
 			aiSpecialNodes := make([]string, 0)
 			otherNodes := make([]string, 0)
-
 			// Preferred low-latency AI regions
 			preferredAIRegions := []string{
 				"🇸🇬 新加坡自动", "🇯🇵 日本自动", "🇹🇼 台湾自动", "🇺🇸 美国自动", "🇰🇷 韩国自动",
 				"🇸🇬 新加坡故转", "🇯🇵 日本故转", "🇹🇼 台湾故转", "🇺🇸 美国故转",
 				"🇸🇬 新加坡容灾", "🇯🇵 日本容灾", "🇹🇼 台湾容灾", "🇺🇸 美国容灾",
 			}
-
 			for _, c := range candidates {
 				if containsHKOrMONodeName(c) || c == "DIRECT" || c == "REJECT" || c == "block" {
 					continue
@@ -573,12 +535,10 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 					continue
 				}
 				cLower := strings.ToLower(c)
-
 				// Check if it's one of the preferred dynamic groups
 				if containsString(preferredAIRegions, c) {
 					continue // Will be added in priority order below
 				}
-
 				// Check if it's an explicit AI/Streaming certified node
 				if strings.Contains(cLower, "ai") || strings.Contains(cLower, "openai") ||
 					strings.Contains(cLower, "claude") || strings.Contains(cLower, "chatgpt") ||
@@ -588,7 +548,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 					otherNodes = append(otherNodes, c)
 				}
 			}
-
 			for _, pref := range preferredAIRegions {
 				if containsString(candidates, pref) {
 					aiCandidates = append(aiCandidates, pref)
@@ -596,12 +555,10 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			}
 			aiCandidates = append(aiCandidates, aiSpecialNodes...)
 			aiCandidates = append(aiCandidates, otherNodes...)
-
 			if len(aiCandidates) > 0 {
 				candidates = aiCandidates
 			}
 		}
-
 		hasNativeNodes := func(groupName string) bool {
 			if groupName == "" || groupName == "DIRECT" || groupName == "REJECT" || groupName == "block" {
 				return false
@@ -613,7 +570,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			}
 			return true
 		}
-
 		pickPreferredDefault := func(prefs []string) string {
 			// Pass 1: strictly choose preferred regional auto group that owns real native nodes
 			for _, pref := range prefs {
@@ -638,7 +594,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			}
 			return candidates[0]
 		}
-
 		defaultNow := candidates[0]
 		if bg.Name == "Apple 服务" || bg.Name == "Microsoft" || bg.Name == "🎯 国内流量" {
 			defaultNow = "DIRECT"
@@ -651,7 +606,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			// All other foreign groups (🌐 国外流量, 🐟 漏网之鱼, Telegram, Twitter, GitHub, etc.)
 			defaultNow = pickPreferredDefault([]string{"🇭🇰 香港自动", "🇯🇵 日本自动", "🇸🇬 新加坡自动", "🇹🇼 台湾自动", "🇺🇸 美国自动", "🏠 自建自动", "🌐 其它自动"})
 		}
-
 		bizGrp := StrategyGroup{
 			Name:     bg.Name,
 			Type:     "select",
@@ -661,12 +615,10 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			Icon:     bg.Icon,
 			IsCustom: false,
 		}
-
 		validCandidateMap := make(map[string]bool)
 		for _, c := range candidates {
 			validCandidateMap[c] = true
 		}
-
 		if eg, exists := existingMap[bg.Name]; exists {
 			if eg.Now != "" && containsString(candidates, eg.Now) && !isTagDisabled(eg.Now) && !IsInformationalOrInvalidNode(eg.Now) {
 				if eg.Now == "DIRECT" && bg.Name != "Apple 服务" && bg.Name != "Microsoft" && bg.Name != "🎯 国内流量" {
@@ -704,7 +656,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		}
 		newGroups = append(newGroups, bizGrp)
 	}
-
 	// 5. Preserve user custom-added business groups (filter out corrupt or placeholder names)
 	for _, g := range ir.Groups {
 		if g.IsCustom {
@@ -729,7 +680,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 					}
 				}
 			}
-
 			// Dynamic multi-keyword filtering (OR / AND / ALL logic + optional ExcludeKeywords)
 			if len(g.FilterKeywords) > 0 || len(g.ExcludeKeywords) > 0 || g.FilterRegex != "" {
 				matchedNodes := FilterNodesByKeywordsWithExclude(ir.Proxies, g.FilterKeywords, g.ExcludeKeywords, g.FilterLogic, g.FilterRegex)
@@ -743,7 +693,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 					g.Now = g.Proxies[0]
 				}
 			}
-
 			// Strict compliance: if custom group is AI or TikTok, filter out HK, MO, and DIRECT outbounds
 			if isAIOrSensitiveGroup(g.Name) {
 				filteredProxies := make([]string, 0, len(g.Proxies))
@@ -775,7 +724,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			}
 		}
 	}
-
 	normalizeURLTestGroups(newGroups)
 	ir.Groups = newGroups
 }
@@ -816,15 +764,12 @@ func ExtractRegionStats(ir *ConfigIR) []RegionStat {
 	if ir == nil {
 		return nil
 	}
-
 	SyncAllStrategyGroups(ir)
-
 	stats := make([]RegionStat, 0, len(StandardRegions))
 	groupMap := make(map[string]StrategyGroup)
 	for _, g := range ir.Groups {
 		groupMap[g.Name] = g
 	}
-
 	for _, reg := range StandardRegions {
 		autoGrp := groupMap[reg.AutoName]
 		nodes := make([]string, 0)
@@ -833,7 +778,6 @@ func ExtractRegionStats(ir *ConfigIR) []RegionStat {
 				nodes = append(nodes, p)
 			}
 		}
-
 		stat := RegionStat{
 			ID:            reg.ID,
 			Name:          reg.Name,
@@ -846,13 +790,11 @@ func ExtractRegionStats(ir *ConfigIR) []RegionStat {
 			DisasterGroup: reg.DisasterName,
 			NodeNames:     nodes,
 		}
-
 		if stat.ActiveNode == "" && len(nodes) > 0 {
 			stat.ActiveNode = nodes[0]
 		}
 		stats = append(stats, stat)
 	}
-
 	return stats
 }
 
@@ -1042,7 +984,6 @@ func SortNodeNamesByHealthAndQuality(names []string, proxies []ProxyNode) {
 			proxyMap[proxies[i].Name] = &proxies[i]
 		}
 	}
-
 	concreteCount := 0
 	brokenConcreteCount := 0
 	for _, name := range names {
@@ -1059,7 +1000,6 @@ func SortNodeNamesByHealthAndQuality(names []string, proxies []ProxyNode) {
 	}
 	// All-dead exemption: when every concrete candidate is broken, sort by quality score only and preserve all nodes.
 	allBrokenExempt := concreteCount > 0 && brokenConcreteCount == concreteCount
-
 	sort.SliceStable(names, func(i, j int) bool {
 		ni, nj := names[i], names[j]
 		di := strings.EqualFold(ni, "DIRECT") || strings.EqualFold(ni, "REJECT")
@@ -1153,10 +1093,8 @@ func FilterNodesByKeywordsWithExclude(proxies []ProxyNode, keywords, excludeKeyw
 	if strings.TrimSpace(regexStr) != "" {
 		compiledRegex, _ = regexp.Compile(strings.TrimSpace(regexStr))
 	}
-
 	baseMatched := make([]string, 0)
 	seen := make(map[string]bool)
-
 	for _, p := range proxies {
 		pType := strings.ToLower(p.Type)
 		if pType == "direct" || pType == "block" || pType == "reject" || p.Name == "" {
@@ -1189,23 +1127,19 @@ func FilterNodesByKeywordsWithExclude(proxies []ProxyNode, keywords, excludeKeyw
 		} else {
 			matched = true
 		}
-
 		if matched && compiledRegex != nil {
 			if !compiledRegex.MatchString(p.Name) {
 				matched = false
 			}
 		}
-
 		if matched && !seen[p.Name] {
 			seen[p.Name] = true
 			baseMatched = append(baseMatched, p.Name)
 		}
 	}
-
 	if len(cleanExcludes) == 0 || len(baseMatched) == 0 {
 		return baseMatched
 	}
-
 	filtered := make([]string, 0, len(baseMatched))
 	for _, name := range baseMatched {
 		lowerName := strings.ToLower(name)

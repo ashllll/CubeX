@@ -96,7 +96,6 @@ func (c *Client) Probe() (*SystemInfo, error) {
 	if info, err := c.probeViaUbus(); err == nil && info != nil {
 		return info, nil
 	}
-
 	// 2. Fallback to SSH
 	return c.probeViaSSH()
 }
@@ -105,12 +104,10 @@ func (c *Client) probeViaUbus() (*SystemInfo, error) {
 	if err := c.ensureUbusSession(); err != nil {
 		return nil, err
 	}
-
 	res, err := c.callUbus("system", "info", map[string]any{})
 	if err != nil {
 		return nil, err
 	}
-
 	var sysData struct {
 		Hostname string `json:"hostname"`
 		Model    string `json:"model"`
@@ -126,11 +123,9 @@ func (c *Client) probeViaUbus() (*SystemInfo, error) {
 			Free  uint64 `json:"free"`
 		} `json:"memory"`
 	}
-
 	if err := json.Unmarshal(res, &sysData); err != nil {
 		return nil, err
 	}
-
 	fwVer := "firewall4"
 	// Check if firewall service is firewall3 or 4
 	if fwRes, err := c.callUbus("uci", "get", map[string]any{"config": "firewall"}); err == nil && len(fwRes) > 0 {
@@ -138,7 +133,6 @@ func (c *Client) probeViaUbus() (*SystemInfo, error) {
 			fwVer = "firewall3"
 		}
 	}
-
 	info := &SystemInfo{
 		Hostname:      sysData.Hostname,
 		Model:         sysData.Model,
@@ -160,10 +154,8 @@ func (c *Client) ensureUbusSession() error {
 		return nil
 	}
 	c.mu.Unlock()
-
 	c.authMu.Lock()
 	defer c.authMu.Unlock()
-
 	c.mu.Lock()
 	if c.ubusSID != "" {
 		c.mu.Unlock()
@@ -174,7 +166,6 @@ func (c *Client) ensureUbusSession() error {
 	baseURL := c.getBaseURL()
 	client := c.httpClient
 	c.mu.Unlock()
-
 	payload := UbusRequest{
 		JSONRPC: "2.0",
 		ID:      1,
@@ -189,23 +180,19 @@ func (c *Client) ensureUbusSession() error {
 			},
 		},
 	}
-
 	b, _ := json.Marshal(payload)
 	resp, err := client.Post(baseURL, "application/json", bytes.NewReader(b))
 	if err != nil {
 		return fmt.Errorf("ubus connect error: %w", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("ubus HTTP %d", resp.StatusCode)
 	}
-
 	var ubusResp UbusResponse
 	if err := json.NewDecoder(resp.Body).Decode(&ubusResp); err != nil {
 		return fmt.Errorf("ubus decode error: %w", err)
 	}
-
 	var arr []any
 	if err := json.Unmarshal(ubusResp.Result, &arr); err == nil && len(arr) >= 2 {
 		if code, ok := arr[0].(float64); ok && code == 0 {
@@ -219,7 +206,6 @@ func (c *Client) ensureUbusSession() error {
 			}
 		}
 	}
-
 	return fmt.Errorf("ubus login invalid credentials or unsupported")
 }
 
@@ -228,7 +214,6 @@ func (c *Client) callUbus(obj, method string, params map[string]any) ([]byte, er
 		c.mu.Lock()
 		sid := c.ubusSID
 		c.mu.Unlock()
-
 		if sid == "" {
 			if err := c.ensureUbusSession(); err != nil {
 				return nil, err
@@ -237,14 +222,12 @@ func (c *Client) callUbus(obj, method string, params map[string]any) ([]byte, er
 			sid = c.ubusSID
 			c.mu.Unlock()
 		}
-
 		payload := UbusRequest{
 			JSONRPC: "2.0",
 			ID:      2,
 			Method:  "call",
 			Params:  []any{sid, obj, method, params},
 		}
-
 		b, _ := json.Marshal(payload)
 		resp, err := c.httpClient.Post(c.getBaseURL(), "application/json", bytes.NewReader(b))
 		if err != nil {
@@ -254,7 +237,6 @@ func (c *Client) callUbus(obj, method string, params map[string]any) ([]byte, er
 		decErr := json.NewDecoder(resp.Body).Decode(&ubusResp)
 		statusCode := resp.StatusCode
 		resp.Body.Close()
-
 		if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
 			c.mu.Lock()
 			if c.ubusSID == sid {
@@ -266,7 +248,6 @@ func (c *Client) callUbus(obj, method string, params map[string]any) ([]byte, er
 		if decErr != nil {
 			return nil, decErr
 		}
-
 		var arr []any
 		if err := json.Unmarshal(ubusResp.Result, &arr); err == nil && len(arr) >= 1 {
 			if code, ok := arr[0].(float64); ok {
@@ -285,10 +266,8 @@ func (c *Client) callUbus(obj, method string, params map[string]any) ([]byte, er
 				}
 			}
 		}
-
 		return nil, fmt.Errorf("ubus call %s.%s failed: %s", obj, method, string(ubusResp.Result))
 	}
-
 	return nil, fmt.Errorf("ubus call %s.%s failed: session expired", obj, method)
 }
 
@@ -298,7 +277,6 @@ func (c *Client) runSSHCommand(cmd string) (string, error) {
 	if c.cfg.Port > 0 && c.cfg.Port != 80 && c.cfg.Port != 443 {
 		sshPort = c.cfg.Port
 	}
-
 	kiAttempts := 0
 	sshConfig := &ssh.ClientConfig{
 		User: c.cfg.User,
@@ -322,20 +300,17 @@ func (c *Client) runSSHCommand(cmd string) (string, error) {
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         5 * time.Second,
 	}
-
 	addr := net.JoinHostPort(c.cfg.Host, fmt.Sprintf("%d", sshPort))
 	client, err := ssh.Dial("tcp", addr, sshConfig)
 	if err != nil {
 		return "", fmt.Errorf("ssh dial to OpenWrt (%s) failed: %w", addr, err)
 	}
 	defer client.Close()
-
 	session, err := client.NewSession()
 	if err != nil {
 		return "", fmt.Errorf("new ssh session failed: %w", err)
 	}
 	defer session.Close()
-
 	type cmdResult struct {
 		out []byte
 		err error
@@ -345,7 +320,6 @@ func (c *Client) runSSHCommand(cmd string) (string, error) {
 		out, err := session.CombinedOutput(cmd)
 		ch <- cmdResult{out: out, err: err}
 	}()
-
 	select {
 	case res := <-ch:
 		if res.err != nil {
@@ -391,12 +365,10 @@ fi
 	if err != nil {
 		return nil, fmt.Errorf("SSH probe error: %w", err)
 	}
-
 	parts := strings.Split(out, "---SPLIT---")
 	if len(parts) < 1 {
 		return nil, fmt.Errorf("invalid response from host")
 	}
-
 	lower0 := strings.ToLower(parts[0])
 	boardJSON := ""
 	if len(parts) >= 6 {
@@ -410,16 +382,13 @@ fi
 		strings.Contains(lowerCombined, "qwrt") ||
 		strings.Contains(lowerCombined, "x-wrt")
 	hasUCI := strings.Contains(parts[0], "CUBEX_HAS_UCI=1")
-
 	if !hasKnownDistro && !hasUCI {
 		return nil, fmt.Errorf("target host is not an OpenWrt system")
 	}
-
 	info := &SystemInfo{
 		Release:     "OpenWrt",
 		FirewallVer: "firewall4",
 	}
-
 	if boardJSON != "" {
 		var board struct {
 			Release struct {
@@ -462,7 +431,6 @@ fi
 			info.FirewallVer = "firewall3"
 		}
 	}
-
 	return info, nil
 }
 
@@ -498,19 +466,16 @@ else
     echo "FLOW_OFF"
 fi
 `, cubexIP)
-
 	out, err := c.runSSHCommand(script)
 	if err != nil {
 		return false, false, "", fmt.Errorf("读取 OpenWrt 路由与 DHCP 状态失败: %w", err)
 	}
-
 	if strings.Contains(out, "ROUTE_OK") {
 		hasRoute = true
 	}
 	if strings.Contains(out, "DNS_OK") {
 		hasDNS = true
 	}
-
 	msgParts := []string{}
 	if hasRoute {
 		msgParts = append(msgParts, "Fake-IP 回指 198.18.0.0/15 就绪")
@@ -528,7 +493,6 @@ fi
 		msgParts = append(msgParts, "流量加速未注入豁免(待自愈)")
 	}
 	details = strings.Join(msgParts, " · ")
-
 	return hasRoute, hasDNS, details, nil
 }
 
@@ -539,7 +503,6 @@ func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 	if cubexIP == "" || parsedIP == nil || parsedIP.To4() == nil || parsedIP.IsLoopback() {
 		return nil, fmt.Errorf("invalid cubexIP: %q", cubexIP)
 	}
-
 	script := fmt.Sprintf(`
 set -e
 # 1. Fake-IP 198.18.0.0/15 Return Route via CubeX Gateway (Instant Kernel Route + UCI Boot Persist)
@@ -719,12 +682,10 @@ chmod +x /etc/init.d/cubex-watchdog
 /etc/init.d/cubex-watchdog enable >/dev/null 2>&1 || true
 /etc/init.d/cubex-watchdog restart >/dev/null 2>&1 || true
 `, cubexIP)
-
 	out, err := c.runSSHCommand(script)
 	if err != nil {
 		return nil, fmt.Errorf("ApplyBypass failed on OpenWrt: %w (%s)", err, out)
 	}
-
 	logs := []string{
 		fmt.Sprintf("✓ [OpenWrt] 已在 UCI network 写入 Fake-IP 回指路由: 198.18.0.0/15 via %s (dev lan)", cubexIP),
 		fmt.Sprintf("✓ [OpenWrt] 已在 UCI dhcp 注入 DHCP Option 6: 全局 DNS 引导至 %s", cubexIP),
@@ -841,12 +802,10 @@ fi
 	if err != nil {
 		return nil, fmt.Errorf("ApplyFirewall failed on OpenWrt: %w (%s)", err, out)
 	}
-
 	fwMode := "firewall4 (nftables)"
 	if strings.Contains(out, "FW_MODE:firewall3") {
 		fwMode = "firewall3 (iptables)"
 	}
-
 	logs := []string{
 		"✓ [OpenWrt] 开启系统内核网络转发 (net.ipv4.ip_forward = 1)",
 		"✓ [OpenWrt] 关闭反向路径过滤 (rp_filter = 0)，防止非对称路由回包丢弃",
@@ -905,7 +864,6 @@ func (c *Client) ApplyIPv6Hardening() ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ApplyIPv6Hardening failed on OpenWrt: %w (%s)", err, out)
 	}
-
 	logs := []string{
 		"✓ [OpenWrt] 已微创锁定 odhcpd 运营商 DNS 广播 (ra_dns=0, dns_service=0，未改动原有 RA/DHCPv6 工作模式)",
 		"✓ [OpenWrt] 已对无 dhcp.lan 或未安装 odhcpd 环境启用优雅容错，不中断部署流程",
@@ -925,7 +883,6 @@ func (c *Client) RemoveBypass(backupDNS string) ([]string, error) {
 		}
 		restoreDNS = fmt.Sprintf("uci add_list dhcp.lan.dhcp_option='6,%s'", trimmed)
 	}
-
 	script := fmt.Sprintf(`
 set -e
 # 1. Stop & remove procd watchdog
@@ -1020,12 +977,10 @@ uci commit dhcp 2>/dev/null || true
 /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
 /etc/init.d/firewall reload >/dev/null 2>&1 || true
 `, restoreDNS)
-
 	out, err := c.runSSHCommand(script)
 	if err != nil {
 		return nil, fmt.Errorf("RemoveBypass failed on OpenWrt: %w (%s)", err, out)
 	}
-
 	return []string{
 		"✓ [OpenWrt] 已停止并卸载 cubex-watchdog 守护脚本与 procd 服务",
 		"✓ [OpenWrt] 已清理 UCI network/firewall/mwan3 全部 CubeX 策略与 nftables 豁免文件",

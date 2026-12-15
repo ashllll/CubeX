@@ -58,12 +58,10 @@ func (s *PrecompressedFileServer) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	upath := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 	if upath == "" || upath == "." {
 		upath = "index.html"
 	}
-
 	// 1. 设定准确的 Content-Type 与缓存策略（带 Hash 的 assets 强缓存 1 年，index.html 禁缓存）
 	ext := filepath.Ext(upath)
 	if ctype := resolveBuiltinMimeType(ext); ctype != "" {
@@ -76,14 +74,11 @@ func (s *PrecompressedFileServer) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		w.Header().Set("Pragma", "no-cache")
 		w.Header().Set("Expires", "0")
 	}
-
 	acceptsGzip := strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")
-
 	// 2. 优先查找预压缩的 .gz 文件（0 CPU 压缩开销直接透传）
 	if gzFile, err := s.fsys.Open(upath + ".gz"); err == nil {
 		defer gzFile.Close()
 		w.Header().Set("Vary", "Accept-Encoding")
-
 		if acceptsGzip {
 			w.Header().Set("Content-Encoding", "gzip")
 			if r.Method == http.MethodHead {
@@ -93,7 +88,6 @@ func (s *PrecompressedFileServer) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			_, _ = io.Copy(w, gzFile)
 			return
 		}
-
 		// 兼容极少数不支持 gzip 的客户端：流式解压输出
 		gzReader, err := gzip.NewReader(gzFile)
 		if err == nil {
@@ -102,7 +96,6 @@ func (s *PrecompressedFileServer) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-
 	// 3. 回退查找未压缩原文件（如小图标、字体等）
 	if rawFile, err := s.fsys.Open(upath); err == nil {
 		defer rawFile.Close()
@@ -115,13 +108,11 @@ func (s *PrecompressedFileServer) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-
 	// 4. SPA 前端路由兜底回退至 index.html.gz 或 index.html
 	if upath != "index.html" {
 		r.URL.Path = "/index.html"
 		s.ServeHTTP(w, r)
 		return
 	}
-
 	http.NotFound(w, r)
 }

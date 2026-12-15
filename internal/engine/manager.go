@@ -81,7 +81,6 @@ func shouldEmitCorePipeLine(pipeType, cleanLine string) (emit bool, suppressed i
 	now := time.Now()
 	corePipeMu.Lock()
 	defer corePipeMu.Unlock()
-
 	if entry, ok := corePipeDedupMap[sig]; ok {
 		if now.Sub(entry.lastEmit) < corePipeThrottleWindow {
 			entry.suppressed++
@@ -92,7 +91,6 @@ func shouldEmitCorePipeLine(pipeType, cleanLine string) (emit bool, suppressed i
 		entry.suppressed = 0
 		return true, sup
 	}
-
 	if len(corePipeDedupMap) >= corePipeThrottleMaxCap {
 		for k, e := range corePipeDedupMap {
 			if now.Sub(e.lastEmit) >= corePipeThrottleWindow || len(corePipeDedupMap) >= corePipeThrottleMaxCap {
@@ -193,41 +191,25 @@ type LogFunc func(level, module, msg string)
 
 type Manager struct {
 	switchMu sync.Mutex
-
 	mu sync.RWMutex
-
 	cbMu sync.RWMutex
-
 	ir *schema.ConfigIR
-
 	lastKnownGoodIR *schema.ConfigIR
-
 	workDir string
-
 	activeEngine schema.EngineType
-
 	currentProc *os.Process
-	logPipes [2]*os.File
-
+	corePID     atomic.Int64
+	logPipes    [2]*os.File
 	procDone chan struct{}
-
 	clashAPI string
-
 	httpClient *http.Client
-
 	lastResult *SwitchResult
-
 	statusCh chan schema.EngineType
-
 	stopping bool
-
 	crashCount int
-
 	logCallback LogFunc
-
 	dryRunCache     sync.Map
 	dryRunCacheSize atomic.Int32
-
 	precompiledConfig      map[schema.EngineType][]byte
 	precompiledMu          sync.RWMutex
 	irVersion              atomic.Uint64
@@ -238,9 +220,8 @@ type Manager struct {
 	switchingGraceDeadline atomic.Int64
 	coreReady              atomic.Bool
 	bootedAt               time.Time
-	stopCh chan struct{}
-	stopOnce sync.Once
-
+	stopCh                 chan struct{}
+	stopOnce               sync.Once
 	faultMu             sync.Mutex
 	circuitBroken       bool
 	circuitBrokenReason string
@@ -255,17 +236,14 @@ type Manager struct {
 	onAllCoresDown      func(reason string)
 	onUpstreamStall     func(active schema.EngineType, detail string)
 	onCoreLogLine       func(eng schema.EngineType, rawLine string)
-
 	diagLogOnce sync.Once
 	diagLogger  *boundedDiagLogger
-
 	lifecycleMu        sync.RWMutex
 	lifecycleState     CoreLifecycleState
 	lifecycleDetail    string
 	lifecycleUpdatedAt time.Time
 	lifecycleSeq       uint64
 	lifecycleHistory   []CoreLifecycleState
-
 	// v10.0.9 Make-Before-Break 双槽零断流与前置分派状态
 	mbbMu          sync.Mutex
 	frontDisp      *FrontDispatcher
@@ -278,67 +256,38 @@ type Manager struct {
 // NewManager creates a dual-engine manager.
 
 func NewManager(workDir string, initialIR *schema.ConfigIR) *Manager {
-
 	if initialIR == nil {
-
 		initialIR = schema.NewDefaultIR()
-
 	}
-
 	layout := config.ResolveStorageLayout(workDir)
 	_ = os.MkdirAll(layout.DataDir, 0700)
 	_ = os.MkdirAll(layout.EtcDir, 0700)
-
 	irFile := filepath.Join(layout.DataDir, "config.ir.json")
 	goodFile := filepath.Join(layout.DataDir, "config.last-known-good.json")
-
 	var loaded bool
 	var bootLKG *schema.ConfigIR
-
 	if data, err := os.ReadFile(irFile); err == nil {
-
 		var savedIR schema.ConfigIR
-
 		if uErr := json.Unmarshal(data, &savedIR); uErr == nil {
-
 			// Clean up any corrupted groups from old files
-
 			cleanGroups := make([]schema.StrategyGroup, 0, len(savedIR.Groups))
-
 			for _, g := range savedIR.Groups {
-
 				if strings.Contains(g.Name, "??") || strings.Contains(g.Name, "\ufffd") || strings.HasSuffix(g.Name, "手动") || g.Policy == "manual" {
-
 					continue
-
 				}
-
 				cleanGroups = append(cleanGroups, g)
-
 			}
-
 			savedIR.Groups = cleanGroups
-
 			initialIR = &savedIR
-
 			loaded = true
-
 		} else {
-
 			log.Printf("⚠️ [Engine] Failed to parse config.ir.json (%v); backing up corrupt file", uErr)
-
 			corruptPath := fmt.Sprintf("%s.corrupt.%d", irFile, time.Now().Unix())
-
 			_ = os.Rename(irFile, corruptPath)
-
 		}
-
 	} else if !os.IsNotExist(err) {
-
 		log.Printf("⚠️ [Engine] Failed to read config.ir.json (%v)", err)
-
 	}
-
 	// Load or fallback to last-known-good snapshot
 	if gData, gErr := os.ReadFile(goodFile); gErr == nil {
 		var goodIR schema.ConfigIR
@@ -354,19 +303,14 @@ func NewManager(workDir string, initialIR *schema.ConfigIR) *Manager {
 			log.Printf("⚠️ [Engine] Failed to parse last-known-good snapshot (%v)", uErr)
 		}
 	}
-
 	initialIR.NormalizeDefaults()
 	schema.SyncAllStrategyGroups(initialIR)
 	if bootLKG == nil {
 		bootLKG = initialIR.Clone()
 	}
-
 	if cleanData, err := json.MarshalIndent(initialIR, "", "  "); err == nil {
-
 		_ = schema.WriteFileAtomicSecure(irFile, cleanData)
-
 	}
-
 	mgr := newManagerWithIR(workDir, initialIR, bootLKG)
 	mgr.startMonitoring()
 	return mgr
@@ -375,19 +319,12 @@ func NewManager(workDir string, initialIR *schema.ConfigIR) *Manager {
 func newManagerWithIR(workDir string, initialIR, bootLKG *schema.ConfigIR) *Manager {
 	apiAddr := config.ResolveClashAPIBase(initialIR.Network.ClashAPIPort)
 	now := time.Now()
-
 	mgr := &Manager{
-
 		ir: initialIR.Clone(),
-
 		lastKnownGoodIR: bootLKG,
-
 		workDir: workDir,
-
 		activeEngine: initialIR.Meta.ActiveEngine,
-
 		clashAPI: apiAddr,
-
 		httpClient: &http.Client{
 			Timeout: 2 * time.Second,
 			Transport: &http.Transport{
@@ -397,7 +334,6 @@ func newManagerWithIR(workDir string, initialIR, bootLKG *schema.ConfigIR) *Mana
 				DisableKeepAlives:   false,
 			},
 		},
-
 		statusCh:           make(chan schema.EngineType, 10),
 		precompiledConfig:  make(map[schema.EngineType][]byte),
 		bootedAt:           now,
@@ -407,8 +343,23 @@ func newManagerWithIR(workDir string, initialIR, bootLKG *schema.ConfigIR) *Mana
 		lifecycleUpdatedAt: now,
 		lifecycleHistory:   []CoreLifecycleState{LifecycleStopped},
 	}
-
 	return mgr
+}
+
+func (m *Manager) setCurrentProc(proc *os.Process) {
+	m.currentProc = proc
+	if proc == nil {
+		m.corePID.Store(0)
+	} else {
+		m.corePID.Store(int64(proc.Pid))
+	}
+}
+
+func (m *Manager) clearLastCoreError() {
+	m.faultMu.Lock()
+	m.lastCoreError = ""
+	m.recentStderr = nil
+	m.faultMu.Unlock()
 }
 
 func (mgr *Manager) startMonitoring() {
@@ -493,7 +444,6 @@ func (m *Manager) GetLifecycleSnapshot() LifecycleSnapshot {
 	seq := m.lifecycleSeq
 	hist := append([]CoreLifecycleState(nil), m.lifecycleHistory...)
 	m.lifecycleMu.RUnlock()
-
 	if st == "" {
 		m.faultMu.Lock()
 		broken := m.circuitBroken
@@ -665,12 +615,10 @@ func (m *Manager) prewarmStandbyVersion(targetVer uint64) {
 	if ir == nil {
 		return
 	}
-
 	// Initial version guard before expensive compilation
 	if m.irVersion.Load() != targetVer {
 		return
 	}
-
 	var sb, mh []byte
 	var err error
 	if eng == schema.EngineMihomo {
@@ -678,7 +626,6 @@ func (m *Manager) prewarmStandbyVersion(targetVer uint64) {
 	} else {
 		mh, err = compiler.BuildMihomo(ir)
 	}
-
 	m.precompiledMu.Lock()
 	// Guard against ABA write-back race condition: if irVersion mutated or switch/stop started, discard stale compilation
 	if m.irVersion.Load() != targetVer || m.switching.Load() || m.stoppingFlag.Load() {
@@ -700,73 +647,46 @@ func (m *Manager) prewarmStandbyVersion(targetVer uint64) {
 // GetActiveEngine returns the currently active persona.
 
 func (m *Manager) GetActiveEngine() schema.EngineType {
-
 	m.mu.RLock()
-
 	defer m.mu.RUnlock()
-
 	return m.activeEngine
-
 }
 
 // SetLogCallback registers the receiver for real-time engine and core logs.
 
 func (m *Manager) SetLogCallback(fn LogFunc) {
-
 	m.cbMu.Lock()
-
 	defer m.cbMu.Unlock()
-
 	m.logCallback = fn
-
 }
 
 func (m *Manager) log(level, module, msg string) {
-
 	m.cbMu.RLock()
-
 	cb := m.logCallback
-
 	m.cbMu.RUnlock()
-
 	if cb != nil {
-
 		cb(level, module, msg)
-
 	}
-
 }
 
 // GetCurrentProcPID returns the OS PID of the running core process, or 0.
 
 func (m *Manager) GetCurrentProcPID() int {
-
 	m.mu.RLock()
-
 	defer m.mu.RUnlock()
-
 	if m.currentProc != nil {
-
 		return m.currentProc.Pid
-
 	}
-
 	return 0
-
 }
 
 // GetCoreMemoryRSS returns the live real-time resident set size (RSS in MB) of the active engine process.
 
 func (m *Manager) GetCoreMemoryRSS() float64 {
-
 	m.mu.RLock()
-
 	proc := m.currentProc
-
 	eng := m.activeEngine
-
 	m.mu.RUnlock()
-
 	if proc != nil && proc.Pid > 0 && runtime.GOOS == "linux" {
 		statusPath := fmt.Sprintf("/proc/%d/status", proc.Pid)
 		if data, err := os.ReadFile(statusPath); err == nil {
@@ -798,7 +718,6 @@ func (m *Manager) GetCoreMemoryRSS() float64 {
 			}
 		}
 	}
-
 	// Fallback estimate if /proc is not available or before process starts
 	if eng == schema.EngineMihomo {
 		return 36.5
@@ -809,13 +728,9 @@ func (m *Manager) GetCoreMemoryRSS() float64 {
 // GetLastResult returns the telemetry of the most recent switch.
 
 func (m *Manager) GetLastResult() *SwitchResult {
-
 	m.mu.RLock()
-
 	defer m.mu.RUnlock()
-
 	return m.lastResult
-
 }
 
 // GetIR returns a reference to the active IR config.
@@ -841,13 +756,9 @@ func (m *Manager) snapshotNetMeta() (clashAPI, clashSecret, tunIface string) {
 
 // GetIR returns a defensive deep copy of the configuration IR to prevent caller data races.
 func (m *Manager) GetIR() *schema.ConfigIR {
-
 	m.mu.RLock()
-
 	defer m.mu.RUnlock()
-
 	return m.ir.Clone()
-
 }
 
 // IRVersion returns the monotonic IR revision used by read-side caches.
@@ -863,7 +774,6 @@ func (m *Manager) UpdateIRWithErr(newIR *schema.ConfigIR) error {
 	if newIR == nil {
 		return fmt.Errorf("cannot update engine with nil ConfigIR")
 	}
-
 	m.mu.Lock()
 	cloned := newIR.Clone()
 	if cloned.Meta.ActiveEngine == "" && m.activeEngine != "" {
@@ -885,7 +795,6 @@ func (m *Manager) UpdateIRWithErr(newIR *schema.ConfigIR) error {
 	m.precompiledConfig = make(map[schema.EngineType][]byte)
 	m.precompiledMu.Unlock()
 	m.mu.Unlock()
-
 	netutil.SafeGo("PrewarmStandbyVersion", func() {
 		m.prewarmStandbyVersion(curVer)
 	})
@@ -929,7 +838,6 @@ func (m *Manager) snapshotClashStateLocked() map[string]string {
 
 func (m *Manager) snapshotClashStateWithMeta(clashAPI, clashSecret string, groups []schema.StrategyGroup) map[string]string {
 	snapshot := make(map[string]string)
-
 	if clashAPI != "" {
 		apiClient := clashapi.NewClient(clashAPI, clashSecret, m.httpClient)
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
@@ -947,7 +855,6 @@ func (m *Manager) snapshotClashStateWithMeta(clashAPI, clashSecret string, group
 			}
 		}
 	}
-
 	// Fallback / merge with IR defaults if any group is missing in snapshot
 	for _, g := range groups {
 		if g.Type == "urltest" || g.Type == "url-test" {
@@ -960,7 +867,6 @@ func (m *Manager) snapshotClashStateWithMeta(clashAPI, clashSecret string, group
 			snapshot[g.Name] = g.Now
 		}
 	}
-
 	return snapshot
 }
 
@@ -978,89 +884,57 @@ func (m *Manager) restoreClashStateWithMeta(clashAPI, clashSecret string, snapsh
 	if len(snapshot) == 0 || clashAPI == "" {
 		return 0
 	}
-
 	apiClient := clashapi.NewClient(clashAPI, clashSecret, m.httpClient)
-
 	var wg sync.WaitGroup
 	var restoredCount atomic.Int64
 	sem := make(chan struct{}, 40)
-
 	for groupName, targetNode := range snapshot {
 		if groupName == "" || targetNode == "" {
 			continue
 		}
-
 		wg.Add(1)
 		sem <- struct{}{}
-
 		grp, node := groupName, targetNode
 		netutil.SafeGo("RestoreClashGroup", func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-
 			ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 			defer cancel()
-
 			if err := apiClient.SwitchProxy(ctx, grp, node); err == nil {
 				restoredCount.Add(1)
 			}
 		})
 	}
-
 	wg.Wait()
 	return int(restoredCount.Load())
 }
 
 func (m *Manager) findBinary(binName string) string {
-
 	if runtime.GOOS == "windows" {
-
 		candidates := []string{
-
 			filepath.Join(m.workDir, "bin", binName+".exe"),
-
 			filepath.Join(m.workDir, "bin", "windows", binName+".exe"),
-
 			filepath.Join(m.workDir, binName+".exe"),
 		}
-
 		for _, c := range candidates {
-
 			if _, err := os.Stat(c); err == nil {
-
 				return c
-
 			}
-
 		}
-
 		return binName + ".exe"
-
 	}
-
 	candidates := []string{
-
 		filepath.Join(m.workDir, "bin", binName),
-
 		filepath.Join(m.workDir, "bin", runtime.GOARCH, binName),
-
 		filepath.Join(m.workDir, binName),
-
 		filepath.Join("/app/bin", binName),
 	}
-
 	for _, c := range candidates {
-
 		if _, err := os.Stat(c); err == nil {
-
 			return c
-
 		}
-
 	}
-
 	return binName
-
 }
 
 func getAdaptiveEngineMemoryLimits() (gomemlimit string, gogc string) {
@@ -1071,11 +945,9 @@ func getAdaptiveEngineMemoryLimits() (gomemlimit string, gogc string) {
 		}
 		return "GOMEMLIMIT=" + customLimit, "GOGC=" + gc
 	}
-
 	totalMb := perf.DetectTotalRAMMb()
 	limitMb := 64
 	gc := 100
-
 	if totalMb <= 256 {
 		limitMb = 48 // 256M low-mem container/router: 48MiB profile
 		gc = 50
@@ -1083,26 +955,17 @@ func getAdaptiveEngineMemoryLimits() (gomemlimit string, gogc string) {
 		limitMb = 64 // Standard PVE/NAS/RouterOS: 64MiB golden balance sweetspot
 		gc = 100
 	}
-
 	return fmt.Sprintf("GOMEMLIMIT=%dMiB", limitMb), fmt.Sprintf("GOGC=%d", gc)
 }
 
 func (m *Manager) buildCmd(eng schema.EngineType, binPath, etcDir, configPath string) *exec.Cmd {
-
 	var cmd *exec.Cmd
-
 	if eng == schema.EngineMihomo {
-
 		cmd = exec.Command(binPath, "-d", etcDir, "-f", configPath)
-
 	} else {
-
 		cmd = exec.Command(binPath, "run", "-c", configPath, "-D", etcDir)
-
 		cmd.Dir = etcDir
-
 	}
-
 	// High-Performance Go Runtime & GC tuning:
 	// Adaptive GOMEMLIMIT ensures tight memory ceiling on routers and containers,
 	// with dynamic GOGC for prompt garbage reclamation of network packets and TLS buffers.
@@ -1113,113 +976,67 @@ func (m *Manager) buildCmd(eng schema.EngineType, binPath, etcDir, configPath st
 		"GODEBUG=madvdontneed=1",
 		"ENABLE_DEPRECATED_OUTBOUND_DNS_RULE_ITEM=true",
 	)
-
 	// Configure Linux process group isolation and parent death cleanup
 	configureSysProcAttr(cmd)
-
 	return cmd
-
 }
 
 func (m *Manager) streamLogPipe(eng schema.EngineType, pipeType string, r io.Reader) {
-	m.streamLogPipeWithDiag(eng, pipeType, r, nil)
+	m.streamLogPipeWithDiag(eng, pipeType, r, nil, 0)
 }
 
-func (m *Manager) streamLogPipeWithDiag(eng schema.EngineType, pipeType string, r io.Reader, procDiag *coreProcDiag) {
-
+func (m *Manager) streamLogPipeWithDiag(eng schema.EngineType, pipeType string, r io.Reader, procDiag *coreProcDiag, ownerPID int) {
 	scanner := bufio.NewScanner(r)
-
 	buf := make([]byte, 64*1024)
-
 	scanner.Buffer(buf, 64*1024)
-
 	module := "SINGBOX"
-
 	if eng == schema.EngineMihomo {
-
 		module = "MIHOMO"
-
 	}
-
 	type dedupEntry struct {
-		lastSeen time.Time
+		lastSeen   time.Time
 		suppressed int
 	}
 	const dedupWindow = 3 * time.Second
 	dedupMap := make(map[string]*dedupEntry, 16)
-
 	for scanner.Scan() {
-
 		line := strings.TrimSpace(scanner.Text())
-
 		if line == "" {
-
 			continue
-
 		}
-
 		cleanLine := ansiStripRegex.ReplaceAllString(line, "")
 		if procDiag != nil {
 			procDiag.record(pipeType, cleanLine)
 		}
-		m.captureCoreOutput(pipeType, cleanLine)
-
+		m.captureCoreOutputFrom(ownerPID, pipeType, cleanLine)
 		level := "INFO"
-
 		lower := strings.ToLower(cleanLine)
-
 		// Benign socket cancellation & routine external network timeouts, client aborts,
-
 		// connection resets, or container interface monitor events that should be categorized as DEBUG
-
 		isBenign := strings.Contains(lower, "operation was canceled") ||
-
 			strings.Contains(lower, "context canceled") ||
-
 			strings.Contains(lower, "context deadline exceeded") ||
-
 			strings.Contains(lower, "i/o timeout") ||
-
 			strings.Contains(lower, "use of closed network connection") ||
-
 			strings.Contains(lower, "connection reset by peer") ||
-
 			strings.Contains(lower, "broken pipe") ||
-
 			strings.Contains(lower, "missing fakeip record") ||
-
 			strings.Contains(lower, "endpoint not connected") ||
-
 			strings.Contains(lower, "software caused connection abort") ||
-
 			strings.Contains(lower, "connection refused") ||
-
 			strings.Contains(lower, "connection download closed") ||
-
 			strings.Contains(lower, "connection upload closed") ||
-
 			strings.Contains(lower, "network is unreachable") ||
-
 			strings.Contains(lower, "no route to host") ||
-
 			strings.Contains(lower, "default interface changed by monitor") ||
-
 			strings.Contains(lower, "tunsetoffload") ||
-
 			strings.Contains(lower, "enable offload") ||
-
 			strings.Contains(lower, "tls: first record does not look like a tls handshake")
-
 		isLifecycleInfo := strings.Contains(lower, "shutting down") ||
-
 			strings.Contains(lower, "shutdown complete") ||
-
 			strings.Contains(lower, "service stopped") ||
-
 			strings.Contains(lower, "service reload") ||
-
 			strings.Contains(lower, "graceful shutdown")
-
 		isStartupListeningInfo := strings.Contains(lower, "listening at:") ||
 			strings.Contains(lower, "listening on ") ||
 			strings.Contains(lower, "tun adapter listening") ||
@@ -1228,9 +1045,7 @@ func (m *Manager) streamLogPipeWithDiag(eng schema.EngineType, pipeType string, 
 			strings.Contains(lower, "mixed(http+socks) proxy listening") ||
 			strings.Contains(lower, "tproxy server listening") ||
 			strings.Contains(lower, "redir server listening")
-
 		isExplicitInfo := strings.Contains(lower, "level=info") || strings.Contains(lower, " info ")
-
 		isDNSDiagRelevant := isDNSDiagRelevantLine(lower)
 		isNodeHandshakeFailure := strings.Contains(lower, "hysteria") ||
 			strings.Contains(lower, "quic") ||
@@ -1248,13 +1063,11 @@ func (m *Manager) streamLogPipeWithDiag(eng schema.EngineType, pipeType string, 
 			strings.Contains(lower, "authenticate")
 		isRaceCanceled := (strings.Contains(lower, "context canceled") ||
 			strings.Contains(lower, "operation was canceled")) && !isRealFailure
-
 		isHealthCheckWarn := strings.Contains(lower, "activate health check") ||
 			(strings.Contains(lower, "failed multiple times") && strings.Contains(lower, "health check"))
 		isRoutineNodeDialTimeout := (strings.Contains(lower, "[tcp] dial ") || strings.Contains(lower, "[udp] dial ")) &&
 			!isDNSDiagRelevant && !isNodeHandshakeFailure &&
 			(strings.Contains(lower, "i/o timeout") || strings.Contains(lower, "context deadline exceeded"))
-
 		if isRaceCanceled {
 			continue
 		}
@@ -1279,11 +1092,9 @@ func (m *Manager) streamLogPipeWithDiag(eng schema.EngineType, pipeType string, 
 		} else if strings.Contains(lower, "debug") {
 			level = "DEBUG"
 		}
-
 		if ((isDNSDiagRelevant || isNodeHandshakeFailure) && level != "INFO") || level == "ERROR" {
 			m.writeDiagLog(level, module, cleanLine)
 		}
-
 		if emit, suppressed := shouldEmitCorePipeLine(pipeType, cleanLine); emit {
 			if pipeType == "stderr" {
 				if suppressed > 0 {
@@ -1299,51 +1110,28 @@ func (m *Manager) streamLogPipeWithDiag(eng schema.EngineType, pipeType string, 
 				}
 			}
 		}
-
 		// Strip redundant timestamp & level prefix from sing-box lines
-
 		displayMsg := cleanLine
-
 		if strings.HasPrefix(displayMsg, "+") && len(displayMsg) > 26 {
-
 			displayMsg = strings.TrimSpace(displayMsg[26:])
-
 		}
-
 		for _, pfx := range []string{"WARN ", "ERROR ", "INFO ", "DEBUG ", "FATAL ", "WARN: ", "ERROR: ", "INFO: ", "DEBUG: "} {
-
 			if strings.HasPrefix(strings.ToUpper(displayMsg), pfx) {
-
 				displayMsg = strings.TrimSpace(displayMsg[len(pfx):])
-
 				break
-
 			}
-
 		}
-
 		// Clean Mihomo logfmt envelope: time="..." level=... msg="..."
-
 		if eng == schema.EngineMihomo && strings.Contains(displayMsg, "msg=\"") {
-
 			if idx := strings.Index(displayMsg, "msg=\""); idx != -1 {
-
 				mPart := displayMsg[idx+5:]
-
 				if endIdx := strings.LastIndex(mPart, "\""); endIdx != -1 {
-
 					displayMsg = mPart[:endIdx]
-
 				} else {
-
 					displayMsg = mPart
-
 				}
-
 			}
-
 		}
-
 		// 3-second burst deduplication for identical WARN/ERROR core lines (prevents 16x health-check spam)
 		if level == "WARN" || level == "ERROR" {
 			now := time.Now()
@@ -1367,11 +1155,8 @@ func (m *Manager) streamLogPipeWithDiag(eng schema.EngineType, pipeType string, 
 			}
 			dedupMap[dedupKey] = &dedupEntry{lastSeen: now}
 		}
-
 		m.log(level, module, displayMsg)
-
 	}
-
 }
 
 const procIPv4ForwardPath = "/proc/sys/net/ipv4/ip_forward"
@@ -1450,63 +1235,39 @@ func (m *Manager) startEngineProcess(eng schema.EngineType, cmd *exec.Cmd) (*syn
 func (m *Manager) startEngineProcessWithDiag(eng schema.EngineType, cmd *exec.Cmd, procDiag *coreProcDiag) (*sync.WaitGroup, error) {
 	// Best-effort non-blocking IPv4 forwarding self-heal before launching any proxy core.
 	m.ensureIPv4ForwardBeforeStart()
-
 	stdoutPipe, err := cmd.StdoutPipe()
-
 	if err != nil {
-
 		cmd.Stdout = os.Stdout
-
 	}
-
 	stderrPipe, err2 := cmd.StderrPipe()
-
 	if err2 != nil {
-
 		cmd.Stderr = os.Stderr
-
 	}
-
 	if err := cmd.Start(); err != nil {
-
 		return nil, err
-
 	}
-
 	m.logPipes[0], _ = stdoutPipe.(*os.File)
 	m.logPipes[1], _ = stderrPipe.(*os.File)
+	ownerPID := 0
+	if cmd.Process != nil {
+		ownerPID = cmd.Process.Pid
+	}
 	var pipeWG sync.WaitGroup
-
 	if stdoutPipe != nil {
-
 		pipeWG.Add(1)
-
 		netutil.SafeGo("EngineStdoutPipe", func() {
-
 			defer pipeWG.Done()
-
-			m.streamLogPipeWithDiag(eng, "stdout", stdoutPipe, procDiag)
-
+			m.streamLogPipeWithDiag(eng, "stdout", stdoutPipe, procDiag, ownerPID)
 		})
-
 	}
-
 	if stderrPipe != nil {
-
 		pipeWG.Add(1)
-
 		netutil.SafeGo("EngineStderrPipe", func() {
-
 			defer pipeWG.Done()
-
-			m.streamLogPipeWithDiag(eng, "stderr", stderrPipe, procDiag)
-
+			m.streamLogPipeWithDiag(eng, "stderr", stderrPipe, procDiag, ownerPID)
 		})
-
 	}
-
 	return &pipeWG, nil
-
 }
 
 func (m *Manager) waitEngineProcess(eng schema.EngineType, cmd *exec.Cmd, pipeWG *sync.WaitGroup, done chan struct{}) {
@@ -1546,37 +1307,21 @@ func (m *Manager) waitEngineProcess(eng schema.EngineType, cmd *exec.Cmd, pipeWG
 }
 
 func (m *Manager) dryRunCheck(eng schema.EngineType, binPath, etcDir, configPath string) error {
-
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-
 	defer cancel()
-
 	var testCmd *exec.Cmd
-
 	if eng == schema.EngineMihomo {
-
 		testCmd = exec.CommandContext(ctx, binPath, "-t", "-d", etcDir, "-f", configPath)
-
 	} else {
-
 		testCmd = exec.CommandContext(ctx, binPath, "check", "-c", configPath, "-D", etcDir)
-
 		testCmd.Dir = etcDir
-
 	}
-
 	out, err := testCmd.CombinedOutput()
-
 	outStr := strings.TrimSpace(string(out))
-
 	engTag := "MIHOMO"
-
 	if eng == schema.EngineSingbox {
-
 		engTag = "SINGBOX"
-
 	}
-
 	if err != nil {
 		coreLine := ExtractDryRunErrorLine(outStr)
 		if coreLine == "" {
@@ -1584,23 +1329,14 @@ func (m *Manager) dryRunCheck(eng schema.EngineType, binPath, etcDir, configPath
 		}
 		m.log("ERROR", engTag, fmt.Sprintf("内核预检失败: %s (%v)", coreLine, err))
 		m.writeDiagLog("ERROR", engTag, fmt.Sprintf("内核预检失败: %s (%v)", coreLine, err))
-
 		return fmt.Errorf("%s dry-run failed: %s (%w)", eng, coreLine, err)
-
 	}
-
 	if outStr != "" {
-
 		m.log("INFO", engTag, fmt.Sprintf("内核预检通过: %s", outStr))
-
 	} else {
-
 		m.log("INFO", engTag, "内核配置预检通过: 语法与规则校验合规")
-
 	}
-
 	return nil
-
 }
 
 func isTCPPortFree(port int) bool {
@@ -1653,7 +1389,6 @@ func (m *Manager) Stop() {
 	m.stoppingFlag.Store(true)
 	m.switchMu.Lock()
 	defer m.switchMu.Unlock()
-
 	m.mu.Lock()
 	m.stopping = true
 	m.switchSeq.Add(1)
@@ -1675,7 +1410,6 @@ func (m *Manager) Stop() {
 	m.setLifecycleState(LifecycleStopped, "已停止")
 	m.reclaimOSMemory()
 	m.mu.Unlock()
-
 	m.stopOnce.Do(func() {
 		if m.stopCh != nil {
 			close(m.stopCh)
@@ -1692,19 +1426,16 @@ func (m *Manager) stopCurrentCoreWithGrace(target schema.EngineType, gracePeriod
 	if m.currentProc == nil || m.currentProc.Pid <= 0 {
 		return
 	}
-
 	pid := m.currentProc.Pid
 	done := m.procDone
 	procBin := "sing-box"
 	if target == schema.EngineMihomo || string(target) == "mihomo" {
 		procBin = "mihomo"
 	}
-
 	defer func() {
-		m.currentProc = nil
+		m.setCurrentProc(nil)
 		m.procDone = nil
 	}()
-
 	// If already done, return
 	if done != nil {
 		select {
@@ -1714,19 +1445,14 @@ func (m *Manager) stopCurrentCoreWithGrace(target schema.EngineType, gracePeriod
 		default:
 		}
 	}
-
 	log.Printf("🛑 [Engine] Stopping active core (PID %d, grace %v)...", pid, gracePeriod)
-
 	// Step 1: Send SIGTERM to process group
 	_ = signalProcessGroup(pid, syscall.SIGTERM)
-
 	if done == nil {
 		return
 	}
-
 	timer := time.NewTimer(gracePeriod)
 	defer timer.Stop()
-
 	select {
 	case <-done:
 		// Clean exit: kernel exit_files() automatically closed sockets and destroyed tun
@@ -1771,14 +1497,12 @@ func (m *Manager) probeCoreHealthForWithPorts(proc *os.Process, procDone <-chan 
 	deadline := time.Now().Add(maxWait)
 	backoff := 5 * time.Millisecond
 	maxBackoff := 30 * time.Millisecond
-
 	baseURL := strings.TrimRight(strings.TrimSpace(clashAPI), "/")
 	if baseURL == "" {
 		baseURL = "http://" + config.ResolveClashAPIAddr(0)
 	} else if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
 		baseURL = "http://" + baseURL
 	}
-
 	probeClient := &http.Client{
 		Timeout: 120 * time.Millisecond,
 		Transport: &http.Transport{
@@ -1786,12 +1510,10 @@ func (m *Manager) probeCoreHealthForWithPorts(proc *os.Process, procDone <-chan 
 		},
 	}
 	defer probeClient.CloseIdleConnections()
-
 	for time.Now().Before(deadline) {
 		if proc == nil {
 			return false
 		}
-
 		// Fail-fast if process exited prematurely
 		if procDone != nil {
 			select {
@@ -1801,7 +1523,6 @@ func (m *Manager) probeCoreHealthForWithPorts(proc *os.Process, procDone <-chan 
 			default:
 			}
 		}
-
 		// Verify Clash API HTTP server responds (prevents false positives on raw TCP port blockers)
 		req, reqErr := http.NewRequest(http.MethodGet, baseURL+"/version", nil)
 		if reqErr == nil {
@@ -1812,7 +1533,6 @@ func (m *Manager) probeCoreHealthForWithPorts(proc *os.Process, procDone <-chan 
 			if err == nil && resp != nil {
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
-
 				// Also verify MixedPort dataplane listener when configured
 				mixedReady := true
 				if mixedPort > 0 && mixedPort <= 65535 {
@@ -1835,7 +1555,6 @@ func (m *Manager) probeCoreHealthForWithPorts(proc *os.Process, procDone <-chan 
 				}
 			}
 		}
-
 		time.Sleep(backoff)
 		if backoff < maxBackoff {
 			backoff = backoff * 3 / 2
@@ -1844,7 +1563,6 @@ func (m *Manager) probeCoreHealthForWithPorts(proc *os.Process, procDone <-chan 
 			}
 		}
 	}
-
 	return false
 }
 
@@ -1862,7 +1580,6 @@ func (m *Manager) prewarmEngineAssets(binPath, cfgPath string, srsPaths []string
 		_, _ = io.CopyBuffer(io.Discard, f, buf)
 		_ = f.Close()
 	}
-
 	warmFile(binPath)
 	warmFile(cfgPath)
 	for _, p := range srsPaths {
@@ -1880,7 +1597,6 @@ func (m *Manager) rollback(eng schema.EngineType, etcDir string, snapshot map[st
 	if eng == "" {
 		return false
 	}
-
 	m.setLifecycleState(LifecycleRollingBack, fmt.Sprintf("异常回退至上一可用核心 %s", eng))
 	log.Printf("🛡️ [Engine] Initiating emergency self-healing rollback to %s...", eng)
 	if strings.TrimSpace(etcDir) == "" {
@@ -1888,25 +1604,21 @@ func (m *Manager) rollback(eng schema.EngineType, etcDir string, snapshot map[st
 	}
 	_ = os.MkdirAll(etcDir, 0700)
 	lkgIR := m.resolveLastKnownGoodIRLocked()
-
 	waitPorts := collectCorePorts(m.ir, lkgIR)
 	if len(waitPorts) > 0 && !m.waitForPortsRelease(waitPorts, 1500*time.Millisecond) {
 		log.Printf("⚠️ [Engine] Timeout waiting for ports %v release before rollback to %s", waitPorts, eng)
 	}
-
 	layout := m.storageLayout()
 	if strings.TrimSpace(etcDir) == "" {
 		etcDir = layout.EtcDir
 	}
 	_ = os.MkdirAll(etcDir, 0700)
-
 	binName := "mihomo"
 	configFile := "config.yaml"
 	if eng == schema.EngineSingbox {
 		binName = "sing-box"
 		configFile = "config.json"
 	}
-
 	binPath := m.findBinary(binName)
 	configPath := filepath.Join(etcDir, configFile)
 	if len(prevConfig) > 0 {
@@ -1931,31 +1643,27 @@ func (m *Manager) rollback(eng schema.EngineType, etcDir string, snapshot map[st
 			}
 		}
 	}
-
 	if lkgIR != nil && lkgIR.Network.ClashAPIPort > 0 {
 		m.clashAPI = config.ResolveClashAPIBase(lkgIR.Network.ClashAPIPort)
 	}
-
 	cmd := m.buildCmd(eng, binPath, etcDir, configPath)
 	pipeWG, err := m.startEngineProcess(eng, cmd)
 	if err != nil {
 		log.Printf("🚨 [Engine] Critical: rollback to %s failed: %v", eng, err)
 		return false
 	}
-
-	m.currentProc = cmd.Process
+	m.setCurrentProc(cmd.Process)
 	done := make(chan struct{})
 	m.procDone = done
 	log.Printf("🛡️ [Engine] Rollback process for %s started with PID %d", eng, cmd.Process.Pid)
-
 	netutil.SafeGo("WaitRollbackEngine", func() {
 		m.waitEngineProcess(eng, cmd, pipeWG, done)
 	})
-
 	if m.probeCoreHealth(eng, 3*time.Second) {
 		m.restoreIRFromLKGLocked(layout, eng, snapshot)
 		m.activeEngine = eng
 		m.coreReady.Store(true)
+		m.clearLastCoreError()
 		clashAPI := m.clashAPI
 		clashSecret := ""
 		if lkgIR != nil {
@@ -1968,7 +1676,6 @@ func (m *Manager) rollback(eng schema.EngineType, etcDir string, snapshot map[st
 		log.Printf("✅ [Engine] Self-healing rollback to %s succeeded! Network & LKG IR preserved.", eng)
 		return true
 	}
-
 	log.Printf("🚨 [Engine] Critical: rollback process %s failed health probe; stopping orphaned rollback process", eng)
 	m.stopCurrentCore(binName)
 	if len(waitPorts) > 0 {
@@ -1981,7 +1688,7 @@ func (m *Manager) rollback(eng schema.EngineType, etcDir string, snapshot map[st
 func (m *Manager) markAllCoresDownLocked(reason string) func() {
 	m.coreReady.Store(false)
 	m.activeEngine = ""
-	m.currentProc = nil
+	m.setCurrentProc(nil)
 	m.procDone = nil
 	m.setLifecycleState(LifecycleDegraded, reason)
 	m.log("ERROR", "ENGINE", fmt.Sprintf("🚨 双核均启动/回滚失败，触发保底直通逃生: %s", reason))
@@ -2013,10 +1720,8 @@ func (m *Manager) isSwitchEpochActive(epoch uint64, target schema.EngineType) bo
 
 func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) {
 	target = schema.NormalizeEngineType(target)
-
 	m.switchMu.Lock()
 	defer m.switchMu.Unlock()
-
 	m.mu.Lock()
 	if m.stopping || m.stoppingFlag.Load() {
 		fromEng := m.activeEngine
@@ -2031,7 +1736,6 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		}
 		return res, fmt.Errorf("engine manager is stopping")
 	}
-
 	if target == "" {
 		if m.activeEngine != "" {
 			target = schema.NormalizeEngineType(m.activeEngine)
@@ -2043,25 +1747,17 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 			target = schema.EngineSingbox
 		}
 	}
-
 	switchEpoch := m.switchSeq.Add(1)
 	m.switching.Store(true)
 	// Set 1500ms grace window for /healthz/dataplane and Supervisor to prevent false alarms during active switch
 	m.switchingGraceDeadline.Store(time.Now().Add(1500 * time.Millisecond).UnixNano())
-
 	startTime := time.Now()
-
 	fromEngine := m.activeEngine
-
 	res := &SwitchResult{
-
 		FromEngine: fromEngine,
-
 		ToEngine: target,
-
 		Timestamp: startTime,
 	}
-
 	var notifyFailure func()
 	defer func() {
 		m.switching.Store(false)
@@ -2076,27 +1772,22 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 			notifyFailure()
 		}
 	}()
-
 	if fromEngine != "" && m.currentProc != nil {
 		m.setLifecycleState(LifecycleSwitching, fmt.Sprintf("%s -> %s", fromEngine, target))
 	}
-
 	if fromEngine == target {
 		m.log("INFO", "ENGINE", fmt.Sprintf("执行核心配置热重载: %s (配置同步与连接平滑保持)", target))
 	} else {
 		m.log("INFO", "ENGINE", fmt.Sprintf("发起双核热切换: %s ➔ %s (Zero-Downtime 平滑容灾)", fromEngine, target))
 	}
-
 	layout := m.storageLayout()
 	etcDir := layout.EtcDir
 	_ = os.MkdirAll(etcDir, 0700)
 	_ = os.MkdirAll(layout.DataDir, 0700)
-
 	// Step 1: Snapshot active selections (lock already held by SwitchEngine)
 	t0 := time.Now()
 	snapshot := m.snapshotClashStateLocked()
 	dSnapshot := time.Since(t0).Milliseconds()
-
 	abortBeforeStop := func(errMsg string, cause error) (*SwitchResult, error) {
 		if fromEngine != "" && m.currentProc != nil && m.coreReady.Load() {
 			m.setLifecycleState(LifecycleRollingBack, errMsg)
@@ -2112,7 +1803,6 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		m.lastResult = res
 		return res, cause
 	}
-
 	// Synchronize snapshot selections into IR so new engine defaults directly to active nodes
 	if m.ir != nil && len(snapshot) > 0 {
 		for i := range m.ir.Groups {
@@ -2121,19 +1811,16 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 			}
 		}
 	}
-
 	// v10.0.9 Make-Before-Break 双槽零断流快车道（Linux 下前置分派器成功接管 :53/:7890/:9090 时自动启用）
 	if m.ensureFrontDispatcher(m.ir) {
 		return m.switchEngineMBBLocked(target, fromEngine, switchEpoch, startTime, layout, etcDir, snapshot, dSnapshot, res)
 	}
-
 	// Step 2: Compile target config (checking pre-compiled standby cache first)
 	m.setLifecycleState(LifecycleRendering, fmt.Sprintf("编译渲染 %s 配置与规则集", target))
 	tCompStart := time.Now()
 	var configData []byte
 	var configFileName string
 	var binName string
-
 	if target == schema.EngineMihomo {
 		configFileName = "config.yaml"
 		binName = "mihomo"
@@ -2141,12 +1828,10 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		configFileName = "config.json"
 		binName = "sing-box"
 	}
-
 	m.precompiledMu.Lock()
 	cachedData := m.precompiledConfig[target]
 	delete(m.precompiledConfig, target)
 	m.precompiledMu.Unlock()
-
 	if len(cachedData) > 0 {
 		configData = cachedData
 		m.log("INFO", "ENGINE", fmt.Sprintf("⚡ 目标内核配置预编译极速命中 (0ms): %s", target))
@@ -2164,7 +1849,6 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		configData = compiled
 	}
 	dCompile := time.Since(tCompStart).Milliseconds()
-
 	// Persist target config (save previous config bytes for rollback)
 	tWriteStart := time.Now()
 	targetConfigPath := filepath.Join(etcDir, configFileName)
@@ -2183,14 +1867,11 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 			_ = os.Remove(targetConfigPath)
 		}
 	}
-
 	if err := schema.WriteFileAtomicSecure(targetConfigPath, configData); err != nil {
 		return abortBeforeStop("failed to write config: "+err.Error(), err)
 	}
 	dWrite := time.Since(tWriteStart).Milliseconds()
-
 	binPath := m.findBinary(binName)
-
 	// Step 2.2: Pre-flight port range & /dev/net/tun availability check before launching core
 	m.setLifecycleState(LifecycleValidating, fmt.Sprintf("校验 %s 配置语法与运行环境", target))
 	if portErr := validateIRNetworkPorts(m.ir); portErr != nil {
@@ -2205,7 +1886,6 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		m.log("ERROR", "ENGINE", fmt.Sprintf("❌ 启动前 TUN 设备预检失败 (%s): %s", target, tunReason))
 		return abortBeforeStop(tunReason, fmt.Errorf("%s", tunReason))
 	}
-
 	// Step 2.5: Mandatory Pre-Switch Dry-Run Guard across all platforms whenever core binary is present
 	tDryStart := time.Now()
 	if execPath := resolveExecutablePath(binPath); execPath != "" {
@@ -2216,7 +1896,6 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 			binModNano = st.ModTime().UnixNano()
 		}
 		cacheKey := fmt.Sprintf("%s:%d:%d:%x", target, binSize, binModNano, configHash)
-
 		if _, verified := m.dryRunCache.Load(cacheKey); !verified {
 			if err := m.dryRunCheck(target, execPath, etcDir, targetConfigPath); err != nil {
 				restoreTargetConfigFile()
@@ -2239,7 +1918,6 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		}
 	}
 	dDry := time.Since(tDryStart).Milliseconds()
-
 	// Step 2.8: Pre-flight VFS PageCache prewarm (warms target binary, config, and active rules into kernel memory)
 	var srsFiles []string
 	if target == schema.EngineSingbox {
@@ -2253,7 +1931,6 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		}
 	}
 	m.prewarmEngineAssets(binPath, targetConfigPath, srsFiles)
-
 	// Step 3: Drain active connections and stop old engine to release ports & TUN device
 	tStopStart := time.Now()
 	if fromEngine != "" && m.currentProc != nil && m.clashAPI != "" {
@@ -2292,13 +1969,13 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		m.clashAPI = config.ResolveClashAPIBase(m.ir.Network.ClashAPIPort)
 	}
 	dStop := time.Since(tStopStart).Milliseconds()
-
 	// Step 5: Start new engine
 	m.setLifecycleState(LifecycleStarting, fmt.Sprintf("启动 %s 并等待健康探针", target))
 	tStartStart := time.Now()
 	m.clearRecentCoreOutput()
+	procDiag := &coreProcDiag{}
 	cmd := m.buildCmd(target, binPath, etcDir, targetConfigPath)
-	pipeWG, err := m.startEngineProcess(target, cmd)
+	pipeWG, err := m.startEngineProcessWithDiag(target, cmd, procDiag)
 	if err != nil {
 		log.Printf("🚨 [Engine] Failed to spawn %s: %v. Triggering self-healing rollback to %s!", target, err, fromEngine)
 		m.setLastCoreError(err.Error())
@@ -2320,21 +1997,21 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		m.lastResult = res
 		return res, err
 	}
-
-	m.currentProc = cmd.Process
+	m.setCurrentProc(cmd.Process)
 	done := make(chan struct{})
 	m.procDone = done
 	log.Printf("🚀 [Engine] Core engine %s started with PID %d", target, cmd.Process.Pid)
-
 	netutil.SafeGo("WaitEngineProcess", func() {
 		m.waitEngineProcess(target, cmd, pipeWG, done)
 	})
 	dStart := time.Since(tStartStart).Milliseconds()
-
 	// Step 6: Active Health Probe (verify Clash API readiness within 3s)
 	tProbeStart := time.Now()
 	if !m.probeCoreHealth(target, 3*time.Second) {
-		detail := m.summarizeRecentStderr()
+		detail := TranslateCoreErrorToChinese(procDiag.summarize())
+		if strings.TrimSpace(procDiag.summarize()) == "" {
+			detail = m.summarizeRecentStderr()
+		}
 		if detail != "" {
 			res.ErrorMessage = fmt.Sprintf("core %s failed liveness health check (%s); network rolled back to %s", target, detail, fromEngine)
 			m.log("ERROR", "ENGINE", fmt.Sprintf("❌ 核心 %s 启动后健康探针未就绪: %s", target, detail))
@@ -2365,7 +2042,6 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		return res, fmt.Errorf("%s", res.ErrorMessage)
 	}
 	dProbe := time.Since(tProbeStart).Milliseconds()
-
 	// Step 7: Restore node states (asynchronously reconcile via Clash API; target core boots with active snapshot nodes at index 0)
 	tRestoreStart := time.Now()
 	snapCopy := make(map[string]string, len(snapshot))
@@ -2386,7 +2062,6 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 	})
 	dRestore := time.Since(tRestoreStart).Milliseconds()
 	restoredCount := len(snapshot)
-
 	res.RestoredGroups = restoredCount
 	res.StopCostMs = dStop
 	res.StartupCostMs = dStart
@@ -2408,22 +2083,19 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 	m.persistLastKnownGoodLocked(layout, target, configFileName, configData)
 	m.activeEngine = target
 	m.coreReady.Store(true)
+	m.clearLastCoreError()
 	m.setLifecycleState(LifecycleRunning, fmt.Sprintf("%s 运行就绪", target))
 	res.Success = true
 	res.LifecycleState = LifecycleRunning
 	m.lastResult = res
-
 	// Stage 7.5: Reclaim unused Go heap spans back to OS kernel (maintains ~35MB RSS ceiling)
 	m.reclaimOSMemory()
-
 	// Stage 7.6: Flush stale half-open connections via Clash API (epoch-guarded so a subsequent switch is never disturbed)
 	netutil.SafeGo("FlushStaleConnectionsAfterSwitch", func() {
 		m.flushStaleConnectionsForEpoch(switchEpoch, target, epochClashAPI, epochClashSecret)
 	})
-
 	log.Printf("⏱️ [Engine Timing] Snapshot: %dms, Compile: %dms, Write: %dms, DryRun: %dms, Stop: %dms, Start: %dms, Probe: %dms, Restore: %dms -> Total: %dms",
 		dSnapshot, dCompile, dWrite, dDry, dStop, dStart, dProbe, dRestore, res.ElapsedMs)
-
 	if fromEngine == target {
 		log.Printf("✨ [Engine] In-place configuration hot-reload for %s completed in %d ms (%d groups restored)", target, res.ElapsedMs, restoredCount)
 		m.log("INFO", "ENGINE", fmt.Sprintf("✅ 核心 %s 配置热重载完成 (耗时 %d ms, 恢复策略组: %d)", target, res.ElapsedMs, restoredCount))
@@ -2431,20 +2103,13 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		log.Printf("✨ [Engine] Zero-downtime hot-swap to %s completed in %d ms (%d groups restored)", target, res.ElapsedMs, restoredCount)
 		m.log("INFO", "ENGINE", fmt.Sprintf("✅ 双核平滑切换完成: %s ➔ %s (耗时 %d ms, 恢复策略组: %d)", fromEngine, target, res.ElapsedMs, restoredCount))
 	}
-
 	select {
-
 	case m.statusCh <- target:
-
 	default:
-
 	}
-
 	netutil.SafeGo("PrewarmEngine", func() { m.prewarmEngineForEpoch(target, switchEpoch) })
 	netutil.SafeGo("WarmStandbyConfigs", m.WarmStandbyConfigs)
-
 	return res, nil
-
 }
 
 // prewarmEngine pre-heats active proxy groups immediately after engine start
@@ -2463,20 +2128,16 @@ func (m *Manager) prewarmEngineForEpoch(target schema.EngineType, epoch uint64) 
 	} else {
 		time.Sleep(150 * time.Millisecond)
 	}
-
 	if !m.isSwitchEpochActive(epoch, target) {
 		return
 	}
-
 	clashAPI, clashSecret, tunIface := m.snapshotNetMeta()
-
 	// In Linux environments (PVE LXC / Container / Host), ensure Fake-IP route 198.18.0.0/15 dev cubex-tun is active
 	// Serialized under conntrackExecMu and guarded by switch epoch to eliminate races with concurrent SwitchEngine calls.
 	if runtime.GOOS == "linux" {
 		m.mu.RLock()
 		ipv6Enabled := m.ir != nil && m.ir.Network.IPv6
 		m.mu.RUnlock()
-
 		// Make-Before-Break 排空窗口期内严禁清空 conntrack 或覆盖正在排空的旧核 /16 路由
 		if !m.hasDrainingSlot() {
 			conntrackExecMu.Lock()
@@ -2487,7 +2148,6 @@ func (m *Manager) prewarmEngineForEpoch(target schema.EngineType, epoch uint64) 
 			conntrackExecMu.Unlock()
 		}
 	}
-
 	// 优先从当前 IR 抽取业务策略组进行预热，不写死固定分组名
 	var warmGroups []string
 	m.mu.RLock()
@@ -2505,80 +2165,46 @@ func (m *Manager) prewarmEngineForEpoch(target schema.EngineType, epoch uint64) 
 	if len(warmGroups) == 0 {
 		warmGroups = []string{"🌐 国外流量", "YouTube", "Google", "AI"}
 	}
-
 	testURL := "https://www.gstatic.com/generate_204"
 	if config.GlobalRuntimeSpec != nil && len(config.GlobalRuntimeSpec.ProbeURLs) > 0 {
 		testURL = config.GlobalRuntimeSpec.ProbeURLs[0]
 	}
-
 	for _, g := range warmGroups {
 		if !m.isSwitchEpochActive(epoch, target) {
 			return
 		}
-
 		escaped := url.PathEscape(g)
-
 		// 1. Warm specific proxy
-
 		uProxy := fmt.Sprintf("%s/proxies/%s/delay?url=%s&timeout=2000", clashAPI, escaped, url.QueryEscape(testURL))
-
 		ctx, cancel := context.WithTimeout(context.Background(), 2200*time.Millisecond)
-
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, uProxy, nil)
-
 		if err == nil {
-
 			if clashSecret != "" {
-
 				req.Header.Set("Authorization", "Bearer "+clashSecret)
-
 			}
-
 			resp, err := m.httpClient.Do(req)
-
 			if err == nil {
-
 				netutil.DrainAndCloseBody(resp)
-
 			}
-
 		}
-
 		cancel()
-
 		// 2. Pre-warm entire group
-
 		uGroup := fmt.Sprintf("%s/group/%s/delay?url=%s&timeout=2000", clashAPI, escaped, url.QueryEscape(testURL))
-
 		ctx2, cancel2 := context.WithTimeout(context.Background(), 2200*time.Millisecond)
-
 		req2, err2 := http.NewRequestWithContext(ctx2, http.MethodGet, uGroup, nil)
-
 		if err2 == nil {
-
 			if clashSecret != "" {
-
 				req2.Header.Set("Authorization", "Bearer "+clashSecret)
-
 			}
-
 			resp2, err2 := m.httpClient.Do(req2)
-
 			if err2 == nil {
-
 				netutil.DrainAndCloseBody(resp2)
-
 			}
-
 		}
-
 		cancel2()
-
 	}
-
 	runtime.GC()
 	debug.FreeOSMemory()
-
 }
 
 // StartSupervisor runs the 2.5s periodic health heartbeat & auto-healing state machine
@@ -2587,7 +2213,6 @@ func (m *Manager) StartSupervisor() {
 		ticker := time.NewTicker(2500 * time.Millisecond)
 		defer ticker.Stop()
 		var healthyConsecutive int
-
 		for {
 			select {
 			case <-m.stopCh:
@@ -2601,7 +2226,6 @@ func (m *Manager) StartSupervisor() {
 				clashAPI := m.clashAPI
 				probeEpoch := m.switchSeq.Load()
 				m.mu.RUnlock()
-
 				if stopping || m.stoppingFlag.Load() {
 					return
 				}
@@ -2614,7 +2238,6 @@ func (m *Manager) StartSupervisor() {
 				if active == "" || proc == nil || !m.coreReady.Load() {
 					continue
 				}
-
 				// 1. Process Liveness Check
 				isAlive := true
 				if runtime.GOOS != "windows" {
@@ -2622,12 +2245,10 @@ func (m *Manager) StartSupervisor() {
 						isAlive = false
 					}
 				}
-
 				// 2. Health API Probe
 				if isAlive {
 					isAlive = m.probeCoreHealthFor(proc, procDone, active, clashAPI, 1200*time.Millisecond)
 				}
-
 				if !isAlive {
 					// Re-check epoch & switch state under lock: if an intentional SwitchEngine/reload/Stop occurred
 					// while probeCoreHealthFor was in flight, do NOT misclassify it as a crash or trigger failover!
@@ -2641,52 +2262,40 @@ func (m *Manager) StartSupervisor() {
 					m.crashCount++
 					count := m.crashCount
 					m.mu.Unlock()
-
 					pid := 0
 					if proc != nil {
 						pid = proc.Pid
 					}
-
 					m.log("WARN", "SUPERVISOR", fmt.Sprintf("🚨 核心 %s (PID %d) 异常退出或无响应 (故障计数: %d)", active, pid, count))
 					log.Printf("🚨 [Supervisor] Detected active engine %s (PID %d) unhealthy/crashed! (Crash count: %d)", active, pid, count)
-
 					standby := schema.EngineSingbox
 					if active == schema.EngineSingbox {
 						standby = schema.EngineMihomo
 					}
-
 					m.runSupervisorFailover(active, standby, count)
 				} else {
 					if m.switching.Load() || m.switchSeq.Load() != probeEpoch {
 						continue
 					}
 					healthyConsecutive++
-
 					if healthyConsecutive >= 10 { // 25s continuous healthy operation
 						m.mu.Lock()
 						if m.crashCount > 0 {
 							m.crashCount = 0
 						}
 						m.mu.Unlock()
-
 						m.clearFailoverHistory()
-
 						if healthyConsecutive%24 == 0 { // Snapshot last-known-good every ~60s of healthy operation
 							m.saveLastKnownGoodConfig()
 						}
-
 						if healthyConsecutive%6 == 0 { // Audit dead-node circuit breaker every ~15s
 							m.PatrolCircuitBreaker()
 						}
 					}
 				}
-
 			}
-
 		}
-
 	})
-
 }
 
 func (m *Manager) saveLastKnownGoodConfig() {
@@ -2738,15 +2347,12 @@ func (m *Manager) PatrolCircuitBreaker() int {
 	patrolEpoch := m.switchSeq.Load()
 	clashAPI, clashSecret, _ := m.snapshotNetMeta()
 	apiClient := clashapi.NewClient(clashAPI, clashSecret, m.httpClient)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 	defer cancel()
-
 	proxies, err := apiClient.GetProxies(ctx)
 	if err != nil {
 		return 0
 	}
-
 	healedCount := 0
 	globalPhysicalCount := countGlobalPhysicalNodes(proxies)
 	proxyMode := schema.ModeRule
@@ -2755,12 +2361,10 @@ func (m *Manager) PatrolCircuitBreaker() int {
 		proxyMode = m.ir.Meta.ProxyMode
 	}
 	m.mu.RUnlock()
-
 	isSafeTarget := func(name string) bool {
 		return strings.Contains(name, "自动") || strings.Contains(name, "故转") ||
 			strings.Contains(name, "容灾") || name == "DIRECT" || name == "REJECT" || name == "block"
 	}
-
 	for grpName, grp := range proxies {
 		if strings.EqualFold(grpName, "GLOBAL") && proxyMode != schema.ModeGlobal {
 			continue
@@ -2768,13 +2372,11 @@ func (m *Manager) PatrolCircuitBreaker() int {
 		if grp.Type != "Selector" || grp.Now == "" || isSafeTarget(grp.Now) {
 			continue
 		}
-
 		// grp.Now is a single physical node (e.g. "[HHost-JP] xtls-reality"). Skip nested groups and built-in targets.
 		nodeInfo, exists := proxies[grp.Now]
 		if !exists || len(nodeInfo.All) > 0 || isVirtualOrBuiltInProxy(grp.Now, nodeInfo.Type) {
 			continue
 		}
-
 		isDead := false
 		lastDelay := 0
 		if len(nodeInfo.History) > 0 {
@@ -2783,20 +2385,17 @@ func (m *Manager) PatrolCircuitBreaker() int {
 				isDead = true
 			}
 		}
-
 		if isDead {
 			if globalPhysicalCount <= 1 {
 				m.logCircuitHoldOnce(grpName, grp.Now, fmt.Sprintf("智能熔断: 策略组 [%s] 节点 [%s] 异常(%dms)，但全局仅配置 %d 个有效物理节点，禁止切入空分组或 DIRECT，原地保留等待主路由/外网恢复", grpName, grp.Now, lastDelay, globalPhysicalCount))
 				continue
 			}
-
 			// Find optimal non-empty fallback dynamic target from grp.All
 			fallbackTarget := selectCircuitBreakerFallback(proxies, grp.All, grp.Now)
 			if fallbackTarget == "" {
 				m.logCircuitHoldOnce(grpName, grp.Now, fmt.Sprintf("智能熔断: 策略组 [%s] 节点 [%s] 异常(%dms)，备选自动/容灾分组均为空或无其他可用物理节点，原地保留等待主路由/外网恢复", grpName, grp.Now, lastDelay))
 				continue
 			}
-
 			if fallbackTarget != grp.Now {
 				if m.stoppingFlag.Load() || m.switching.Load() || m.switchSeq.Load() != patrolEpoch {
 					return healedCount
@@ -2807,7 +2406,6 @@ func (m *Manager) PatrolCircuitBreaker() int {
 				if sErr != nil {
 					continue
 				}
-
 				m.mu.Lock()
 				if m.stopping || m.switching.Load() || m.switchSeq.Load() != patrolEpoch {
 					m.mu.Unlock()
@@ -2833,14 +2431,12 @@ func (m *Manager) PatrolCircuitBreaker() int {
 					}
 				}
 				m.mu.Unlock()
-
 				healedCount++
 				log.Printf("[CircuitBreaker] 策略组 [%s] 节点 [%s] 延迟异常(%dms)，已触发智能熔断回退至 [%s]！", grpName, grp.Now, lastDelay, fallbackTarget)
 				m.log("WARN", "HA", fmt.Sprintf("智能熔断: 策略组 [%s] 单节点 [%s] 异常不可达，已静默回退至 [%s]", grpName, grp.Now, fallbackTarget))
 			}
 		}
 	}
-
 	return healedCount
 }
 
@@ -2854,11 +2450,9 @@ func (m *Manager) StartEndToEndWatchdog() {
 			return
 		case <-time.After(45 * time.Second):
 		}
-
 		ticker := time.NewTicker(60 * time.Second)
 		defer ticker.Stop()
 		var failCount int
-
 		for {
 			select {
 			case <-m.stopCh:
@@ -2873,7 +2467,6 @@ func (m *Manager) StartEndToEndWatchdog() {
 				clashAPI := m.clashAPI
 				probeEpoch := m.switchSeq.Load()
 				m.mu.RUnlock()
-
 				if stopping || m.stoppingFlag.Load() {
 					return
 				}
@@ -2886,17 +2479,14 @@ func (m *Manager) StartEndToEndWatchdog() {
 				if active == "" || ir == nil || len(ir.Proxies) == 0 {
 					continue
 				}
-
 				proxyURL, err := url.Parse(config.ResolveMixedProxyURL(ir.Network.MixedPort))
 				if err != nil {
 					continue
 				}
-
 				probeURLs := []string{"https://www.gstatic.com/generate_204", "http://cp.cloudflare.com/generate_204"}
 				if config.GlobalRuntimeSpec != nil && len(config.GlobalRuntimeSpec.ProbeURLs) > 0 {
 					probeURLs = config.GlobalRuntimeSpec.ProbeURLs
 				}
-
 				transport := &http.Transport{
 					Proxy: http.ProxyURL(proxyURL),
 					DialContext: (&net.Dialer{
@@ -2909,7 +2499,6 @@ func (m *Manager) StartEndToEndWatchdog() {
 					Transport: transport,
 					Timeout:   5 * time.Second,
 				}
-
 				ok := false
 				for _, targetURL := range probeURLs {
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -2929,11 +2518,9 @@ func (m *Manager) StartEndToEndWatchdog() {
 					}
 				}
 				transport.CloseIdleConnections()
-
 				if m.stoppingFlag.Load() || m.switching.Load() || m.IsSwitchingInGracePeriod() || m.switchSeq.Load() != probeEpoch {
 					continue
 				}
-
 				if ok {
 					if failCount > 0 {
 						m.log("INFO", "WATCHDOG", fmt.Sprintf("✅ 国际分流业务链路恢复畅通 (引擎: %s)", active))
@@ -2942,7 +2529,6 @@ func (m *Manager) StartEndToEndWatchdog() {
 				} else {
 					failCount++
 					m.log("WARN", "WATCHDOG", fmt.Sprintf("⚠️ 国际分流业务链路探测超时 (引擎: %s, 连续失败: %d/6)", active, failCount))
-
 					if failCount >= 3 {
 						// 区分“内核/本地代理端口挂死”与“仅上游节点波动”：
 						// 若内核 Clash API 存活且国内直连正常，第 3~5 次先上报上游节点异常交由 EWMA/熔断处理；
@@ -2958,7 +2544,6 @@ func (m *Manager) StartEndToEndWatchdog() {
 							}
 							continue
 						}
-
 						failCount = 0
 						standby := schema.EngineSingbox
 						if active == schema.EngineSingbox {
@@ -3146,7 +2731,6 @@ func collectValidPhysicalNodes(proxies map[string]clashProxyEntry, target string
 		return nil
 	}
 	visited[target] = true
-
 	entry, ok := proxies[target]
 	if !ok {
 		return nil
@@ -3157,7 +2741,6 @@ func collectValidPhysicalNodes(proxies map[string]clashProxyEntry, target string
 		}
 		return []string{target}
 	}
-
 	var out []string
 	seen := make(map[string]bool)
 	for _, member := range entry.All {
@@ -3224,7 +2807,6 @@ func (m *Manager) logCircuitHoldOnce(grpName, nodeName, msg string) {
 	}
 	m.circuitHoldLogAt[key] = now
 	m.faultMu.Unlock()
-
 	log.Print(msg)
 	m.log("WARN", "HA", msg)
 }

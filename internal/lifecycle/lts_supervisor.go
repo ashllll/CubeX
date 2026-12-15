@@ -59,13 +59,11 @@ func (s *LTSDaemonSupervisor) BootOrReloadConfig(
 	// 递增配置代数并取消上一轮尚未到期的 LKG 晋升定时器，防止 ABA 误晋升
 	gen := s.configGen.Add(1)
 	s.cancelPendingLKGTimer()
-
 	if err := applyFn(ctx, activeIRBytes); err != nil {
 		if s.recorder != nil {
 			s.recorder.Record(telemetry.CatConfigLKG, "WARN",
 				fmt.Sprintf("第 %d 版配置启动异常，正在自动切换回保底可用配置", gen), 0)
 		}
-
 		// 启动失败：立即从 LKG 快照回退自愈
 		if s.lkgGuard == nil {
 			return err
@@ -79,7 +77,6 @@ func (s *LTSDaemonSupervisor) BootOrReloadConfig(
 		}
 		return nil
 	}
-
 	// 启动成功：开启严格绑定当前代数 gen 的 15s 稳态观察定时器
 	s.scheduleLKGPromotion(gen, activeIRBytes)
 	return nil
@@ -91,14 +88,11 @@ func (s *LTSDaemonSupervisor) scheduleLKGPromotion(expectedGen uint64, snapshot 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	if s.lkgTimer != nil {
 		s.lkgTimer.Stop()
 	}
-
 	cp := make([]byte, len(snapshot))
 	copy(cp, snapshot)
-
 	s.lkgTimer = time.AfterFunc(s.lkgWindow, func() {
 		// 仅当 15 秒内未发生任何新配置变更时，才将当前配置晋升为 LKG
 		if s.configGen.Load() != expectedGen {
@@ -145,7 +139,6 @@ func (s *LTSDaemonSupervisor) EnableKernelFastPathSafely(ctx context.Context, sp
 		}
 		return
 	}
-
 	s.nftActive.Store(true)
 	if s.recorder != nil && s.fastPathState.Swap(1) != 1 {
 		s.recorder.Record(telemetry.CatSystemAdapt, "INFO",
@@ -163,12 +156,10 @@ func (s *LTSDaemonSupervisor) DeterministicShutdown(
 ) {
 	// Step 1: 取消未决的 LKG 晋升定时器
 	s.cancelPendingLKGTimer()
-
 	// Step 2: 立即关闭所有 SSE 遥测长连接，解除 http.Server.Shutdown 的阻塞锁
 	if s.broadcaster != nil {
 		s.broadcaster.CloseAll()
 	}
-
 	// Step 3: 触发宿主共生旁路保护并卸载内核 nftables 表，确保宿主机零残留
 	if drainHAFn != nil {
 		_ = drainHAFn(ctx)
@@ -177,12 +168,10 @@ func (s *LTSDaemonSupervisor) DeterministicShutdown(
 		_ = dataplane.TeardownAtomicNftRules(ctx)
 	}
 	netenv.SyncFirewallDNSGuardRules(ctx, true)
-
 	// Step 4: 停止双擎子进程组 (SIGTERM -> SIGKILL)
 	if stopEngineFn != nil {
 		_ = stopEngineFn()
 	}
-
 	// Step 5: 优雅关闭控制面 HTTP Server 并归还物理内存
 	if stopHTTPServerFn != nil {
 		_ = stopHTTPServerFn(ctx)

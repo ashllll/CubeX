@@ -38,12 +38,9 @@ func (p *WatchdogPool) Execute(ctx context.Context, fn func(taskCtx context.Cont
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-
 	taskCtx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
-
 	errChan := make(chan error, 1)
-
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -52,7 +49,6 @@ func (p *WatchdogPool) Execute(ctx context.Context, fn func(taskCtx context.Cont
 		}()
 		errChan <- fn(taskCtx)
 	}()
-
 	select {
 	case err := <-errChan:
 		return err
@@ -65,7 +61,6 @@ func (p *WatchdogPool) Execute(ctx context.Context, fn func(taskCtx context.Cont
 func (p *WatchdogPool) BatchExecute(ctx context.Context, tasks []func(ctx context.Context) error) []error {
 	results := make([]error, len(tasks))
 	var wg sync.WaitGroup
-
 	for i, task := range tasks {
 		wg.Add(1)
 		idx := i
@@ -75,7 +70,6 @@ func (p *WatchdogPool) BatchExecute(ctx context.Context, tasks []func(ctx contex
 			results[idx] = p.Execute(ctx, t)
 		}()
 	}
-
 	wg.Wait()
 	return results
 }

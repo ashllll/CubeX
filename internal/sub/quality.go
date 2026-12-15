@@ -35,17 +35,14 @@ func EvaluateQuality(subID, subName string, nodes []schema.ProxyNode, latencyMap
 		EvaluatedAt:      time.Now(),
 		State:            "STANDBY",
 	}
-
 	if len(nodes) == 0 {
 		report.HealthGrade = "暂无节点"
 		report.State = "STANDBY"
 		report.AvailabilityRate = 0
 		return report
 	}
-
 	var validLatencies []int
 	var latencySum int
-
 	for _, n := range nodes {
 		lat, ok := latencyMap[n.Name]
 		if !ok {
@@ -61,9 +58,7 @@ func EvaluateQuality(subID, subName string, nodes []schema.ProxyNode, latencyMap
 			report.OfflineNodeNames = append(report.OfflineNodeNames, n.Name)
 		}
 	}
-
 	report.TestedNodes = report.OnlineNodes + report.OfflineNodes
-
 	// 未进行有效测速采样前，处于待命就绪中立态，严格保持 Online=0/Offline=0/Untested=Total 且 AvailabilityRate=0
 	if report.TestedNodes == 0 {
 		report.HealthGrade = "待命就绪"
@@ -75,15 +70,12 @@ func EvaluateQuality(subID, subName string, nodes []schema.ProxyNode, latencyMap
 		report.OfflineNodeNames = make([]string, 0)
 		return report
 	}
-
 	report.AvailabilityRate = (float64(report.OnlineNodes) / float64(report.TotalNodes)) * 100.0
-
 	if len(validLatencies) > 0 {
 		sort.Ints(validLatencies)
 		report.MedianLatencyMs = validLatencies[len(validLatencies)/2]
 		report.AvgLatencyMs = latencySum / len(validLatencies)
 	}
-
 	// Grade evaluation
 	switch {
 	case report.AvailabilityRate >= 95.0 && report.MedianLatencyMs > 0 && report.MedianLatencyMs <= 100:
@@ -102,6 +94,5 @@ func EvaluateQuality(subID, subName string, nodes []schema.ProxyNode, latencyMap
 		report.HealthGrade = "D 节点失联"
 		report.State = "OFFLINE"
 	}
-
 	return report
 }

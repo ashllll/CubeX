@@ -319,7 +319,6 @@ func (h *HTTPHandler) handleJobStream(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "streaming unsupported"})
 		return
 	}
-
 	jobID := strings.TrimSpace(r.URL.Query().Get("job_id"))
 	var afterSeq uint64
 	if rawLast := strings.TrimSpace(r.Header.Get("Last-Event-ID")); rawLast != "" {
@@ -331,16 +330,13 @@ func (h *HTTPHandler) handleJobStream(w http.ResponseWriter, r *http.Request) {
 			afterSeq = n
 		}
 	}
-
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-
 	ch, backlog, unsubscribe := h.orch.Events().Subscribe(jobID, afterSeq)
 	defer unsubscribe()
-
 	writeSSE := func(ev Event) error {
 		b, err := json.Marshal(ev)
 		if err != nil {
@@ -353,7 +349,6 @@ func (h *HTTPHandler) handleJobStream(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 		return nil
 	}
-
 	// 发送连接握手注释与断线补发事件
 	_, _ = fmt.Fprint(w, ": connected\n\n")
 	flusher.Flush()
@@ -362,10 +357,8 @@ func (h *HTTPHandler) handleJobStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
-
 	for {
 		select {
 		case <-r.Context().Done():

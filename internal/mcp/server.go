@@ -69,12 +69,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-
 	if r.Method == http.MethodGet {
 		// Provide human and tool-readable server discovery info
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -91,24 +89,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		s.writeRPCError(w, nil, -32700, "Parse error: unable to read body")
 		return
 	}
-
 	var req RPCRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		s.writeRPCError(w, nil, -32700, "Parse error: invalid JSON")
 		return
 	}
-
 	res := s.handleRPC(req)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(res)
@@ -133,21 +127,18 @@ func (s *Server) handleRPC(req RPCRequest) RPCResponse {
 				},
 			},
 		}
-
 	case "notifications/initialized", "initialized":
 		return RPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result:  map[string]any{},
 		}
-
 	case "ping":
 		return RPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result:  map[string]any{},
 		}
-
 	case "tools/list":
 		return RPCResponse{
 			JSONRPC: "2.0",
@@ -156,10 +147,8 @@ func (s *Server) handleRPC(req RPCRequest) RPCResponse {
 				"tools": s.getToolDefinitions(),
 			},
 		}
-
 	case "tools/call":
 		return s.handleToolCall(req)
-
 	default:
 		return RPCResponse{
 			JSONRPC: "2.0",
@@ -247,7 +236,6 @@ func (s *Server) handleToolCall(req RPCRequest) RPCResponse {
 			Error:   &RPCError{Code: -32602, Message: "Invalid params for tools/call"},
 		}
 	}
-
 	switch callParams.Name {
 	case "get_gateway_telemetry":
 		data, err := s.provider.GetTelemetry()
@@ -262,7 +250,6 @@ func (s *Server) handleToolCall(req RPCRequest) RPCResponse {
 		conns, _ := data["connections_count"].(int)
 		memMB, _ := data["memory_mb"].(float64)
 		monthGB, _ := data["month_total_gb"].(float64)
-
 		text := fmt.Sprintf(
 			"📊 CubeX 旁路由网关实时运行指标：\n"+
 				"• 活动内核引擎: %s (双核容灾保护就绪)\n"+
@@ -275,7 +262,6 @@ func (s *Server) handleToolCall(req RPCRequest) RPCResponse {
 			engine, downStr, upStr, conns, monthGB, memMB,
 		)
 		return s.toolSuccess(req.ID, text)
-
 	case "list_lan_devices":
 		devs, err := s.provider.ListDevices()
 		if err != nil {
@@ -297,7 +283,6 @@ func (s *Server) handleToolCall(req RPCRequest) RPCResponse {
 			text += fmt.Sprintf("%d. %s (%s) | MAC: %s | 策略: %s\n", i+1, name, ip, mac, modeDesc)
 		}
 		return s.toolSuccess(req.ID, text)
-
 	case "set_device_policy":
 		var args struct {
 			IP   string `json:"ip"`
@@ -317,14 +302,12 @@ func (s *Server) handleToolCall(req RPCRequest) RPCResponse {
 			desc = "🔵 芯片直连绕过 (0负载)"
 		}
 		return s.toolSuccess(req.ID, fmt.Sprintf("✅ 设备策略调整成功！\n设备 IP: %s\n当前模式: %s\n策略路由与连接池已同步实时刷新生效。", args.IP, desc))
-
 	case "trigger_system_heal":
 		summary, err := s.provider.TriggerSelfHeal()
 		if err != nil {
 			return s.toolError(req.ID, fmt.Sprintf("执行一键全栈自愈失败: %v", err))
 		}
 		return s.toolSuccess(req.ID, fmt.Sprintf("⚡ 安全中枢全栈自愈完成！\n%s", summary))
-
 	case "switch_proxy_engine":
 		var args struct {
 			Engine string `json:"engine"`
@@ -340,7 +323,6 @@ func (s *Server) handleToolCall(req RPCRequest) RPCResponse {
 			return s.toolError(req.ID, fmt.Sprintf("切换引擎至 %s 失败: %v", args.Engine, err))
 		}
 		return s.toolSuccess(req.ID, fmt.Sprintf("🔄 双核引擎热重载切换成功！\n当前活动核心: %s\n耗时: %s\n全量分流规则树已热重载，连接池已无损平滑迁移。", args.Engine, res))
-
 	default:
 		return RPCResponse{
 			JSONRPC: "2.0",

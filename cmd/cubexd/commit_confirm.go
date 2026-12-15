@@ -183,14 +183,12 @@ func (m *CommitConfirmManager) Begin(action, undoKind, targetIP string, prevIRJS
 	if ttl > 60*time.Second {
 		ttl = 60 * time.Second
 	}
-
 	now := time.Now()
 	txID := fmt.Sprintf("cc-%d", now.UnixNano())
 	var iptablesSnap string
 	if undoKind == "host_firewall" {
 		iptablesSnap = m.captureHostIptablesSnapshot(txID)
 	}
-
 	m.mu.Lock()
 	if m.timer != nil {
 		m.timer.Stop()
@@ -225,7 +223,6 @@ func (m *CommitConfirmManager) Begin(action, undoKind, targetIP string, prevIRJS
 func (m *CommitConfirmManager) Confirm(txID string) (CommitConfirmStatus, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	if m.tx.State != CommitStatePendingConfirm {
 		return m.buildStatusLocked(), nil
 	}
@@ -265,12 +262,10 @@ func (m *CommitConfirmManager) RollbackNow(txID, reason string) (CommitConfirmSt
 	snapshotTx := m.tx
 	m.persistLocked()
 	m.mu.Unlock()
-
 	var rbErr error
 	if m.onRollback != nil {
 		rbErr = m.onRollback(snapshotTx)
 	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.tx.State = CommitStateRolledBack

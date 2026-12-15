@@ -54,15 +54,12 @@ var curatedOUI = map[string]ouiEntry{
 	"D4:CA:6D": {Brand: "MikroTik", Family: "routeros", Platform: "routeros"},
 	"DC:2C:6E": {Brand: "MikroTik", Family: "routeros", Platform: "routeros"},
 	"E4:8D:8C": {Brand: "MikroTik", Family: "routeros", Platform: "routeros"},
-
 	// iKuai (爱快硬件路由)
 	"00:0E:C6": {Brand: "爱快 iKuai", Family: "ikuai", Platform: "ikuai"},
 	"7C:B5:9B": {Brand: "爱快 iKuai", Family: "ikuai", Platform: "ikuai"},
-
 	// GL.iNet / OpenWrt 常见硬件
 	"94:83:C4": {Brand: "GL.iNet (OpenWrt)", Family: "openwrt", Platform: "openwrt"},
 	"E4:95:6E": {Brand: "GL.iNet (OpenWrt)", Family: "openwrt", Platform: "openwrt"},
-
 	// 小米 / 红米路由
 	"04:CF:8C": {Brand: "小米 / Redmi", Family: "consumer", Platform: "manual", GuideKey: "xiaomi"},
 	"0C:1D:AF": {Brand: "小米 / Redmi", Family: "consumer", Platform: "manual", GuideKey: "xiaomi"},
@@ -80,7 +77,6 @@ var curatedOUI = map[string]ouiEntry{
 	"D4:97:0B": {Brand: "小米 / Redmi", Family: "consumer", Platform: "manual", GuideKey: "xiaomi"},
 	"F0:B4:29": {Brand: "小米 / Redmi", Family: "consumer", Platform: "manual", GuideKey: "xiaomi"},
 	"FC:64:BA": {Brand: "小米 / Redmi", Family: "consumer", Platform: "manual", GuideKey: "xiaomi"},
-
 	// 华硕 ASUS
 	"04:92:26": {Brand: "华硕 ASUS", Family: "consumer", Platform: "manual", GuideKey: "asus"},
 	"04:D4:C4": {Brand: "华硕 ASUS", Family: "consumer", Platform: "manual", GuideKey: "asus"},
@@ -101,7 +97,6 @@ var curatedOUI = map[string]ouiEntry{
 	"D4:5D:64": {Brand: "华硕 ASUS", Family: "consumer", Platform: "manual", GuideKey: "asus"},
 	"F0:2F:74": {Brand: "华硕 ASUS", Family: "consumer", Platform: "manual", GuideKey: "asus"},
 	"FC:34:97": {Brand: "华硕 ASUS", Family: "consumer", Platform: "manual", GuideKey: "asus"},
-
 	// TP-Link / 普联
 	"14:CC:20": {Brand: "TP-Link", Family: "consumer", Platform: "manual", GuideKey: "tplink"},
 	"1C:3B:F3": {Brand: "TP-Link", Family: "consumer", Platform: "manual", GuideKey: "tplink"},
@@ -119,7 +114,6 @@ var curatedOUI = map[string]ouiEntry{
 	"D8:0D:17": {Brand: "TP-Link", Family: "consumer", Platform: "manual", GuideKey: "tplink"},
 	"E8:DE:27": {Brand: "TP-Link", Family: "consumer", Platform: "manual", GuideKey: "tplink"},
 	"F4:EC:38": {Brand: "TP-Link", Family: "consumer", Platform: "manual", GuideKey: "tplink"},
-
 	// 华为 / 荣耀
 	"00:E0:FC": {Brand: "华为 / 荣耀", Family: "consumer", Platform: "manual", GuideKey: "huawei"},
 	"04:BD:70": {Brand: "华为 / 荣耀", Family: "consumer", Platform: "manual", GuideKey: "huawei"},
@@ -133,7 +127,6 @@ var curatedOUI = map[string]ouiEntry{
 	"AC:E2:15": {Brand: "华为 / 荣耀", Family: "consumer", Platform: "manual", GuideKey: "huawei"},
 	"C8:D1:5E": {Brand: "华为 / 荣耀", Family: "consumer", Platform: "manual", GuideKey: "huawei"},
 	"E0:24:7F": {Brand: "华为 / 荣耀", Family: "consumer", Platform: "manual", GuideKey: "huawei"},
-
 	// 中兴 ZTE / H3C / 锐捷 / 网件 / Ubiquiti
 	"00:1E:73": {Brand: "中兴 ZTE", Family: "consumer", Platform: "manual", GuideKey: "zte"},
 	"34:E0:CF": {Brand: "中兴 ZTE", Family: "consumer", Platform: "manual", GuideKey: "zte"},
@@ -152,7 +145,6 @@ var curatedOUI = map[string]ouiEntry{
 	"74:AC:B9": {Brand: "Ubiquiti UniFi", Family: "unifi", Platform: "unifi"},
 	"78:8A:20": {Brand: "Ubiquiti UniFi", Family: "unifi", Platform: "unifi"},
 	"F0:9F:C2": {Brand: "Ubiquiti UniFi", Family: "unifi", Platform: "unifi"},
-
 	// 常见终端 & NAS & 虚拟化网卡
 	"00:11:32": {Brand: "群晖 Synology", Family: "consumer", Platform: "manual", GuideKey: "generic"},
 	"00:E0:4C": {Brand: "Realtek", Family: "virtual", Platform: "manual", GuideKey: "generic"},
@@ -206,7 +198,6 @@ func lookupMACInARPFile(path, targetIP string) string {
 		return ""
 	}
 	defer f.Close()
-
 	sc := bufio.NewScanner(f)
 	if sc.Scan() {
 		// skip header
@@ -235,7 +226,6 @@ func buildRouterFingerprint(gw string, allowHTTPProbe bool, probeBudget time.Dur
 		Source:              "none",
 		DetectedAt:          now.Format(time.RFC3339),
 	}
-
 	if fp.GatewayMAC != "" {
 		brand, family, plat, guide, matched := LookupOUI(fp.GatewayMAC)
 		if matched {
@@ -251,7 +241,6 @@ func buildRouterFingerprint(gw string, allowHTTPProbe bool, probeBudget time.Dur
 			}
 		}
 	}
-
 	// Only probe gateway HTTP passively if OUI wasn't a definitive soft-router/consumer brand
 	httpMatched := false
 	if allowHTTPProbe && (fp.Family == "unknown" || fp.Family == "virtual") {
@@ -301,7 +290,6 @@ func DetectRouterFingerprint(gatewayIP string, allowHTTPProbe bool) RouterFinger
 			DetectedAt:          now.Format(time.RFC3339),
 		}
 	}
-
 	cacheKey := gw + "|" + boolTag(allowHTTPProbe)
 	fpCacheMu.RLock()
 	if c, ok := fpCacheMap[cacheKey]; ok && now.Before(c.expiresAt) {
@@ -309,7 +297,6 @@ func DetectRouterFingerprint(gatewayIP string, allowHTTPProbe bool) RouterFinger
 		return c.fp
 	}
 	fpCacheMu.RUnlock()
-
 	fp, _ := buildRouterFingerprint(gw, allowHTTPProbe, 2500*time.Millisecond, now)
 	cacheRouterFingerprint(cacheKey, fp, now)
 	return fp
@@ -354,7 +341,6 @@ func DetectRouterFingerprintFast(gatewayIP string) RouterFingerprint {
 		triggerFingerprintRefresh(gw)
 		return c.fp
 	}
-
 	fp, httpMatched := buildRouterFingerprint(gw, true, 120*time.Millisecond, now)
 	if httpMatched {
 		cacheRouterFingerprint(cacheKey, fp, now)
@@ -386,7 +372,6 @@ func probeGatewayHTTPWithBudget(gatewayIP string, totalBudget time.Duration) (br
 	if perRequest > 1200*time.Millisecond {
 		perRequest = 1200 * time.Millisecond
 	}
-
 	plainClient := &http.Client{
 		Timeout: perRequest,
 		Transport: &http.Transport{
@@ -396,7 +381,6 @@ func probeGatewayHTTPWithBudget(gatewayIP string, totalBudget time.Duration) (br
 			return http.ErrUseLastResponse
 		},
 	}
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+gatewayIP+"/", nil)
 	if err != nil {
 		return "", "", "", "", "", false
@@ -410,7 +394,6 @@ func probeGatewayHTTPWithBudget(gatewayIP string, totalBudget time.Duration) (br
 	_ = resp.Body.Close()
 	location := resp.Header.Get("Location")
 	sig := resp.Header.Get("Server") + " " + location + " " + string(bodyBytes)
-
 	// UniFi OS (UCG) answers http://gateway/ with a redirect to https://gateway/manage. Fetch that page with a
 	// throwaway TLS config because the default LAN address uses a self-signed certificate; its title joins the signature.
 	if strings.HasPrefix(strings.ToLower(location), "https://") {

@@ -30,14 +30,12 @@ func ResolveMemoryTierProfile() MemoryTierProfile {
 			ramMB = parsed
 		}
 	}
-
 	cacheDir, useTmpfs, disableFakeIPPersist := config.ResolveCacheDBPolicy("", ramMB)
 	sbCachePath := "singbox_cache.db"
 	if useTmpfs && cacheDir != "" {
 		sbCachePath = filepath.Join(cacheDir, "singbox_cache.db")
 	}
 	storeFakeIP := !disableFakeIPPersist
-
 	switch {
 	case ramMB < 512:
 		return MemoryTierProfile{

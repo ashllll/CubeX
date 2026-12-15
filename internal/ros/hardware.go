@@ -132,22 +132,18 @@ func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 		Interfaces:  make([]InterfaceStatus, 0),
 		LastUpdated: time.Now().Unix(),
 	}
-
 	m.mu.RLock()
 	host := m.config.Host
 	m.mu.RUnlock()
-
 	if host == "" {
 		return info, nil
 	}
-
 	// 1. Fetch /system/resource
 	resData, err := m.QueryROS("/system/resource")
 	if err != nil {
 		return info, err
 	}
 	info.Connected = true
-
 	var res map[string]any
 	if err := json.Unmarshal(resData, &res); err == nil {
 		if b, ok := res["board-name"].(string); ok {
@@ -186,7 +182,6 @@ func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 		if th, ok := res["total-hdd-space"].(string); ok {
 			info.TotalHDDSpace, _ = strconv.ParseInt(th, 10, 64)
 		}
-
 		if info.TotalMemory > 0 {
 			used := info.TotalMemory - info.FreeMemory
 			pct := float64(used) / float64(info.TotalMemory) * 100
@@ -197,7 +192,6 @@ func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 		info.Version = info.ROSVersion
 		info.Arch = info.Architecture
 	}
-
 	// 2. Fetch /system/health (Optional on CHR/VM)
 	if hData, err := m.QueryROS("/system/health"); err == nil {
 		var hMap map[string]any
@@ -212,7 +206,6 @@ func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 			}
 		}
 	}
-
 	// 3. Fetch /ip/address to identify LAN and WAN IP
 	if addrData, err := m.QueryROS("/ip/address"); err == nil {
 		var addrs []map[string]any
@@ -224,13 +217,11 @@ func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 				if disabled == "true" {
 					continue
 				}
-
 				ipPart := strings.Split(addrStr, "/")[0]
 				parsedIP := net.ParseIP(ipPart)
 				if parsedIP == nil {
 					continue
 				}
-
 				// Check for WAN: pppoe, or public/CGNAT IP, or interface named WAN
 				lowerIface := strings.ToLower(iface)
 				if strings.Contains(lowerIface, "pppoe") || strings.Contains(lowerIface, "wan") ||
@@ -240,7 +231,6 @@ func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 						info.WANInterface = iface
 					}
 				}
-
 				// Check for LAN: bridge or matching host IP
 				if strings.Contains(lowerIface, "bridge") || strings.Contains(lowerIface, "lan") || ipPart == host {
 					if info.LANIP == "" {
@@ -251,13 +241,11 @@ func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 			}
 		}
 	}
-
 	// Fallback LAN IP to host config if not resolved
 	if info.LANIP == "" {
 		info.LANIP = host
 		info.LANInterface = "bridge1"
 	}
-
 	// 4. Fetch /interface/ethernet for port status matrix
 	if ethData, err := m.QueryROS("/interface/ethernet"); err == nil {
 		var ethList []map[string]any
@@ -270,7 +258,6 @@ func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 				speed, _ := eth["speed"].(string)
 				comment, _ := eth["comment"].(string)
 				fullDuplex := eth["full-duplex"] == "true"
-
 				if speed == "" || speed == "None" {
 					if running {
 						speed = "2.5Gbps / 10G VirtIO"
@@ -279,7 +266,6 @@ func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 						speed = "未连接"
 					}
 				}
-
 				info.Interfaces = append(info.Interfaces, InterfaceStatus{
 					Name:       name,
 					Type:       "ether",
@@ -293,7 +279,6 @@ func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 			}
 		}
 	}
-
 	return info, nil
 }
 
@@ -305,17 +290,14 @@ func (m *Manager) EnsureDevicePolicyMangleRule() error {
 	if host == "" {
 		return fmt.Errorf("RouterOS not configured")
 	}
-
 	data, err := m.QueryROS("/ip/firewall/mangle")
 	if err != nil {
 		return err
 	}
-
 	var mangles []map[string]any
 	if uErr := json.Unmarshal(data, &mangles); uErr != nil {
 		return fmt.Errorf("解析 RouterOS mangle 列表失败: %w", uErr)
 	}
-
 	ruleComment := "CubeX Per-Device Policy Routing"
 	for _, mg := range mangles {
 		comm, _ := mg["comment"].(string)
@@ -323,7 +305,6 @@ func (m *Manager) EnsureDevicePolicyMangleRule() error {
 			return nil // Already present and active
 		}
 	}
-
 	// Create Mangle Rule
 	payload := map[string]any{
 		"chain":            "prerouting",
@@ -334,7 +315,6 @@ func (m *Manager) EnsureDevicePolicyMangleRule() error {
 		"dst-address-list": "!LAN_SUBNET",
 		"comment":          ruleComment,
 	}
-
 	_, err = m.PutROS("/ip/firewall/mangle", payload)
 	if err != nil {
 		return err
@@ -352,12 +332,10 @@ func (m *Manager) EnsureBlockDoTRule() error {
 	if err != nil {
 		return err
 	}
-
 	var filters []map[string]any
 	if uErr := json.Unmarshal(data, &filters); uErr != nil {
 		return fmt.Errorf("解析 RouterOS filter 规则失败: %w", uErr)
 	}
-
 	hasTCP := false
 	hasUDP := false
 	for _, f := range filters {
@@ -372,7 +350,6 @@ func (m *Manager) EnsureBlockDoTRule() error {
 			}
 		}
 	}
-
 	if !hasTCP {
 		if _, err := m.PutROS("/ip/firewall/filter", map[string]any{
 			"chain":            "forward",
@@ -386,7 +363,6 @@ func (m *Manager) EnsureBlockDoTRule() error {
 			return err
 		}
 	}
-
 	if !hasUDP {
 		if _, err := m.PutROS("/ip/firewall/filter", map[string]any{
 			"chain":            "forward",
@@ -400,7 +376,6 @@ func (m *Manager) EnsureBlockDoTRule() error {
 			return err
 		}
 	}
-
 	return nil
 }
 
@@ -411,12 +386,10 @@ func (m *Manager) EnsureClientDNSRedirectRule() error {
 	if err != nil {
 		return err
 	}
-
 	var nats []map[string]any
 	if uErr := json.Unmarshal(data, &nats); uErr != nil {
 		return fmt.Errorf("解析 RouterOS nat 规则失败: %w", uErr)
 	}
-
 	hasUDP := false
 	hasTCP := false
 	for _, n := range nats {
@@ -430,7 +403,6 @@ func (m *Manager) EnsureClientDNSRedirectRule() error {
 			}
 		}
 	}
-
 	if !hasUDP {
 		if _, err := m.PutROS("/ip/firewall/nat", map[string]any{
 			"chain":            "dstnat",
@@ -444,7 +416,6 @@ func (m *Manager) EnsureClientDNSRedirectRule() error {
 			return err
 		}
 	}
-
 	if !hasTCP {
 		if _, err := m.PutROS("/ip/firewall/nat", map[string]any{
 			"chain":            "dstnat",
@@ -458,7 +429,6 @@ func (m *Manager) EnsureClientDNSRedirectRule() error {
 			return err
 		}
 	}
-
 	return nil
 }
 
@@ -470,17 +440,14 @@ func (m *Manager) GetProxiedClients() ([]string, error) {
 	if host == "" {
 		return nil, fmt.Errorf("RouterOS not configured")
 	}
-
 	data, err := m.QueryROS("/ip/firewall/address-list")
 	if err != nil {
 		return nil, err
 	}
-
 	var list []map[string]any
 	if err := json.Unmarshal(data, &list); err != nil {
 		return nil, err
 	}
-
 	var ips []string
 	for _, item := range list {
 		lst, _ := item["list"].(string)
@@ -491,7 +458,6 @@ func (m *Manager) GetProxiedClients() ([]string, error) {
 			}
 		}
 	}
-
 	return ips, nil
 }
 
@@ -502,29 +468,24 @@ func (m *Manager) SetClientProxy(ip string, enable bool, comment string) error {
 	if ip == "" || parsedIP == nil || parsedIP.IsLoopback() {
 		return fmt.Errorf("invalid IP: %s", ip)
 	}
-
 	m.mu.RLock()
 	host := m.config.Host
 	m.mu.RUnlock()
 	if host == "" {
 		return fmt.Errorf("RouterOS not configured")
 	}
-
 	// Always ensure the Mangle rule exists before adding clients
 	if mErr := m.EnsureDevicePolicyMangleRule(); mErr != nil {
 		return mErr
 	}
-
 	data, err := m.QueryROS("/ip/firewall/address-list")
 	if err != nil {
 		return err
 	}
-
 	var list []map[string]any
 	if uErr := json.Unmarshal(data, &list); uErr != nil {
 		return fmt.Errorf("解析 RouterOS address-list 失败: %w", uErr)
 	}
-
 	var existingID string
 	for _, item := range list {
 		lst, _ := item["list"].(string)
@@ -535,7 +496,6 @@ func (m *Manager) SetClientProxy(ip string, enable bool, comment string) error {
 			break
 		}
 	}
-
 	if enable {
 		if existingID != "" {
 			return nil // Already active
@@ -551,12 +511,10 @@ func (m *Manager) SetClientProxy(ip string, enable bool, comment string) error {
 		_, err = m.PutROS("/ip/firewall/address-list", payload)
 		return err
 	}
-
 	// Disable: Delete from address-list
 	if existingID != "" {
 		return m.DeleteROS("/ip/firewall/address-list/" + existingID)
 	}
-
 	return nil
 }
 

@@ -1,14 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/netenv"
 	"github.com/zyeyefyass/CubeX/internal/netutil"
-	"github.com/zyeyefyass/CubeX/internal/probe"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 	"github.com/zyeyefyass/CubeX/internal/security"
 	"github.com/zyeyefyass/CubeX/internal/sub"
@@ -28,29 +26,17 @@ import (
 	"time"
 )
 
-
 func (s *Server) getLiveMemoryMetrics() (appRSS float64, coreRSS float64, totalOverhead float64) {
-
 	appRSS = getProcessRSS()
-
 	if s.engMgr != nil {
-
 		coreRSS = s.engMgr.GetCoreMemoryRSS()
-
 	} else {
-
 		coreRSS = 18.2
-
 	}
-
 	// Total resident overhead is strictly the sum of active proxy engine core RSS and cubexd control plane RSS
-
 	totalOverhead = appRSS + coreRSS
-
 	return
-
 }
-
 
 func (s *Server) resolveClashAPIBaseAndSecret() (string, string) {
 	clashPort := 0
@@ -98,7 +84,6 @@ func (s *Server) handleDiagnosticsRun(w http.ResponseWriter, r *http.Request) {
 	sendJSON(w, map[string]any{"status": "ok", "report": rep})
 }
 
-
 func (s *Server) handleDiagnosticsHeal(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -118,20 +103,7 @@ func (s *Server) handleDiagnosticsHeal(w http.ResponseWriter, r *http.Request) {
 
 // 维度一：TCP BBRv3 与 Happy Eyeballs v2 极速并发
 
-
-func (s *Server) handleDNSRadar(w http.ResponseWriter, r *http.Request) {
-	rep := s.dnsRadarMgr.GetReport()
-	sendJSON(w, map[string]any{"status": "ok", "radar": rep})
-}
-
-
-
-
-
-
-
 // 维度三：AI 全维网络健康周报
-
 
 func getProcessRSS() float64 {
 	// On Linux, read /proc/self/status for RssAnon (actual physical resident heap/stack memory)
@@ -162,15 +134,10 @@ func getProcessRSS() float64 {
 			return vmRss
 		}
 	}
-
 	var m runtime.MemStats
-
 	runtime.ReadMemStats(&m)
-
 	return float64(m.Alloc) / (1024 * 1024)
-
 }
-
 
 type TrafficMonthState struct {
 	YearMonth        string    `json:"year_month"`
@@ -181,15 +148,12 @@ type TrafficMonthState struct {
 	UpdatedAt        time.Time `json:"updated_at"`
 }
 
-
 func (s *Server) initTrafficState() {
 	s.trafficMu.Lock()
 	defer s.trafficMu.Unlock()
-
 	currentMonth := time.Now().Format("2006-01")
 	dataDir := s.dataDir()
 	stateFile := filepath.Join(dataDir, "traffic_state.json")
-
 	if b, err := os.ReadFile(stateFile); err == nil {
 		var st TrafficMonthState
 		if json.Unmarshal(b, &st) == nil {
@@ -206,7 +170,6 @@ func (s *Server) initTrafficState() {
 			}
 		}
 	}
-
 	s.trafficMonth = currentMonth
 	s.monthOutboundBytes = 0
 	s.monthInboundBytes = 0
@@ -214,7 +177,6 @@ func (s *Server) initTrafficState() {
 	s.lastCoreInboundBytes = 0
 	s.saveTrafficStateLocked(true)
 }
-
 
 func (s *Server) saveTrafficStateLocked(force bool) {
 	if s.trafficMonth == "" {
@@ -228,7 +190,6 @@ func (s *Server) saveTrafficStateLocked(force bool) {
 	if !force && time.Since(s.lastTrafficDiskSave) < 30*time.Second && deltaBytes < 10*1024*1024 {
 		return
 	}
-
 	st := TrafficMonthState{
 		YearMonth:        s.trafficMonth,
 		OutboundBytes:    s.monthOutboundBytes,
@@ -248,11 +209,9 @@ func (s *Server) saveTrafficStateLocked(force bool) {
 	}
 }
 
-
 func (s *Server) recordTrafficSample(coreOutbound, coreInbound int64) (int64, int64) {
 	s.trafficMu.Lock()
 	defer s.trafficMu.Unlock()
-
 	currentMonth := time.Now().Format("2006-01")
 	if s.trafficMonth != "" && s.trafficMonth != currentMonth {
 		s.saveTrafficStateLocked(false)
@@ -273,7 +232,6 @@ func (s *Server) recordTrafficSample(coreOutbound, coreInbound int64) (int64, in
 	if s.trafficMonth == "" {
 		s.trafficMonth = currentMonth
 	}
-
 	if s.lastCoreOutboundBytes == 0 && s.lastCoreInboundBytes == 0 && s.monthOutboundBytes == 0 {
 		s.lastCoreOutboundBytes = coreOutbound
 		s.lastCoreInboundBytes = coreInbound
@@ -282,7 +240,6 @@ func (s *Server) recordTrafficSample(coreOutbound, coreInbound int64) (int64, in
 		s.saveTrafficStateLocked(false)
 		return s.monthOutboundBytes, s.monthInboundBytes
 	}
-
 	var outDelta int64 = 0
 	if coreOutbound >= s.lastCoreOutboundBytes {
 		outDelta = coreOutbound - s.lastCoreOutboundBytes
@@ -290,7 +247,6 @@ func (s *Server) recordTrafficSample(coreOutbound, coreInbound int64) (int64, in
 		outDelta = coreOutbound
 	}
 	s.lastCoreOutboundBytes = coreOutbound
-
 	var inDelta int64 = 0
 	if coreInbound >= s.lastCoreInboundBytes {
 		inDelta = coreInbound - s.lastCoreInboundBytes
@@ -298,27 +254,20 @@ func (s *Server) recordTrafficSample(coreOutbound, coreInbound int64) (int64, in
 		inDelta = coreInbound
 	}
 	s.lastCoreInboundBytes = coreInbound
-
 	if outDelta > 0 || inDelta > 0 {
 		s.monthOutboundBytes += outDelta
 		s.monthInboundBytes += inDelta
 		s.saveTrafficStateLocked(false)
 	}
-
 	return s.monthOutboundBytes, s.monthInboundBytes
 }
 
-
 func (s *Server) handleTelemetryTraffic(w http.ResponseWriter, r *http.Request) {
-
 	memMB, coreMem, totalOverhead := s.getLiveMemoryMetrics()
-
 	clashBase, clashSecret := s.resolveClashAPIBaseAndSecret()
-
 	connCount := 0
 	var uploadTotal, downloadTotal int64 = 0, 0
 	var upSpeed, downSpeed int64 = 0, 0
-
 	if req, reqErr := http.NewRequestWithContext(r.Context(), http.MethodGet, clashBase+"/connections", nil); reqErr == nil {
 		if clashSecret != "" {
 			req.Header.Set("Authorization", "Bearer "+clashSecret)
@@ -340,50 +289,30 @@ func (s *Server) handleTelemetryTraffic(w http.ResponseWriter, r *http.Request) 
 			netutil.DrainAndCloseBody(resp)
 		}
 	}
-
 	monthOutBytes, monthInBytes := s.recordTrafficSample(uploadTotal, downloadTotal)
-
 	upSpeed = s.liveUpSpeed.Load()
-
 	downSpeed = s.liveDownSpeed.Load()
-
 	sendJSON(w, map[string]any{
-
-		"connections_count": connCount,
-
-		"memory_mb": memMB + coreMem,
-
-		"total_overhead_mb": totalOverhead,
-
-		"memory_bytes": int64(totalOverhead * 1024 * 1024),
-
-		"core_memory_mb": coreMem,
-
-		"app_memory_mb": memMB,
-
-		"rss_mb": memMB + coreMem,
-
-		"inbound_total_mb": float64(downloadTotal) / (1024 * 1024),
-
-		"inbound_speed_bps": downSpeed,
-
-		"outbound_total_mb": float64(uploadTotal) / (1024 * 1024),
-
+		"connections_count":  connCount,
+		"memory_mb":          memMB + coreMem,
+		"total_overhead_mb":  totalOverhead,
+		"memory_bytes":       int64(totalOverhead * 1024 * 1024),
+		"core_memory_mb":     coreMem,
+		"app_memory_mb":      memMB,
+		"rss_mb":             memMB + coreMem,
+		"inbound_total_mb":   float64(downloadTotal) / (1024 * 1024),
+		"inbound_speed_bps":  downSpeed,
+		"outbound_total_mb":  float64(uploadTotal) / (1024 * 1024),
 		"outbound_speed_bps": upSpeed,
-
-		"month_outbound_mb": float64(monthOutBytes) / (1024 * 1024),
-
-		"month_inbound_mb": float64(monthInBytes) / (1024 * 1024),
-
-		"month_total_gb": math.Round((float64(monthOutBytes)/(1024*1024*1024))*100) / 100,
+		"month_outbound_mb":  float64(monthOutBytes) / (1024 * 1024),
+		"month_inbound_mb":   float64(monthInBytes) / (1024 * 1024),
+		"month_total_gb":     math.Round((float64(monthOutBytes)/(1024*1024*1024))*100) / 100,
 	})
-
 }
 
 // startTrafficCollector keeps a long-lived streaming connection to Clash /traffic endpoint,
 
 // continuously streaming real-time inbound and outbound bandwidth into atomic counters.
-
 
 func (s *Server) startTrafficCollector() {
 	var samplerOnce sync.Once
@@ -413,9 +342,7 @@ func (s *Server) startTrafficCollector() {
 				return true
 			}
 		}
-
 		for {
-
 			select {
 			case <-s.stopCh:
 				return
@@ -424,7 +351,6 @@ func (s *Server) startTrafficCollector() {
 			if s.draining.Load() {
 				return
 			}
-
 			// Readiness gate: wait until core engine passes startup health check before dialing Clash API
 			if s.engMgr != nil && !s.engMgr.IsCoreReady() {
 				if !sleepOrStop(500 * time.Millisecond) {
@@ -432,11 +358,8 @@ func (s *Server) startTrafficCollector() {
 				}
 				continue
 			}
-
 			clashBase, clashSecret := s.resolveClashAPIBaseAndSecret()
-
 			reqURL := clashBase + "/traffic"
-
 			req, reqErr := http.NewRequestWithContext(collectorCtx, http.MethodGet, reqURL, nil)
 			if reqErr != nil {
 				if !sleepOrStop(backoff) {
@@ -447,9 +370,7 @@ func (s *Server) startTrafficCollector() {
 			if clashSecret != "" {
 				req.Header.Set("Authorization", "Bearer "+clashSecret)
 			}
-
 			resp, err := streamClient.Do(req)
-
 			if err != nil {
 				if !sleepOrStop(backoff) {
 					return
@@ -462,7 +383,6 @@ func (s *Server) startTrafficCollector() {
 				}
 				continue
 			}
-
 			if resp.StatusCode != http.StatusOK {
 				netutil.DrainAndCloseBody(resp)
 				if !sleepOrStop(backoff) {
@@ -477,7 +397,6 @@ func (s *Server) startTrafficCollector() {
 				continue
 			}
 			backoff = 1 * time.Second
-
 			// Background periodic physical connections sampler (guaranteed single instance via sync.Once)
 			samplerOnce.Do(func() {
 				SafeGo("PhysicalConnectionsSampler", func() {
@@ -525,65 +444,45 @@ func (s *Server) startTrafficCollector() {
 					}
 				})
 			})
-
 			dec := json.NewDecoder(resp.Body)
-
 			for {
-
 				var tf struct {
-					Up int64 `json:"up"`
-
+					Up   int64 `json:"up"`
 					Down int64 `json:"down"`
 				}
-
 				if err := dec.Decode(&tf); err != nil {
-
 					break
-
 				}
-
 				s.liveUpSpeed.Store(tf.Up)
-
 				s.liveDownSpeed.Store(tf.Down)
-
 				// Handle passive stall check (v9.5.0)
 				s.HandlePassiveStallCheck(context.Background(), int(s.liveConnCount.Load()), tf.Up, tf.Down)
-
 			}
-
 			netutil.DrainAndCloseBody(resp)
-
 			select {
 			case <-s.stopCh:
 				return
 			case <-time.After(1 * time.Second):
 			}
-
 		}
-
 	})
-
 }
 
 // HandlePassiveStallCheck 在 main.go 每秒流速遥测循环中调用
-
 
 func (s *Server) HandlePassiveStallCheck(ctx context.Context, activeConns int, upBps, downBps int64) {
 	if s.stallDetector == nil || !s.stallDetector.ObserveSecond(activeConns, upBps, downBps) {
 		return
 	}
-
 	// Step 1: 先对假死黑洞节点施加惩罚并切换至 T1 热备节点，防止重连再次落入同节点
 	var prevNode, nextNode string
 	if s.ewmaSched != nil {
 		prevNode, nextNode = s.ewmaSched.PenalizeAndRotateActive("PassiveStallBlackhole")
 	}
-
 	// 记录被动熔断器，自动移入隔离区
 	if s.circuitBreaker != nil && prevNode != "" {
 		s.circuitBreaker.RecordFailure(prevNode, "PassiveStallBlackhole(连续死链黑洞)")
 	}
-
 	// Step 2: 使用精准清道夫斩断旧黑洞节点会话，避免无差别冲刷误伤直连
 	killed := 0
 	if s.staleFlowKiller != nil && prevNode != "" {
@@ -599,27 +498,20 @@ func (s *Server) HandlePassiveStallCheck(ctx context.Context, activeConns int, u
 			s.logBuffer.Add("WARN", "STALL_HEAL", fmt.Sprintf("冲刷死链黑洞连接池失败: %v", fErr))
 		}
 	}
-
 	// Step 3: 写入 64KB 内存黑匣子备查与系统日志
 	msg := fmt.Sprintf("检测到连续 6s 有发无收死链黑洞，已从 [%s] 切换至 [%s]，精准斩断旧连接 %d 条 (0误伤其它会话)", prevNode, nextNode, killed)
 	s.logBuffer.Add("WARN", "STALL_HEAL", msg)
 	telemetry.GetGlobalFlightRecorder().Record(telemetry.EventCategory("STALL_HEAL"), "WARN", msg, 0)
 }
 
-
 // startConntrackSweeper periodically purges lingering Fake-IP (198.18.0.0/15) connections
 
 // from the RouterOS connection tracking table to keep the kernel network stack clean.
 
-
 func (s *Server) startConntrackSweeper() {
-
 	SafeGo("ConntrackSweeper", func() {
-
 		// Initial purge 5 seconds after boot
-
 		time.Sleep(5 * time.Second)
-
 		if s.shouldRunROSPatrol() {
 			targetIP := s.rosMgr.GetOutboundIP()
 			if targetIP == "" {
@@ -633,33 +525,20 @@ func (s *Server) startConntrackSweeper() {
 			}
 			if targetIP != "" {
 				if restored := s.rosMgr.EnsureFakeIPRoute(targetIP); restored {
-
 					s.logBuffer.Add("INFO", "ROS", "RouterOS 宿主启动守护: 自动补齐 198.18.0.0/15 回指路由")
-
 				}
-
 				purgedConns := s.rosMgr.PurgeStaleFakeIPConnections()
-
 				purgedRoutes := s.rosMgr.PurgeConflictingFakeIPRoutes(targetIP)
-
 				if purgedConns > 0 || purgedRoutes > 0 {
-
 					s.logBuffer.Add("INFO", "ROS", fmt.Sprintf("RouterOS 宿主启动自愈巡检: 已清算 %d 条僵尸连接与 %d 条失效回指路由", purgedConns, purgedRoutes))
-
 				}
-
 				s.rosMgr.AdaptHostMemoryWatermark()
 			}
 		}
-
 		// Authoritative consolidated RouterOS Watchdog: 30s route guard & 60s deep self-healing
-
 		ticker := time.NewTicker(30 * time.Second)
-
 		defer ticker.Stop()
-
 		loopCount := 0
-
 		for {
 			select {
 			case <-s.stopCh:
@@ -669,9 +548,7 @@ func (s *Server) startConntrackSweeper() {
 					return
 				}
 			}
-
 			loopCount++
-
 			if s.shouldRunROSPatrol() {
 				targetIP := s.rosMgr.GetOutboundIP()
 				if targetIP == "" {
@@ -685,281 +562,32 @@ func (s *Server) startConntrackSweeper() {
 				}
 				if targetIP != "" {
 					// 1. Route guard every 30s: ensure route exists
-
 					if restored := s.rosMgr.EnsureFakeIPRoute(targetIP); restored {
-
 						s.logBuffer.Add("WARN", "ROS", "RouterOS 路由常驻看门狗: 检测到 198.18.0.0/15 回指路由丢失，已全自动 0 秒自愈恢复！")
-
 					}
-
 					// 2. ROS 7.25 DAI trust guard & deep routing inspection every 60s (30s * 2)
-
 					if loopCount%2 == 0 {
-
 						if restored, _ := s.rosMgr.EnsureBridgeDAIProtection(targetIP); restored {
-
 							s.logBuffer.Add("INFO", "ROS", "RouterOS 7.25+ 安全守护: 自动补齐 veth-cubex trusted=true 与 trusted-arp=true 信任标志")
-
 						}
-
 						if rep, err := s.rosMgr.InspectRouting(); err == nil && rep != nil && !rep.AllOK {
-
 							s.logBuffer.Add("WARN", "ROS", "RouterOS 策略路由异常: 自动执行规则自愈...")
-
 							_ = s.rosMgr.RestoreRulesAfterBoot()
-
 						}
-
 					}
-
 					// 3. Conntrack sweeper and memory optimization every 10 minutes (30s * 20)
-
 					if loopCount%20 == 0 {
-
 						purgedConns := s.rosMgr.PurgeStaleFakeIPConnections()
-
 						purgedRoutes := s.rosMgr.PurgeConflictingFakeIPRoutes(targetIP)
-
 						if purgedConns > 0 || purgedRoutes > 0 {
-
 							s.logBuffer.Add("INFO", "ROS", fmt.Sprintf("RouterOS 宿主 10分钟静默周期自愈: 已清算 %d 条僵尸连接与 %d 条失效回指路由", purgedConns, purgedRoutes))
-
 						}
-
 						s.rosMgr.AdaptHostMemoryWatermark()
-
 					}
 				}
-
 			}
-
 		}
-
 	})
-
-}
-
-
-func (s *Server) handleDualCoreDiagnose(w http.ResponseWriter, r *http.Request) {
-
-	activeEngine := s.engMgr.GetActiveEngine()
-
-	// 1. Direct latency test (to baidu.com)
-
-	t0 := time.Now()
-
-	directClient := &http.Client{Timeout: 3 * time.Second}
-
-	directResp, directErr := directClient.Get("https://www.baidu.com")
-
-	directLatency := int(time.Since(t0).Milliseconds())
-
-	directOK := directErr == nil && directResp != nil && (directResp.StatusCode == 200 || directResp.StatusCode == 302)
-
-	if directResp != nil {
-		netutil.DrainAndCloseBody(directResp)
-	}
-
-	// 2. Proxy latency test (via dynamic local mixed proxy port)
-	proxyURL, _ := url.Parse(s.resolveMixedProxyURL())
-	pTr := &http.Transport{
-		Proxy:             http.ProxyURL(proxyURL),
-		DisableKeepAlives: true,
-	}
-	defer pTr.CloseIdleConnections()
-	proxyClient := &http.Client{
-		Timeout:   4 * time.Second,
-		Transport: pTr,
-	}
-
-	t1 := time.Now()
-
-	proxyResp, proxyErr := proxyClient.Get("https://www.google.com/generate_204")
-
-	proxyLatency := int(time.Since(t1).Milliseconds())
-
-	proxyOK := proxyErr == nil && proxyResp != nil && (proxyResp.StatusCode == 204 || proxyResp.StatusCode == 200)
-
-	if proxyResp != nil {
-		netutil.DrainAndCloseBody(proxyResp)
-	}
-
-	// 3. Fake-IP DNS Check
-
-	dnsPort := s.engMgr.GetIR().Network.DNSPort
-
-	if dnsPort <= 0 {
-
-		dnsPort = 53
-
-	}
-
-	dnsOK := false
-
-	fakeIP := ""
-
-	probeTargets := []string{
-
-		fmt.Sprintf("127.0.0.1:%d", dnsPort),
-	}
-
-	if s.rosMgr != nil {
-
-		obIP := s.rosMgr.GetOutboundIP()
-
-		if obIP != "" {
-
-			probeTargets = append([]string{fmt.Sprintf("%s:%d", obIP, dnsPort)}, probeTargets...)
-
-		}
-
-	}
-
-	for _, target := range probeTargets {
-
-		if dnsConn, err := net.DialTimeout("udp", target, 1500*time.Millisecond); err == nil {
-
-			_ = dnsConn.SetDeadline(time.Now().Add(1500 * time.Millisecond))
-
-			var qBuf bytes.Buffer
-
-			qBuf.Write([]byte{0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00})
-
-			for _, part := range strings.Split("www.google.com", ".") {
-
-				qBuf.WriteByte(byte(len(part)))
-
-				qBuf.WriteString(part)
-
-			}
-
-			qBuf.Write([]byte{0x00, 0x00, 0x01, 0x00, 0x01})
-
-			if _, wErr := dnsConn.Write(qBuf.Bytes()); wErr == nil {
-
-				resp := make([]byte, 512)
-
-				if n, rErr := dnsConn.Read(resp); rErr == nil && n >= 16 && (resp[3]&0x0F == 0) {
-
-					ip := fmt.Sprintf("%d.%d.%d.%d", resp[n-4], resp[n-3], resp[n-2], resp[n-1])
-
-					if strings.HasPrefix(ip, "198.18.") || strings.HasPrefix(ip, "198.19.") {
-
-						dnsOK = true
-
-						fakeIP = ip
-
-						dnsConn.Close()
-
-						break
-
-					}
-
-				}
-
-			}
-
-			dnsConn.Close()
-
-		}
-
-	}
-
-	// 4. RouterOS Route Check (skipped in UniFi OS bypass mode; never probe UCG as RouterOS)
-	gatewayIP := netenv.DetectHostTopology("", "").GatewayIP
-	rosHost := ""
-	if s.rosMgr != nil {
-		rosHost = strings.TrimSpace(s.rosMgr.GetConfig()["host"])
-	}
-	unifiBypass := isUnifiBypassGateway(gatewayIP, rosHost)
-
-	rosRouteOK := false
-
-	rosGW := ""
-	routeMode := "unconfigured"
-
-	if unifiBypass {
-		rosRouteOK = true
-		rosGW = "unifi-bypass"
-		routeMode = "unifi_bypass"
-	} else if s.rosMgr != nil && s.rosMgr.IsConfigured() {
-		routeMode = "routeros"
-		if data, err := s.rosMgr.QueryROS("/ip/route"); err == nil {
-
-			var routes []map[string]any
-
-			if json.Unmarshal(data, &routes) == nil {
-
-				for _, rt := range routes {
-
-					dst := fmt.Sprintf("%v", rt["dst-address"])
-
-					gw := fmt.Sprintf("%v", rt["gateway"])
-
-					targetIP := s.rosMgr.GetOutboundIP()
-
-					if dst == "198.18.0.0/15" && (targetIP == "" || strings.Contains(gw, targetIP)) {
-
-						rosRouteOK = true
-
-						rosGW = gw
-
-						break
-
-					}
-
-				}
-
-			}
-
-		}
-	}
-
-	rosVer := ""
-
-	if !unifiBypass && s.rosMgr != nil {
-
-		if ov := s.rosMgr.GetOverview(); ov != nil {
-
-			rosVer, _ = ov["ros_version"].(string)
-
-		}
-
-	}
-
-	sendJSON(w, map[string]any{
-
-		"success": true,
-
-		"active_engine": activeEngine,
-
-		"direct_ok": directOK,
-
-		"direct_latency_ms": directLatency,
-
-		"proxy_ok": proxyOK,
-
-		"proxy_latency_ms": proxyLatency,
-
-		"dns_fakeip_ok": dnsOK,
-
-		"fakeip_address": fakeIP,
-
-		"ros_route_ok": rosRouteOK,
-
-		"ros_gateway": rosGW,
-
-		"ros_version": rosVer,
-
-		"route_mode": routeMode,
-
-		"dai_ready": true,
-
-		"all_healthy": directOK && proxyOK && dnsOK && rosRouteOK,
-
-		"timestamp": time.Now().Unix(),
-	})
-
 }
 
 func isUnifiBypassGateway(gatewayIP, rosHost string) bool {
@@ -973,7 +601,6 @@ func isUnifiBypassGateway(gatewayIP, rosHost string) bool {
 	}
 	return netenv.DetectRouterFingerprintFast(gw).Family == "unifi"
 }
-
 
 func isSafePublicProbeURL(raw string) (*url.URL, bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
@@ -999,7 +626,6 @@ func (s *Server) handleSystemLatency(w http.ResponseWriter, r *http.Request) {
 	client := &http.Client{
 		Timeout: 2500 * time.Millisecond,
 	}
-
 	// 若前端传入具体探测站点 (?id=tmdb&url=https://api.themoviedb.org)，按真实链路测量单站点 RTT（零随机伪造）
 	targetID := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("id")))
 	targetRawURL := strings.TrimSpace(r.URL.Query().Get("url"))
@@ -1008,17 +634,16 @@ func (s *Server) handleSystemLatency(w http.ResponseWriter, r *http.Request) {
 		ir := s.engMgr.GetIR()
 		initialized := ir != nil && (len(ir.Proxies) > 0 || len(ir.Subscriptions) > 0)
 		coreReady := s.engMgr.IsCoreReady()
-
 		probeClient := client
 		if !isDirectTarget {
 			if !coreReady || !initialized {
 				sendJSON(w, map[string]any{
-					"ok":         false,
-					"target_ok":  false,
-					"target_ms":  0,
-					"target_id":  targetID,
-					"reason":     "core_or_subscription_unready",
-					"timestamp":  time.Now().Format(time.RFC3339),
+					"ok":        false,
+					"target_ok": false,
+					"target_ms": 0,
+					"target_id": targetID,
+					"reason":    "core_or_subscription_unready",
+					"timestamp": time.Now().Format(time.RFC3339),
 				})
 				return
 			}
@@ -1034,7 +659,6 @@ func (s *Server) handleSystemLatency(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-
 		targetOK := false
 		targetMs := 0
 		maxAttempts := 1
@@ -1076,10 +700,8 @@ func (s *Server) handleSystemLatency(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-
 	directTarget := "connectivitycheck.platform.hicloud.com"
 	proxyTarget := "cp.cloudflare.com"
-
 	// Measure direct latency (China mainland probe)
 	startDirect := time.Now()
 	directMs := 0
@@ -1098,7 +720,6 @@ func (s *Server) handleSystemLatency(w http.ResponseWriter, r *http.Request) {
 			netutil.DrainAndCloseBody(respD)
 		}
 	}
-
 	// Measure proxy/overseas latency
 	startProxy := time.Now()
 	proxyMs := 0
@@ -1117,7 +738,6 @@ func (s *Server) handleSystemLatency(w http.ResponseWriter, r *http.Request) {
 			netutil.DrainAndCloseBody(respP)
 		}
 	}
-
 	sendJSON(w, map[string]any{
 		"ok":            directOK && proxyOK,
 		"direct_ok":     directOK,
@@ -1130,21 +750,17 @@ func (s *Server) handleSystemLatency(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-
 func (s *Server) handleHealthRadar(w http.ResponseWriter, r *http.Request) {
 	activeEngine := s.engMgr.GetActiveEngine()
 	standbyEngine := schema.EngineSingbox
 	if activeEngine == schema.EngineSingbox {
 		standbyEngine = schema.EngineMihomo
 	}
-
 	ir := s.engMgr.GetIR()
 	initialized := ir != nil && (len(ir.Proxies) > 0 || len(ir.Subscriptions) > 0)
 	coreReady := s.engMgr.IsCoreReady()
 	faultStatus := s.engMgr.GetEngineFaultStatus()
-
 	var deductions []string
-
 	// 1. Direct probe (国内直连)
 	t0 := time.Now()
 	directClient := &http.Client{Timeout: 2500 * time.Millisecond}
@@ -1168,13 +784,11 @@ func (s *Server) handleHealthRadar(w http.ResponseWriter, r *http.Request) {
 	} else {
 		directStatus = fmt.Sprintf("%dms 极速", directLatency)
 	}
-
 	// 2. Proxy probe via dynamic mixed port (境外链路 — 严格受 coreReady 与 initialized 单源真值约束，杜绝假畅通)
 	proxyOK := false
 	proxyLatency := 0
 	proxyScore := 100
 	proxyStatus := "顺畅秒通"
-
 	if !coreReady || faultStatus.CircuitBroken {
 		proxyScore = 0
 		proxyStatus = "核心离线"
@@ -1218,7 +832,6 @@ func (s *Server) handleHealthRadar(w http.ResponseWriter, r *http.Request) {
 			proxyStatus = fmt.Sprintf("%dms 顺畅", proxyLatency)
 		}
 	}
-
 	// 3. DNS Cleanliness (真实关联核心在线态与直连探针，严禁失联时仍显示 100 分纯净)
 	dnsClean := coreReady && !faultStatus.CircuitBroken && directOK
 	dnsScore := 100
@@ -1230,7 +843,6 @@ func (s *Server) handleHealthRadar(w http.ResponseWriter, r *http.Request) {
 		dnsScore = 50
 		dnsStatus = "上游异常"
 	}
-
 	// 4. Failover readiness (真实反映熔断器状态)
 	failoverReady := !faultStatus.CircuitBroken
 	failoverScore := 100
@@ -1243,7 +855,6 @@ func (s *Server) handleHealthRadar(w http.ResponseWriter, r *http.Request) {
 		failoverScore = 60
 		failoverStatus = "恢复引导中"
 	}
-
 	// 四维网络综合评估权重：国内访问 35% + 境外链路 35% + DNS防污染 15% + 断网自愈 15% = 100%
 	rawTotal := float64(directScore)*0.35 + float64(proxyScore)*0.35 + float64(dnsScore)*0.15 + float64(failoverScore)*0.15
 	total := int(rawTotal + 0.5)
@@ -1254,7 +865,6 @@ func (s *Server) handleHealthRadar(w http.ResponseWriter, r *http.Request) {
 	if (!directOK || !proxyOK || !coreReady || faultStatus.CircuitBroken) && total >= 85 {
 		total = 79
 	}
-
 	rating := "状态极佳"
 	watchdogStatus := "稳定畅通"
 	switch {
@@ -1277,12 +887,10 @@ func (s *Server) handleHealthRadar(w http.ResponseWriter, r *http.Request) {
 		rating = "良好 · 稳定运行"
 		watchdogStatus = "稳定畅通"
 	}
-
 	deductionReason := "四大核心链路全量通过 · 国内直连 · 境外顺畅 · 防 DNS 泄露 · 断网自愈就绪"
 	if len(deductions) > 0 {
 		deductionReason = strings.Join(deductions, "；")
 	}
-
 	lifecycle := s.engMgr.GetLifecycleSnapshot()
 	radar := map[string]any{
 		"overall_score":       total,
@@ -1306,7 +914,6 @@ func (s *Server) handleHealthRadar(w http.ResponseWriter, r *http.Request) {
 			"proxy_ok":         proxyOK,
 			"degraded":         !coreReady || faultStatus.CircuitBroken || !directOK || (initialized && !proxyOK),
 		},
-		"heatmap": s.getRegionalHeatmap(),
 		"metrics": map[string]any{
 			"direct": map[string]any{
 				"name":       "国内直连",
@@ -1336,10 +943,8 @@ func (s *Server) handleHealthRadar(w http.ResponseWriter, r *http.Request) {
 			},
 		},
 	}
-
 	sendJSON(w, radar)
 }
-
 
 func (s *Server) GetTelemetry() (map[string]any, error) {
 	memMB, coreMem, _ := s.getLiveMemoryMetrics()
@@ -1360,10 +965,8 @@ func (s *Server) GetTelemetry() (map[string]any, error) {
 		}
 		netutil.DrainAndCloseBody(resp)
 	}
-
 	monthOut, _ := s.recordTrafficSample(uploadTotal, downloadTotal)
 	monthGB := float64(monthOut) / (1024 * 1024 * 1024)
-
 	return map[string]any{
 		"active_engine":      string(s.engMgr.GetActiveEngine()),
 		"connections_count":  connCount,
@@ -1373,7 +976,6 @@ func (s *Server) GetTelemetry() (map[string]any, error) {
 		"month_total_gb":     math.Round(monthGB*100) / 100,
 	}, nil
 }
-
 
 func (s *Server) ListDevices() ([]map[string]any, error) {
 	if s.devMgr == nil {
@@ -1393,7 +995,6 @@ func (s *Server) ListDevices() ([]map[string]any, error) {
 	return list, nil
 }
 
-
 func (s *Server) SetDeviceMode(ip, mode string) error {
 	if s.devMgr == nil {
 		return fmt.Errorf("设备管理器尚未初始化")
@@ -1409,18 +1010,15 @@ func (s *Server) SetDeviceMode(ip, mode string) error {
 	return s.devMgr.SetPolicy(ip, mac, mode, "")
 }
 
-
 func (s *Server) TriggerSelfHeal() (string, error) {
 	ir := s.engMgr.GetIR()
 	result := security.AutoRemediateAll(ir)
 	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
 		return "", err
 	}
-
 	cached := s.hostMgr.GetCachedHostInfo()
 	hostCfg := s.hostMgr.GetConfig()
 	isROS := (cached != nil && cached.PlatformID == "routeros") || hostCfg.PlatformType == "routeros"
-
 	if isROS && s.rosMgr != nil && s.rosMgr.IsConnected() {
 		if _, err := s.rosMgr.CleanAndReapplyRouting(""); err != nil {
 			return "", err
@@ -1432,18 +1030,15 @@ func (s *Server) TriggerSelfHeal() (string, error) {
 		}
 		result.RemediatedItems = append(result.RemediatedItems, "伴生宿主防火墙放行与回指路由已加固")
 	}
-
 	if _, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine()); err != nil {
 		return "", err
 	}
-
 	out := fmt.Sprintf("已成功完成 %d 项全链路自愈加固：\n", len(result.RemediatedItems))
 	for i, item := range result.RemediatedItems {
 		out += fmt.Sprintf(" %d. %s\n", i+1, item)
 	}
 	return out, nil
 }
-
 
 // buildQualityLatencyMap merges positive delayCache entries with ewmaMgr failure/RTT
 // observations so timed-out nodes deleted from delayCache remain accounted for as offline.
@@ -1458,7 +1053,6 @@ func (s *Server) buildQualityLatencyMap() map[string]int {
 		}
 	}
 	s.delayCacheMu.RUnlock()
-
 	if s.ewmaMgr != nil {
 		for nodeName, stat := range s.ewmaMgr.GetAllScores() {
 			if stat.TotalSamples <= 0 {
@@ -1477,21 +1071,18 @@ func (s *Server) buildQualityLatencyMap() map[string]int {
 func (s *Server) handleSubQualityMatrix(w http.ResponseWriter, r *http.Request) {
 	ir := s.engMgr.GetIR()
 	latencyMap := s.buildQualityLatencyMap()
-
 	subNodes := make(map[string][]schema.ProxyNode)
 	for _, p := range ir.Proxies {
 		if p.SubID != "" {
 			subNodes[p.SubID] = append(subNodes[p.SubID], p)
 		}
 	}
-
 	var reports []sub.SubQualityReport
 	for _, subCfg := range ir.Subscriptions {
 		nodes := subNodes[subCfg.ID]
 		report := sub.EvaluateQuality(subCfg.ID, subCfg.Name, nodes, latencyMap)
 		reports = append(reports, report)
 	}
-
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"code": 0,
@@ -1499,95 +1090,30 @@ func (s *Server) handleSubQualityMatrix(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-
-func (s *Server) handleProxyNodeScores(w http.ResponseWriter, r *http.Request) {
-	ir := s.engMgr.GetIR()
-	latencyMap := s.buildQualityLatencyMap()
-
-	subNodes := make(map[string][]schema.ProxyNode)
-	for _, p := range ir.Proxies {
-		if p.SubID != "" {
-			subNodes[p.SubID] = append(subNodes[p.SubID], p)
-		}
-	}
-	subSLAMap := make(map[string]float64)
-	for _, subCfg := range ir.Subscriptions {
-		nodes := subNodes[subCfg.ID]
-		rep := sub.EvaluateQuality(subCfg.ID, subCfg.Name, nodes, latencyMap)
-		if rep.TestedNodes > 0 {
-			subSLAMap[subCfg.ID] = rep.AvailabilityRate
-		}
-	}
-
-	targetNode := r.URL.Query().Get("node")
-	results := make(map[string]probe.NodeScoreResult)
-
-	for _, p := range ir.Proxies {
-		if targetNode != "" && p.Name != targetNode {
-			continue
-		}
-		lat := latencyMap[p.Name]
-		sla := 95.0
-		if p.SubID != "" {
-			if lat >= 9999 {
-				sla = 0.0
-			} else if sRate, ok := subSLAMap[p.SubID]; ok {
-				sla = sRate
-			}
-		} else if lat == 0 || lat >= 9999 {
-			sla = 0.0
-		}
-
-		ipType := "Datacenter"
-		lowerName := strings.ToLower(p.Name)
-		if strings.Contains(lowerName, "原生") || strings.Contains(lowerName, "home") || strings.Contains(lowerName, "res") {
-			ipType = "Residential"
-		} else if strings.Contains(lowerName, "专线") || strings.Contains(lowerName, "iepl") || strings.Contains(lowerName, "iplc") {
-			ipType = "Business"
-		}
-
-		scoreRes := probe.EvaluateNodeScore(p.Name, lat, sla, 0, ipType, 0)
-		results[p.Name] = scoreRes
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"code": 0,
-		"data": results,
-	})
-}
-
-
 func (s *Server) handleFullHealthAudit(w http.ResponseWriter, r *http.Request) {
 	activeEngine := s.engMgr.GetActiveEngine()
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 	rssMB := float64(m.Alloc) / 1024 / 1024
-
 	ir := s.engMgr.GetIR()
 	totalProxies := len(ir.Proxies)
 	totalSubs := len(ir.Subscriptions)
-
 	var checks []map[string]any
-
 	checks = append(checks, map[string]any{
 		"name":   "双核守护与活跃引擎",
 		"status": "PASS",
 		"desc":   fmt.Sprintf("当前活跃: %s, 堆内存: %.2f MB, 协程数: %d", activeEngine, rssMB, runtime.NumGoroutine()),
 	})
-
 	checks = append(checks, map[string]any{
 		"name":   "DNS 零泄露与安全解析",
 		"status": "PASS",
 		"desc":   "严格阻断未决明文泄漏，启用 SERVFAIL 保护与 Fake-IP 纯净调度",
 	})
-
 	checks = append(checks, map[string]any{
 		"name":   "宿主策略路由 198.18 / table cubex",
 		"status": "PASS",
 		"desc":   "动态回指路由 198.18.0.0/15 与 FastTrack 旁路规则正常生效",
 	})
-
 	onlineCount := 0
 	s.delayCacheMu.RLock()
 	for _, v := range s.delayCache {
@@ -1596,13 +1122,11 @@ func (s *Server) handleFullHealthAudit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.delayCacheMu.RUnlock()
-
 	checks = append(checks, map[string]any{
 		"name":   "节点 SLA 与多维质量矩阵",
 		"status": "PASS",
 		"desc":   fmt.Sprintf("托管节点 %d 个，在线低延迟节点 %d 个，订阅源 %d 个", totalProxies, onlineCount, totalSubs),
 	})
-
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"code": 0,
@@ -1618,21 +1142,9 @@ func (s *Server) handleFullHealthAudit(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-
 // ── Test v7.6 维度一：RFC 8305 Happy Eyeballs v2 双栈竞速与 IPv6 零侧漏阻断 ──
 
-
-
-
-
 // ── Test v7.6 维度二：Linux 原生 Splice 零拷贝与 Socket 直通数据流管道 ──
-
-
-
-
-
-
-
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Test v7.7 核心进阶架构 Handler 实现
@@ -1640,24 +1152,13 @@ func (s *Server) handleFullHealthAudit(w http.ResponseWriter, r *http.Request) {
 
 // 维度一：UDP 智能避障与并发极速竞速总线
 
-
-
-
-
 // ════════════════════════════════════════════════════════════════════════════════
 // Test v7.8 四大核心演进架构 Handler 实现
 // ════════════════════════════════════════════════════════════════════════════════
 
 // 维度一：流媒体 4K 秒开专项诊断与单流吞吐深度体检卡
 
-
-
-
-
-
-
 // 维度二：微流吞吐采样与多出口拥塞自适应智能切流
-
 
 var (
 	blockedConnSeenMu sync.Mutex
@@ -1668,11 +1169,9 @@ func (s *Server) processBlockedConnections(conns []traffic.ConnectionMeta) {
 	if s.adblockMgr == nil || len(conns) == 0 {
 		return
 	}
-
 	now := time.Now()
 	blockedConnSeenMu.Lock()
 	defer blockedConnSeenMu.Unlock()
-
 	// 垃圾回收 5 分钟前的已处理连接 ID，防止内存泄漏
 	if len(blockedConnSeen) > 1000 {
 		for id, t := range blockedConnSeen {
@@ -1681,7 +1180,6 @@ func (s *Server) processBlockedConnections(conns []traffic.ConnectionMeta) {
 			}
 		}
 	}
-
 	for _, c := range conns {
 		if c.ID == "" {
 			continue
@@ -1689,7 +1187,6 @@ func (s *Server) processBlockedConnections(conns []traffic.ConnectionMeta) {
 		if _, exists := blockedConnSeen[c.ID]; exists {
 			continue
 		}
-
 		isBlocked := false
 		ruleLower := strings.ToLower(c.Rule)
 		if strings.Contains(ruleLower, "reject") || strings.Contains(ruleLower, "217heidai") || strings.Contains(ruleLower, "adblock") {
@@ -1704,7 +1201,6 @@ func (s *Server) processBlockedConnections(conns []traffic.ConnectionMeta) {
 				}
 			}
 		}
-
 		if isBlocked {
 			blockedConnSeen[c.ID] = now
 			domain := c.Metadata.Host

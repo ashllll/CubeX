@@ -72,17 +72,14 @@ func (t *ipv6PrefixTracker) HandleEvent(event IPv6AddressEvent) bool {
 	}
 	ipStr := ip16.String()
 	prefixKey := ipv6PrefixKey(event.Interface, ip16, event.PrefixLen)
-
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
 	if t.isClosed.Load() {
 		return false
 	}
 	if t.activePrefixes == nil {
 		t.activePrefixes = make(map[string]map[string]struct{})
 	}
-
 	if !event.IsDeleted {
 		if addrs, exists := t.activePrefixes[prefixKey]; exists && len(addrs) > 0 {
 			// 已有活跃前缀下发生周期性 RA 续租或同前缀地址变更，更新集合但不重复触发路由刷新
@@ -101,7 +98,6 @@ func (t *ipv6PrefixTracker) HandleEvent(event IPv6AddressEvent) bool {
 		}
 		delete(t.activePrefixes, prefixKey)
 	}
-
 	t.pendingEvent = event
 	t.scheduleLocked()
 	return true
@@ -136,7 +132,6 @@ func (t *ipv6PrefixTracker) fireDebouncedEvent() {
 	}
 	t.lastNotifiedPrefixKey = prefixKey
 	t.mu.Unlock()
-
 	if t.onChanged != nil {
 		t.onChanged(event)
 	}

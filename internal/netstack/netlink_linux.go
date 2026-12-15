@@ -31,29 +31,23 @@ func NewIPv6PrefixWatcher(stopCh <-chan struct{}, onChanged func(event IPv6Addre
 	if err != nil {
 		return nil, fmt.Errorf("create netlink socket: %w", err)
 	}
-
 	// 🛡️ 师父防雷补丁 1: 扩充内核 Socket 接收缓冲区至 512KB，防止重拨震荡引发 ENOBUFS
 	_ = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, 512*1024)
-
 	sa := &unix.SockaddrNetlink{
 		Family: unix.AF_NETLINK,
 		Groups: unix.RTMGRP_IPV6_IFADDR,
 	}
-
 	if err := unix.Bind(fd, sa); err != nil {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("bind netlink RTMGRP_IPV6_IFADDR: %w", err)
 	}
-
 	w := &IPv6PrefixWatcher{
 		fd:      fd,
 		stopCh:  stopCh,
 		tracker: newIPv6PrefixTracker(2500*time.Millisecond, onChanged),
 	}
-
 	go w.readLoop()
 	go w.waitStop()
-
 	return w, nil
 }
 
@@ -84,7 +78,6 @@ func (w *IPv6PrefixWatcher) readLoop() {
 		if w.isClosed.Load() {
 			return
 		}
-
 		nr, _, err := unix.Recvfrom(w.fd, buf, 0)
 		if err != nil {
 			if w.isClosed.Load() {
@@ -98,11 +91,9 @@ func (w *IPv6PrefixWatcher) readLoop() {
 			log.Printf("[IPv6-Netlink] Recvfrom error: %v", err)
 			return
 		}
-
 		if nr < unix.NLMSG_HDRLEN {
 			continue
 		}
-
 		w.parseNetlinkMessages(buf[:nr])
 	}
 }
@@ -114,27 +105,21 @@ func (w *IPv6PrefixWatcher) parseNetlinkMessages(data []byte) {
 		if msgLen < unix.NLMSG_HDRLEN || msgLen > len(data) {
 			break
 		}
-
 		msgData := data[unix.NLMSG_HDRLEN:msgLen]
 		data = data[((msgLen + unix.NLMSG_ALIGNTO - 1) & ^(unix.NLMSG_ALIGNTO - 1)):]
-
 		if hdr.Type == unix.NLMSG_DONE || hdr.Type == unix.NLMSG_ERROR {
 			continue
 		}
-
 		if hdr.Type != unix.RTM_NEWADDR && hdr.Type != unix.RTM_DELADDR {
 			continue
 		}
-
 		if len(msgData) < unix.SizeofIfAddrmsg {
 			continue
 		}
-
 		ifAddrmsg := (*unix.IfAddrmsg)(unsafe.Pointer(&msgData[0]))
 		if ifAddrmsg.Family != unix.AF_INET6 {
 			continue
 		}
-
 		// 🛡️ 师父防雷补丁 1: 严格过滤 DAD 预备态 (IFA_F_TENTATIVE 0x40) 与已弃用地址 (IFA_F_DEPRECATED 0x20)
 		const (
 			ifaFTentative  = 0x40
@@ -148,37 +133,30 @@ func (w *IPv6PrefixWatcher) parseNetlinkMessages(data []byte) {
 			// 旧地址进入 Deprecated 状态，忽略
 			continue
 		}
-
 		// 解析 rtattr
 		attrsData := msgData[unix.SizeofIfAddrmsg:]
 		ip, extFlags := parseIfAddrAttrs(attrsData)
-
 		if (extFlags & ifaFTentative) != 0 || (extFlags & ifaFDeprecated) != 0 {
 			continue
 		}
-
 		if ip == nil {
 			continue
 		}
-
 		// 严格过滤：仅捕获 2000::/3 公网单播地址 (GUA)
 		// 自动忽略链路本地 (fe80::/10)、ULA (fc00::/7) 与 Fake-IP (fc00::/18)
 		if !IsIPv6GUA(ip) {
 			continue
 		}
-
 		ifName := ""
 		if iface, err := net.InterfaceByIndex(int(ifAddrmsg.Index)); err == nil && iface != nil {
 			ifName = iface.Name
 		}
-
 		event := IPv6AddressEvent{
 			IP:        ip,
 			PrefixLen: int(ifAddrmsg.Prefixlen),
 			IsDeleted: hdr.Type == unix.RTM_DELADDR,
 			Interface: ifName,
 		}
-
 		if w.tracker != nil {
 			w.tracker.HandleEvent(event)
 		}
@@ -188,21 +166,18 @@ func (w *IPv6PrefixWatcher) parseNetlinkMessages(data []byte) {
 func parseIfAddrAttrs(data []byte) (net.IP, uint32) {
 	var ip net.IP
 	var flags uint32
-
 	for len(data) >= unix.SizeofRtAttr {
 		attr := (*unix.RtAttr)(unsafe.Pointer(&data[0]))
 		attrLen := int(attr.Len)
 		if attrLen < unix.SizeofRtAttr || attrLen > len(data) {
 			break
 		}
-
 		valData := data[unix.SizeofRtAttr:attrLen]
 		alignedLen := ((attrLen + unix.RTA_ALIGNTO - 1) & ^(unix.RTA_ALIGNTO - 1))
 		if alignedLen > len(data) {
 			alignedLen = len(data)
 		}
 		data = data[alignedLen:]
-
 		switch attr.Type {
 		case unix.IFA_ADDRESS, unix.IFA_LOCAL:
 			if len(valData) == 16 && ip == nil {
@@ -215,6 +190,5 @@ func parseIfAddrAttrs(data []byte) (net.IP, uint32) {
 			}
 		}
 	}
-
 	return ip, flags
 }

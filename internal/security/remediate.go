@@ -8,46 +8,72 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
 
-// AutoRemediateAll applies hardcore hardening fixes across ConfigIR.
+// AutoRemediateAll applies configuration hardening fixes across ConfigIR and
+// reports the score from a fresh post-change audit rather than a hardcoded value.
 func AutoRemediateAll(ir *schema.ConfigIR) *RemediateResult {
 	if ir == nil {
 		ir = schema.NewDefaultIR()
 	}
-
 	remediatedItems := make([]string, 0)
-
 	// 1. IPv6 Ghost Leak Hardening
 	if ir.Network.IPv6 {
 		ir.Network.IPv6 = false
 		remediatedItems = append(remediatedItems, "IPv6 幽灵侧漏: 全局关闭公网 IPv6 穿透，强制境外流量走 IPv4 隧道与 AAAA 阻断")
 	} else {
-		remediatedItems = append(remediatedItems, "IPv6 幽灵侧漏: 已固化 IPv4-Only 出站与 AAAA 阻断策略")
+		remediatedItems = append(remediatedItems, "IPv6 幽灵侧漏: 已保持 IPv4-Only 出站与 AAAA 阻断策略")
 	}
-
 	// 2. Apple Type 65 Bypass Shield Hardening
+	type65Updated := 0
 	for i, u := range ir.DNS.RemoteDNS {
-		if (strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "tls://")) && !strings.Contains(u, "#") {
+		lower := strings.ToLower(strings.TrimSpace(u))
+		if (strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "tls://")) && !strings.Contains(u, "#") {
 			ir.DNS.RemoteDNS[i] = u + "#disable-qtype-65=true"
+			type65Updated++
 		}
 	}
-	remediatedItems = append(remediatedItems, "Apple Type 65: 固化 HTTPS/SVCB 嗅探阻断清洗，防止 Safari/iCloud 绕过 Fake-IP")
-
+	remediatedItems = append(remediatedItems, fmt.Sprintf("Apple Type 65: 已为 %d 个加密远程 DNS 补齐 disable-qtype-65 标记（由编译器阻断 HTTPS/SVCB 查询）", type65Updated))
 	// 3. WebRTC / STUN Protection Hardening
-	stunFound := false
+	if !ir.DNS.EnableFakeIP {
+		ir.DNS.EnableFakeIP = true
+		remediatedItems = append(remediatedItems, "WebRTC STUN: 已启用 Fake-IP 模式用于境外 STUN 域名隔离")
+	}
+	if strings.TrimSpace(ir.DNS.FakeIPRange) == "" {
+		ir.DNS.FakeIPRange = "198.18.0.0/15"
+	}
+	stunDirect := false
 	for _, f := range ir.DNS.FakeIPFilter {
-		if strings.Contains(f, "stun.qq.com") || strings.Contains(f, "miwifi.com") {
-			stunFound = true
+		if strings.Contains(f, "stun.qq.com") && strings.Contains(strings.Join(ir.DNS.FakeIPFilter, ","), "miwifi.com") {
+			stunDirect = true
 			break
 		}
 	}
-	if !stunFound {
+	if !stunDirect {
 		ir.DNS.FakeIPFilter = append(ir.DNS.FakeIPFilter, "stun.qq.com", "stun.miwifi.com")
+		remediatedItems = append(remediatedItems, "WebRTC STUN: 已将国内会议 STUN (stun.qq.com/stun.miwifi.com) 加入 Fake-IP 直连排除列表；境外 STUN 隔离效果以复测为准")
+	} else {
+		remediatedItems = append(remediatedItems, "WebRTC STUN: 国内会议 STUN 直连排除配置已存在；境外 STUN 隔离效果以复测为准")
 	}
-	remediatedItems = append(remediatedItems, "WebRTC STUN: 固化境外 STUN 100% Fake-IP 保密隔离，国内会议 STUN 直连直出")
-
-	// 4. EDNS0 Client Subnet (ECS) Hardening
-	remediatedItems = append(remediatedItems, "EDNS0 ECS: 强制剥离真实客户端子网掩码 (0.0.0.0/0)，防止 CDN 逆向追踪宽带")
-
+	// 4. EDNS0 Client Subnet (ECS) status: there is no explicit IR field to write,
+	// so do not claim to have stripped ECS at the client; keep remote DNS encrypted.
+	ecsEncrypted := 0
+	ecsPlain := 0
+	for _, dnsStr := range ir.DNS.RemoteDNS {
+		s := strings.ToLower(strings.TrimSpace(dnsStr))
+		if s == "" {
+			continue
+		}
+		if strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "tls://") ||
+			strings.HasPrefix(s, "quic://") || strings.HasPrefix(s, "h3://") || strings.HasPrefix(s, "tcp://") {
+			ecsEncrypted++
+		} else {
+			ecsPlain++
+		}
+	}
+	if ecsEncrypted > 0 && ecsPlain == 0 {
+		remediatedItems = append(remediatedItems, "EDNS0 ECS: 远程 DNS 已全部为加密端点；无显式 ECS 剥离配置可写入，上游 ECS 行为未在本次验证")
+	} else {
+		remediatedItems = append(remediatedItems, "EDNS0 ECS: 仍存在明文或不完整远程 DNS 配置，无法确认 ECS 隐私保护")
+	}
 	// 5. DNS 0-Plaintext Fallback Fuse Hardening
 	cleanFallback := make([]string, 0)
 	for _, fb := range ir.DNS.FallbackDNS {
@@ -59,8 +85,7 @@ func AutoRemediateAll(ir *schema.ConfigIR) *RemediateResult {
 		cleanFallback = append(cleanFallback, "https://cloudflare-dns.com/dns-query#disable-qtype-65=true")
 	}
 	ir.DNS.FallbackDNS = cleanFallback
-	remediatedItems = append(remediatedItems, "DNS 熔断机制: 清除所有明文 Fallback，固化 DoH 严格 SERVFAIL 熔断阻断")
-
+	remediatedItems = append(remediatedItems, "DNS 熔断机制: 清除所有明文 Fallback，仅保留加密上游")
 	// 6. QUIC / UDP 443 Traffic Shaping Hardening (compiled natively by both Mihomo & sing-box via Network.QUICPolicy)
 	qp := strings.ToLower(strings.TrimSpace(ir.Network.QUICPolicy))
 	if qp != "smart" && qp != "block" {
@@ -77,21 +102,24 @@ func AutoRemediateAll(ir *schema.ConfigIR) *RemediateResult {
 		}
 		ir.Rules = cleanedRules
 	}
-	remediatedItems = append(remediatedItems, "QUIC 智能降级: 启用双核 UDP 443/8443 智能降级策略 (QUICPolicy=smart)，平滑回退至高可用 TCP TLS，告别视频卡顿")
-
+	remediatedItems = append(remediatedItems, "QUIC 智能降级: 已配置双核 UDP 443/8443 智能降级策略 (QUICPolicy=smart/block)")
 	ir.UpdatedAt = time.Now()
-
 	engineName := "sing-box"
 	if ir.Meta.ActiveEngine == schema.EngineMihomo {
 		engineName = "mihomo"
 	}
-
+	// Re-audit the updated configuration rather than claiming a fixed score.
+	report := RunSecurityAudit(ir)
+	message := fmt.Sprintf("安全配置加固完成：%s 内核配置已更新并触发热重载，复测安全评分为 %d/100。", engineName, report.TotalScore)
+	if report.TotalScore == 100 {
+		message = fmt.Sprintf("安全配置加固完成：%s 内核配置已更新并触发热重载，复测安全评分为 100/100。", engineName)
+	}
 	return &RemediateResult{
 		Success:         true,
 		RemediatedItems: remediatedItems,
-		NewTotalScore:   100,
+		NewTotalScore:   report.TotalScore,
 		RestartedEngine: engineName,
-		Message:         fmt.Sprintf("全维度安全自愈成功！6 项核心防御已全量加固，%s 内核已热重载生效，综合安全评分达到 100/100 暮光晶盾级。", engineName),
+		Message:         message,
 		RemediatedAt:    time.Now(),
 	}
 }

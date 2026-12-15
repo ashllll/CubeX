@@ -124,7 +124,6 @@ type Manager struct {
 	stopOnce       sync.Once
 	lastStatsSave  time.Time
 	statsDirty     bool
-
 	// 🛡️ 战场三：极轻量无锁原子计数器 (0 内存开销、0 锁竞争；atomic.Uint64 保证 32 位 ARMv7 8 字节对齐)
 	catAds       atomic.Uint64
 	catPrivacy   atomic.Uint64
@@ -171,7 +170,6 @@ func NewManager(mihomoAPI string) *Manager {
 			WhitelistDomains: []string{"apple.com"},
 		},
 	}
-
 	return m
 }
 
@@ -199,7 +197,6 @@ func (m *Manager) InitStorage(dir string) {
 	}
 	m.dataDir = config.ResolveStorageLayout(dir).DataDir
 	legacy := filepath.Join(dir, "data")
-
 	// 1. 加载过滤规则配置
 	cfgPath := filepath.Join(m.dataDir, "domain_filter.json")
 	if data, err := os.ReadFile(cfgPath); err == nil {
@@ -210,7 +207,6 @@ func (m *Manager) InitStorage(dir string) {
 	} else {
 		_ = m.saveFilterConfigLocked()
 	}
-
 	// 2. 加载拦截统计数据 (自愈恢复，防御重启归零)
 	var ps PersistentStats
 	for _, base := range []string{m.dataDir, legacy} {
@@ -294,7 +290,6 @@ func (m *Manager) saveStatsLocked() error {
 		RecentList:   m.records,
 		UpdatedAt:    time.Now().Unix(),
 	}
-
 	b, err := json.MarshalIndent(ps, "", "  ")
 	if err != nil {
 		return err
@@ -455,18 +450,15 @@ func (m *Manager) RefreshRuleSource(id string) (int, error) {
 	url := target.URL
 	oldRules := target.RulesCount
 	m.mu.Unlock()
-
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Get(url)
 	if err != nil {
 		return oldRules, fmt.Errorf("网络下载失败，沿用上次有效名单: %w", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		return oldRules, fmt.Errorf("服务器响应异常 HTTP %d，沿用上次有效名单", resp.StatusCode)
 	}
-
 	scanner := bufio.NewScanner(resp.Body)
 	count := 0
 	for scanner.Scan() {
@@ -475,11 +467,9 @@ func (m *Manager) RefreshRuleSource(id string) (int, error) {
 			count++
 		}
 	}
-
 	if count == 0 {
 		count = oldRules
 	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i := range m.filterConfig.RuleSources {
@@ -501,7 +491,6 @@ func (m *Manager) StartScheduler(onUpdate func(msg string)) {
 	}
 	stopCh := m.stopCh
 	m.mu.Unlock()
-
 	go func() {
 		ticker := time.NewTicker(1 * time.Minute)
 		defer ticker.Stop()
@@ -571,7 +560,6 @@ func (m *Manager) RecordBlocked(domain, clientIP, rule string) {
 	if rule == "" {
 		rule = "ads_domain (217heidai)"
 	}
-
 	// 🛡️ 战场三：无锁原子分类计数 (0 锁竞争、近 0 内存开销)
 	cat := ClassifyRule(rule)
 	switch cat {
@@ -584,15 +572,12 @@ func (m *Manager) RecordBlocked(domain, clientIP, rule string) {
 	default:
 		m.catAds.Add(1)
 	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	m.blockedToday++
 	m.blockedTotal++
 	m.blockedCount++
 	m.queryCount++
-
 	rec := BlockedRecord{
 		ID:       fmt.Sprintf("blk-%d", time.Now().UnixNano()),
 		Time:     time.Now().Format("15:04:05"),
@@ -602,13 +587,11 @@ func (m *Manager) RecordBlocked(domain, clientIP, rule string) {
 		Action:   "REJECT (阻断)",
 		Device:   resolveDeviceName(clientIP),
 	}
-
 	// Prepend to top of list
 	m.records = append([]BlockedRecord{rec}, m.records...)
 	if len(m.records) > m.maxRecords {
 		m.records = m.records[:m.maxRecords]
 	}
-
 	// 低频内存节流落盘（至少间隔 2 分钟落盘一次，退出时 Close() 兜底刷盘，大幅减少闪存写放大）
 	m.statsDirty = true
 	if time.Since(m.lastStatsSave) >= 2*time.Minute {
@@ -632,28 +615,23 @@ func (m *Manager) FetchLiveRuleCount() int {
 		defer m.mu.RUnlock()
 		return m.cachedRules
 	}
-
 	client := &http.Client{Timeout: 2 * time.Second}
 	resp, err := client.Get(m.mihomoAPI + "/providers/rules")
 	if err != nil {
 		return getCached()
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		return getCached()
 	}
-
 	var data struct {
 		Providers map[string]struct {
 			RuleCount int `json:"ruleCount"`
 		} `json:"providers"`
 	}
-
 	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
 		return getCached()
 	}
-
 	total := 0
 	seen := make(map[string]bool, len(data.Providers))
 	for name, p := range data.Providers {
@@ -663,7 +641,6 @@ func (m *Manager) FetchLiveRuleCount() int {
 		seen[name] = true
 		total += p.RuleCount
 	}
-
 	if total > 0 {
 		m.mu.Lock()
 		m.cachedRules = total
@@ -671,7 +648,6 @@ func (m *Manager) FetchLiveRuleCount() int {
 		m.mu.Unlock()
 		return total
 	}
-
 	return getCached()
 }
 
@@ -690,13 +666,11 @@ func (m *Manager) SetCachedRules(total int) {
 func (m *Manager) GetStats(enabled bool, customRuleCount int) Stats {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	// Refresh rule count if cached for over 60 seconds
 	if time.Since(m.lastCheck) > 60*time.Second {
 		m.lastCheck = time.Now()
 		go m.FetchLiveRuleCount()
 	}
-
 	now := time.Now()
 	liveQueries := m.queryCount
 	liveBlocked := m.blockedCount
@@ -704,7 +678,6 @@ func (m *Manager) GetStats(enabled bool, customRuleCount int) Stats {
 	if liveQueries > 0 {
 		blockedPct = math.Round((float64(liveBlocked)/float64(liveQueries))*1000) / 10
 	}
-
 	// Build honest 24-hour arrays without synthetic uptime fabrication
 	curHour := now.Hour()
 	hourlyLatency := make([]int, 24)
@@ -720,7 +693,6 @@ func (m *Manager) GetStats(enabled bool, customRuleCount int) Stats {
 	} else {
 		hourlyLatency[curHour] = 3
 	}
-
 	// Aggregate top blocked domains directly from real recorded interceptions
 	domainCounts := make(map[string]int)
 	for _, r := range m.records {
@@ -731,7 +703,6 @@ func (m *Manager) GetStats(enabled bool, customRuleCount int) Stats {
 	for _, item := range m.topBlocked {
 		domainCounts[item.Domain] += item.Count
 	}
-
 	type kv struct {
 		domain string
 		count  int
@@ -743,7 +714,6 @@ func (m *Manager) GetStats(enabled bool, customRuleCount int) Stats {
 	sort.Slice(sortedList, func(i, j int) bool {
 		return sortedList[i].count > sortedList[j].count
 	})
-
 	top := make([]TopBlockedItem, 0, len(sortedList))
 	for i, item := range sortedList {
 		if i >= 10 {
@@ -759,24 +729,20 @@ func (m *Manager) GetStats(enabled bool, customRuleCount int) Stats {
 			Percent: pct,
 		})
 	}
-
 	recCopy := make([]BlockedRecord, len(m.records))
 	copy(recCopy, m.records)
-
 	totalRules := m.cachedRules + customRuleCount
 	for _, src := range m.filterConfig.RuleSources {
 		if src.Enabled && src.RulesCount > 0 {
 			totalRules += src.RulesCount
 		}
 	}
-
 	// 🛡️ 师父防雷补丁 5: 遥测原子快照读取，Total 由子项直接派生求和，100% 绝对收敛自洽
 	ads := m.catAds.Load()
 	priv := m.catPrivacy.Load()
 	mal := m.catMalicious.Load()
 	other := m.catOther.Load()
 	catTotal := ads + priv + mal + other
-
 	catStats := InterceptStats{
 		Ads:       ads,
 		Privacy:   priv,
@@ -784,11 +750,9 @@ func (m *Manager) GetStats(enabled bool, customRuleCount int) Stats {
 		Other:     other,
 		Total:     catTotal,
 	}
-
 	if catTotal > uint64(liveBlocked) {
 		liveBlocked = int(catTotal)
 	}
-
 	return Stats{
 		TotalRules:         totalRules,
 		BlockedToday:       m.blockedToday,

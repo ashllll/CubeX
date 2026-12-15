@@ -1,0 +1,35 @@
+[Unit]
+Description=Read-only gateway and internet probes with LAN AI notifications
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=rp5-netpulse
+RuntimeDirectory=rp5-netpulse
+StateDirectoryMode=0700
+RuntimeDirectoryMode=0700
+EnvironmentFile=/etc/rp5-netdoctor/monitor.env
+LoadCredential=model-key:/etc/rp5-netdoctor/model-key
+LoadCredential=sendkey:/etc/scope-recall-watchdog/serverchan.key
+ExecStart=/usr/bin/python3 -B /usr/local/lib/rp5-netdoctor/pulse.py
+Restart=always
+RestartSec=5
+Nice=10
+CPUQuota=15%
+MemoryMax=96M
+TasksMax=36
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Environment=LC_ALL=C
+
+[Install]
+WantedBy=multi-user.target

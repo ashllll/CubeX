@@ -20,24 +20,24 @@ func TestV1024_NodeAddLoopbackVsExternalLocalPort(t *testing.T) {
 	mgr := engine.NewManager(t.TempDir(), ir)
 	srv := &Server{engMgr: mgr}
 
-	// 1. Self-listening MixedPort (7890) MUST be rejected
-	reqSelf := httptest.NewRequest(http.MethodPost, "/api/v1/config/subscriptions/node/add", strings.NewReader(`{"name":"SelfLoop","link":"socks5://127.0.0.1:7890"}`))
+	// 1. Self-listening MixedPort (7890) MUST be skipped
+	reqSelf := httptest.NewRequest(http.MethodPost, "/api/v1/config/subscriptions/node/batch-add", strings.NewReader(`{"items":[{"name":"SelfLoop","link":"socks5://127.0.0.1:7890"}]}`))
 	recSelf := httptest.NewRecorder()
-	srv.handleNodeAdd(recSelf, reqSelf)
+	srv.handleNodeBatchAdd(recSelf, reqSelf)
 	var resSelf map[string]any
 	_ = json.Unmarshal(recSelf.Body.Bytes(), &resSelf)
-	if ok, _ := resSelf["ok"].(bool); ok {
-		t.Fatalf("expected self MixedPort 127.0.0.1:7890 to be rejected, got ok=true: %+v", resSelf)
+	if resSelf["added_nodes"] != float64(0) || resSelf["skipped_loopback"] != float64(1) {
+		t.Fatalf("expected self MixedPort 127.0.0.1:7890 to be skipped, got: %+v", resSelf)
 	}
 
 	// 2. External third-party local mixed port (127.0.0.1:35230) MUST be allowed
-	reqExt := httptest.NewRequest(http.MethodPost, "/api/v1/config/subscriptions/node/add", strings.NewReader(`{"name":"LocalClient35230","link":"socks5://127.0.0.1:35230"}`))
+	reqExt := httptest.NewRequest(http.MethodPost, "/api/v1/config/subscriptions/node/batch-add", strings.NewReader(`{"items":[{"name":"LocalClient35230","link":"socks5://127.0.0.1:35230"}]}`))
 	recExt := httptest.NewRecorder()
-	srv.handleNodeAdd(recExt, reqExt)
+	srv.handleNodeBatchAdd(recExt, reqExt)
 	var resExt map[string]any
 	_ = json.Unmarshal(recExt.Body.Bytes(), &resExt)
-	if ok, _ := resExt["ok"].(bool); !ok {
-		t.Fatalf("expected external local port 127.0.0.1:35230 to succeed, got %+v", resExt)
+	if resExt["added_nodes"] != float64(1) || resExt["skipped_loopback"] != float64(0) {
+		t.Fatalf("expected external local port 127.0.0.1:35230 to be added, got %+v", resExt)
 	}
 }
 

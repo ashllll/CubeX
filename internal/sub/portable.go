@@ -83,7 +83,6 @@ func generateCompactHighEntropyToken() (string, error) {
 func (g *PortableAuthGuard) loadOrInit() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-
 	if g.filePath != "" {
 		if raw, err := os.ReadFile(g.filePath); err == nil {
 			var loaded PortableExportConfig
@@ -93,7 +92,6 @@ func (g *PortableAuthGuard) loadOrInit() {
 			}
 		}
 	}
-
 	tok, err := generateCompactHighEntropyToken()
 	if err != nil {
 		tok = fmt.Sprintf("cbx_%d", time.Now().UnixNano())
@@ -233,7 +231,6 @@ func (g *PortableAuthGuard) VerifyRequest(r *http.Request) RateLimitDecision {
 func (g *PortableAuthGuard) verifyWithClock(r *http.Request, now time.Time) RateLimitDecision {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-
 	if !g.cfg.Enabled {
 		return RateLimitDecision{
 			Allowed:    false,
@@ -241,7 +238,6 @@ func (g *PortableAuthGuard) verifyWithClock(r *http.Request, now time.Time) Rate
 			Reason:     "随身同源配置导出已在控制台停用",
 		}
 	}
-
 	clientIP := extractClientIPForRateLimit(r)
 	if rec, ok := g.attempts[clientIP]; ok {
 		if now.Before(rec.lockedUntil) {
@@ -257,7 +253,6 @@ func (g *PortableAuthGuard) verifyWithClock(r *http.Request, now time.Time) Rate
 			}
 		}
 	}
-
 	provided := extractBearerOrQueryToken(r)
 	stored := g.cfg.Token
 	if provided != "" && stored != "" {
@@ -271,7 +266,6 @@ func (g *PortableAuthGuard) verifyWithClock(r *http.Request, now time.Time) Rate
 			}
 		}
 	}
-
 	// 记录失败次数并严格保证追踪表上限 <= portableMaxTrackedIPs
 	rec, exists := g.attempts[clientIP]
 	if !exists {
@@ -304,7 +298,6 @@ func (g *PortableAuthGuard) verifyWithClock(r *http.Request, now time.Time) Rate
 		rec.count = 0
 		rec.firstFail = now
 	}
-
 	rec.count++
 	rec.lastSeen = now
 	if rec.count >= portableMaxConsecFailures {
@@ -328,7 +321,6 @@ func (g *PortableAuthGuard) verifyWithClock(r *http.Request, now time.Time) Rate
 			Reason:        fmt.Sprintf("令牌验证连续失败已触发冷却锁定（请 %d 秒后重试）", retrySec),
 		}
 	}
-
 	if provided == "" {
 		return RateLimitDecision{
 			Allowed:    false,

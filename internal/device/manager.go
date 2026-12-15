@@ -119,11 +119,9 @@ func (m *Manager) saveStoreLocked() error {
 func (m *Manager) SetAlias(ip, mac, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	name = strings.TrimSpace(name)
 	ip = strings.TrimSpace(ip)
 	mac = strings.ToUpper(strings.TrimSpace(mac))
-
 	if name == "" {
 		if mac != "" {
 			delete(m.store.Aliases, mac)
@@ -142,11 +140,9 @@ func (m *Manager) SetAlias(ip, mac, name string) error {
 			m.store.Aliases[ip] = name
 		}
 	}
-
 	if err := m.saveStoreLocked(); err != nil {
 		return err
 	}
-
 	// Try to sync alias back to RouterOS DHCP / ARP comment if connected
 	if m.rosMgr != nil && mac != "" {
 		go func(targetMAC, aliasName string) {
@@ -167,7 +163,6 @@ func (m *Manager) SetAlias(ip, mac, name string) error {
 			}
 		}(mac, name)
 	}
-
 	return nil
 }
 
@@ -175,7 +170,6 @@ func (m *Manager) SetAlias(ip, mac, name string) error {
 func (m *Manager) ResolveName(ip, mac string) string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
 	if mac != "" {
 		if name, ok := m.store.Aliases[strings.ToUpper(mac)]; ok && name != "" {
 			return name
@@ -193,35 +187,29 @@ func (m *Manager) ResolveName(ip, mac string) string {
 func (m *Manager) SetPolicy(ip, mac, mode, boundNode string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	ip = strings.TrimSpace(ip)
 	mac = strings.ToUpper(strings.TrimSpace(mac))
 	mode = strings.TrimSpace(mode)
 	if mode == "" {
 		mode = "rule"
 	}
-
 	if m.store.Policies == nil {
 		m.store.Policies = make(map[string]DevicePolicy)
 	}
-
 	policy := DevicePolicy{
 		Mode:      mode,
 		BoundNode: boundNode,
 		LastIP:    ip,
 	}
-
 	if ip != "" {
 		m.store.Policies[ip] = policy
 	}
 	if mac != "" {
 		m.store.Policies[mac] = policy
 	}
-
 	if err := m.saveStoreLocked(); err != nil {
 		return err
 	}
-
 	// Sync to RouterOS cubex-clients if connected
 	if m.rosMgr != nil && ip != "" && ip != "-" {
 		enable := (mode == "proxy" || mode == "rule" || mode == "node" || mode == "media")
@@ -234,7 +222,6 @@ func (m *Manager) SetPolicy(ip, mac, mode, boundNode string) error {
 		}
 		_ = m.rosMgr.SetClientProxy(ip, enable, aliasName)
 	}
-
 	return nil
 }
 
@@ -274,7 +261,6 @@ func (m *Manager) BatchSetDevicePolicies(ips []string, enable bool, preserveMedi
 	if enable {
 		targetMode = "proxy"
 	}
-
 	discovered := m.GetDevices()
 	ipToMAC := make(map[string]string, len(discovered))
 	for _, d := range discovered {
@@ -284,7 +270,6 @@ func (m *Manager) BatchSetDevicePolicies(ips []string, enable bool, preserveMedi
 			}
 		}
 	}
-
 	type targetEntry struct {
 		ip  string
 		mac string
@@ -314,14 +299,12 @@ func (m *Manager) BatchSetDevicePolicies(ips []string, enable bool, preserveMedi
 			targets = append(targets, targetEntry{ip: ip, mac: mac})
 		}
 	}
-
 	var res BatchPolicyResult
 	type rosSyncItem struct {
 		ip    string
 		alias string
 	}
 	rosItems := make([]rosSyncItem, 0, len(targets))
-
 	m.mu.Lock()
 	if m.store.Policies == nil {
 		m.store.Policies = make(map[string]DevicePolicy)
@@ -370,11 +353,9 @@ func (m *Manager) BatchSetDevicePolicies(ips []string, enable bool, preserveMedi
 	}
 	rosMgr := m.rosMgr
 	m.mu.Unlock()
-
 	if saveErr != nil {
 		return res, saveErr
 	}
-
 	if rosMgr != nil {
 		for _, item := range rosItems {
 			_ = rosMgr.SetClientProxy(item.ip, enable, item.alias)
@@ -393,7 +374,6 @@ func (m *Manager) BatchSetDeviceProxy(enable bool) error {
 func (m *Manager) GetPolicies() map[string]DevicePolicy {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
 	out := make(map[string]DevicePolicy)
 	for k, v := range m.store.Policies {
 		out[k] = v
@@ -405,13 +385,10 @@ func (m *Manager) GetPolicies() map[string]DevicePolicy {
 func (m *Manager) GetDevices() []Device {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
 	deviceMap := make(map[string]*Device) // key: IP
 	macToIP := make(map[string]string)
-
 	now := time.Now().Unix()
 	rosReachable := m.rosMgr != nil && m.rosMgr.IsConnectedCached()
-
 	var rosProxiedClients map[string]bool
 	if rosReachable {
 		if proxiedIPs, err := m.rosMgr.GetProxiedClients(); err == nil {
@@ -421,7 +398,6 @@ func (m *Manager) GetDevices() []Device {
 			}
 		}
 	}
-
 	// 1. Fetch from RouterOS DHCP server leases (richest info)
 	if rosReachable {
 		if data, err := m.rosMgr.QueryROS("/ip/dhcp-server/lease"); err == nil {
@@ -457,7 +433,6 @@ func (m *Manager) GetDevices() []Device {
 				}
 			}
 		}
-
 		// 2. Fetch from RouterOS ARP table
 		if data, err := m.rosMgr.QueryROS("/ip/arp"); err == nil {
 			var arps []map[string]any
@@ -504,7 +479,6 @@ func (m *Manager) GetDevices() []Device {
 			}
 		}
 	}
-
 	// 3. Read local Linux /proc/net/arp
 	if f, err := os.Open("/proc/net/arp"); err == nil {
 		defer f.Close()
@@ -545,7 +519,6 @@ func (m *Manager) GetDevices() []Device {
 			}
 		}
 	}
-
 	// 4. Inject active connections client IPs from Clash
 	req, err := http.NewRequest(http.MethodGet, m.clashURL+"/connections", nil)
 	if err == nil {
@@ -583,7 +556,6 @@ func (m *Manager) GetDevices() []Device {
 			netutil.DrainAndCloseBody(resp)
 		}
 	}
-
 	// 5. Apply user custom aliases from local store
 	var result []Device
 	for ip, d := range deviceMap {
@@ -609,7 +581,6 @@ func (m *Manager) GetDevices() []Device {
 				d.Name = d.IP
 			}
 		}
-
 		// Populate routing policy
 		if pol, ok := m.store.Policies[ip]; ok {
 			d.Mode = pol.Mode
@@ -623,7 +594,6 @@ func (m *Manager) GetDevices() []Device {
 		if d.Mode == "" {
 			d.Mode = "rule"
 		}
-
 		// When RouterOS is connected, cubex-clients address list is authoritative for proxy state
 		if rosProxiedClients != nil {
 			if rosProxiedClients[d.IP] {
@@ -639,10 +609,8 @@ func (m *Manager) GetDevices() []Device {
 			d.IsProxied = (d.Mode == "proxy" || d.Mode == "rule" || d.Mode == "node" || d.Mode == "media")
 		}
 		d.IsMedia = (d.Mode == "media")
-
 		result = append(result, *d)
 	}
-
 	// Also add any stored aliases/policies that might not be in ARP currently (offline devices)
 	for key, alias := range m.store.Aliases {
 		if strings.Contains(key, ":") { // MAC
@@ -715,7 +683,6 @@ func (m *Manager) GetDevices() []Device {
 			}
 		}
 	}
-
 	// Surface any explicitly persisted device policies that were not yet seen in ARP/leases
 	if len(result) == 0 && len(m.store.Policies) > 0 {
 		for ip, pol := range m.store.Policies {
@@ -740,11 +707,9 @@ func (m *Manager) GetDevices() []Device {
 			})
 		}
 	}
-
 	// Deterministic ordering prevents UI cards from jumping randomly across refreshes:
 	// 1. Online first -> 2. Custom alias or non-default mode first -> 3. IPv4 numeric asc -> 4. MAC lexical -> 5. Name
 	sortDevicesDeterministically(result)
-
 	return result
 }
 

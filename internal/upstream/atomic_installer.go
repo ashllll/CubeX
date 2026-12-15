@@ -68,35 +68,29 @@ func (a *AtomicInstaller) InstallFile(
 		runtime.GC()
 		debug.FreeOSMemory()
 	}()
-
 	targetDir := filepath.Dir(targetPath)
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		return fmt.Errorf("create target dir failed: %w", err)
 	}
-
 	// Step 1: Stage file in the exact same directory (same filesystem inode, avoids EXDEV on rename)
 	stagePath := filepath.Join(targetDir, fmt.Sprintf(".cubex-stage-%s.%d.tmp", filepath.Base(targetPath), time.Now().UnixNano()))
 	defer func() {
 		_ = os.Remove(stagePath)
 	}()
-
 	// Step 2: Stream download with on-the-fly SHA256 calculation
 	actualHash, err := a.streamDownloadToStage(ctx, downloadURL, stagePath, fileMode)
 	if err != nil {
 		return fmt.Errorf("stream download failed: %w", err)
 	}
-
 	if expectedSHA256 != "" && !strings.EqualFold(actualHash, expectedSHA256) {
 		return fmt.Errorf("sha256 mismatch: expected %s, got %s", expectedSHA256, actualHash)
 	}
-
 	// Step 3: Offline pre-flight validation
 	if validator != nil {
 		if err := validator(ctx, stagePath); err != nil {
 			return fmt.Errorf("pre-install validation failed: %w", err)
 		}
 	}
-
 	// Step 4: Backup existing file to .bak and perform atomic rename (avoids ETXTBSY on running binaries)
 	bakPath := targetPath + ".bak"
 	hasBackup := false
@@ -107,14 +101,12 @@ func (a *AtomicInstaller) InstallFile(
 		}
 		hasBackup = true
 	}
-
 	if err := os.Rename(stagePath, targetPath); err != nil {
 		if hasBackup {
 			_ = os.Rename(bakPath, targetPath)
 		}
 		return fmt.Errorf("atomic rename stage to target failed: %w", err)
 	}
-
 	// Step 5: Post-reload hook; if hot reload fails, trigger immediate rollback
 	if postReload != nil {
 		if err := postReload(ctx); err != nil {
@@ -125,7 +117,6 @@ func (a *AtomicInstaller) InstallFile(
 			return fmt.Errorf("post-reload failed, rolled back automatically: %w", err)
 		}
 	}
-
 	if hasBackup {
 		_ = os.Remove(bakPath)
 	}
@@ -137,7 +128,6 @@ func (a *AtomicInstaller) streamDownloadToStage(ctx context.Context, url, stageP
 	if err != nil {
 		return "", err
 	}
-
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
 		return "", err
@@ -146,28 +136,22 @@ func (a *AtomicInstaller) streamDownloadToStage(ctx context.Context, url, stageP
 		_, _ = io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
 	}()
-
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("unexpected http status %d", resp.StatusCode)
 	}
-
 	f, err := os.OpenFile(stagePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return "", err
 	}
-
 	hasher := sha256.New()
 	limitedReader := io.LimitReader(resp.Body, a.maxAssetSize)
 	teeReader := io.TeeReader(limitedReader, hasher)
-
 	bufPtr := copyBufPool.Get().(*[]byte)
 	defer copyBufPool.Put(bufPtr)
-
 	if _, err := io.CopyBuffer(f, teeReader, *bufPtr); err != nil {
 		_ = f.Close()
 		return "", err
 	}
-
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		return "", err
@@ -175,7 +159,6 @@ func (a *AtomicInstaller) streamDownloadToStage(ctx context.Context, url, stageP
 	if err := f.Close(); err != nil {
 		return "", err
 	}
-
 	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
@@ -186,7 +169,6 @@ func VerifyELFBinary(_ context.Context, stageFilePath string) error {
 		return err
 	}
 	defer f.Close()
-
 	magic := make([]byte, 4)
 	if _, err := io.ReadFull(f, magic); err != nil {
 		return fmt.Errorf("read elf header failed: %w", err)

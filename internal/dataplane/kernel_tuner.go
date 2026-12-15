@@ -22,29 +22,24 @@ func OptimizeKernelForHighThroughput(workDir string) *KernelTuneReport {
 	report := &KernelTuneReport{
 		FakeIPCachePath: filepath.Join(workDir, "cache_fakeip.db"),
 	}
-
 	// 1. 调优 UDP Socket 缓冲区上限（适配千兆高速传输）
 	errR := writeSysctlSafe("/proc/sys/net/core/rmem_max", "8388608")
 	errW := writeSysctlSafe("/proc/sys/net/core/wmem_max", "8388608")
 	if errR == nil && errW == nil {
 		report.UDPBuffersOptimized = true
 	}
-
 	// 2. 调优 Conntrack 超时水位，加速回收半关闭与僵尸 UDP 会话
 	_ = writeSysctlSafe("/proc/sys/net/netfilter/nf_conntrack_udp_timeout", "30")
 	_ = writeSysctlSafe("/proc/sys/net/netfilter/nf_conntrack_udp_timeout_stream", "120")
 	if err := writeSysctlSafe("/proc/sys/net/netfilter/nf_conntrack_tcp_timeout_time_wait", "30"); err == nil {
 		report.ConntrackOptimized = true
 	}
-
 	// 3. 检测宿主内核是否已启用 BBR 拥塞控制
 	cc := readSysctlSafe("/proc/sys/net/ipv4/tcp_congestion_control")
 	report.BBRDetected = strings.Contains(strings.ToLower(cc), "bbr")
-
 	// 4. 确保非对称路由松弛过滤 (rp_filter = 2)，杜绝多网卡/宿主 NAS 下 Lucky STUN 与回程包被内核静默丢弃
 	_ = writeSysctlSafe("/proc/sys/net/ipv4/conf/all/rp_filter", "2")
 	_ = writeSysctlSafe("/proc/sys/net/ipv4/conf/default/rp_filter", "2")
-
 	return report
 }
 

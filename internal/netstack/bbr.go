@@ -47,44 +47,37 @@ func GetBBRManager() *BBRManager {
 func (m *BBRManager) Detect() BBRStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	status := BBRStatus{
 		CurrentAlgorithm: "cubic",
 		DefaultQdisc:     "fq_codel",
 		FastOpenCode:     0,
 		KernelVersion:    runtime.GOOS + "/" + runtime.GOARCH,
 	}
-
 	if runtime.GOOS != "linux" {
 		status.CurrentAlgorithm = "default"
 		status.BBRVersion = "unsupported_os"
 		m.status = status
 		return status
 	}
-
 	// 1. Read available algorithms
 	if data, err := os.ReadFile("/proc/sys/net/ipv4/tcp_available_congestion_control"); err == nil {
 		algs := strings.Fields(strings.TrimSpace(string(data)))
 		status.AvailableAlgorithms = algs
 	}
-
 	// 2. Read current algorithm
 	if data, err := os.ReadFile("/proc/sys/net/ipv4/tcp_congestion_control"); err == nil {
 		status.CurrentAlgorithm = strings.TrimSpace(string(data))
 	}
-
 	// 3. Read default qdisc
 	if data, err := os.ReadFile("/proc/sys/net/core/default_qdisc"); err == nil {
 		status.DefaultQdisc = strings.TrimSpace(string(data))
 	}
-
 	// 4. Read TCP Fast Open
 	if data, err := os.ReadFile("/proc/sys/net/ipv4/tcp_fastopen"); err == nil {
 		var code int
 		fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &code)
 		status.FastOpenCode = code
 	}
-
 	// 5. Check if BBR / BBRv3 is enabled
 	hasBBR3 := false
 	hasBBR := false
@@ -95,7 +88,6 @@ func (m *BBRManager) Detect() BBRStatus {
 			hasBBR = true
 		}
 	}
-
 	if strings.Contains(status.CurrentAlgorithm, "bbr") {
 		status.IsBBREnabled = true
 		if status.CurrentAlgorithm == "bbr3" || hasBBR3 {
@@ -110,12 +102,10 @@ func (m *BBRManager) Detect() BBRStatus {
 	} else {
 		status.BBRVersion = status.CurrentAlgorithm
 	}
-
 	// Read kernel release
 	if data, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
 		status.KernelVersion = strings.TrimSpace(string(data))
 	}
-
 	m.status = status
 	return status
 }
@@ -125,10 +115,8 @@ func (m *BBRManager) Optimize() (BBRStatus, error) {
 	if runtime.GOOS != "linux" {
 		return m.Detect(), nil
 	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	// Target algorithm: prioritize bbr3, fallback to bbr
 	targetAlg := "bbr"
 	for _, a := range m.status.AvailableAlgorithms {
@@ -137,27 +125,21 @@ func (m *BBRManager) Optimize() (BBRStatus, error) {
 			break
 		}
 	}
-
 	// 1. Try loading tcp_bbr kernel module if bbr not present
 	if !m.status.IsBBREnabled {
 		_ = exec.Command("modprobe", "tcp_bbr").Run()
 	}
-
 	// 2. Set default qdisc to fq (BBR requirement)
 	_ = os.WriteFile("/proc/sys/net/core/default_qdisc", []byte("fq\n"), 0644)
-
 	// 3. Set TCP congestion control to bbr / bbr3
 	_ = os.WriteFile("/proc/sys/net/ipv4/tcp_congestion_control", []byte(targetAlg+"\n"), 0644)
-
 	// 4. Enable TCP Fast Open (3 = client & server)
 	_ = os.WriteFile("/proc/sys/net/ipv4/tcp_fastopen", []byte("3\n"), 0644)
-
 	// 5. Optimize socket buffer limits (up to 32MB buffers for 2.5G/10G line-rate)
 	_ = os.WriteFile("/proc/sys/net/core/rmem_max", []byte("33554432\n"), 0644)
 	_ = os.WriteFile("/proc/sys/net/core/wmem_max", []byte("33554432\n"), 0644)
 	_ = os.WriteFile("/proc/sys/net/ipv4/tcp_rmem", []byte("4096 87380 33554432\n"), 0644)
 	_ = os.WriteFile("/proc/sys/net/ipv4/tcp_wmem", []byte("4096 65536 33554432\n"), 0644)
-
 	// Re-detect to confirm changes
 	status := m.status
 	if data, err := os.ReadFile("/proc/sys/net/ipv4/tcp_congestion_control"); err == nil {
@@ -175,7 +157,6 @@ func (m *BBRManager) Optimize() (BBRStatus, error) {
 	if data, err := os.ReadFile("/proc/sys/net/ipv4/tcp_fastopen"); err == nil {
 		fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &status.FastOpenCode)
 	}
-
 	m.status = status
 	return status, nil
 }

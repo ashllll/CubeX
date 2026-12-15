@@ -42,22 +42,18 @@ func ServeDiagnosticBundle(
 	return func(w http.ResponseWriter, r *http.Request) {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
-
 		var events []FlightEvent
 		if recorder != nil {
 			events = recorder.Snapshot(RingBufferCapacity)
 		}
-
 		var redactedIR string
 		if rawIRSnapshotFn != nil {
 			redactedIR = RedactSensitiveJSON(rawIRSnapshotFn())
 		}
-
 		engineName := ""
 		if activeEngineFn != nil {
 			engineName = activeEngineFn()
 		}
-
 		bundle := DiagBundlePayload{
 			ExportedAt:    time.Now(),
 			GoVersion:     runtime.Version(),
@@ -69,19 +65,16 @@ func ServeDiagnosticBundle(
 			FlightEvents:  events,
 			RedactedIRRaw: redactedIR,
 		}
-
 		filename := fmt.Sprintf("cubex-diag-%s.json.gz", time.Now().Format("20060102-150405"))
 		w.Header().Set("Content-Type", "application/gzip")
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 		w.Header().Set("Cache-Control", "no-store")
-
 		gz, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
 		if err != nil {
 			http.Error(w, "gzip init failed", http.StatusInternalServerError)
 			return
 		}
 		defer gz.Close()
-
 		enc := json.NewEncoder(gz)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(bundle)

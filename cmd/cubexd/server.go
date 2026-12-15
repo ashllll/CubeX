@@ -13,7 +13,6 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/deployer"
 	"github.com/zyeyefyass/CubeX/internal/device"
 	"github.com/zyeyefyass/CubeX/internal/diagnostics"
-	"github.com/zyeyefyass/CubeX/internal/dnsradar"
 	"github.com/zyeyefyass/CubeX/internal/dnsrewrite"
 	"github.com/zyeyefyass/CubeX/internal/engine"
 	"github.com/zyeyefyass/CubeX/internal/host"
@@ -24,9 +23,7 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"github.com/zyeyefyass/CubeX/internal/perf"
 	"github.com/zyeyefyass/CubeX/internal/probe"
-	"github.com/zyeyefyass/CubeX/internal/profile"
 	"github.com/zyeyefyass/CubeX/internal/ros"
-	"github.com/zyeyefyass/CubeX/internal/rules"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 	"github.com/zyeyefyass/CubeX/internal/security"
 	"github.com/zyeyefyass/CubeX/internal/sub"
@@ -59,23 +56,18 @@ func NewServer(dir string, corePID int) (*Server, error) {
 	dataDir := storeLayout.DataDir
 	_ = os.MkdirAll(storeLayout.EtcDir, 0755)
 	_ = os.MkdirAll(dataDir, 0755)
-
 	// Ensure kernel forwarding on Linux; never inject unconditional global POSTROUTING MASQUERADE
 	// (breaks 127.0.0.1:53 lo loopback via nf_nat_masquerade_ipv4 NF_DROP and triggers host_nat_masquerade).
 	if !inherited && runtime.GOOS == "linux" {
 		netCmd := buildLinuxStartupNetCmd(os.Getenv("CUBEX_ENABLE_HOST_MASQUERADE") == "1", detectOutboundInterface())
 		_ = exec.Command("sh", "-c", netCmd).Run()
 	}
-
 	// Initialize Universal IR
-
 	cfgIR := schema.NewDefaultIR()
-
 	// Engine Manager
-
 	var engMgr *engine.Manager
 	if inherited {
-		engMgr, err = engine.InheritMihomo(dir, corePID)
+		engMgr, err = engine.InheritCore(dir, corePID)
 		if err != nil {
 			return nil, err
 		}
@@ -85,11 +77,8 @@ func NewServer(dir string, corePID int) (*Server, error) {
 	if loadedIR := engMgr.GetIR(); loadedIR != nil {
 		cfgIR = loadedIR
 	}
-
 	// Netstack Controller
-
 	netCtrl := netstack.NewController(cfgIR.Network.TProxyPort, cfgIR.Network.DNSPort, cfgIR.Network.TunInterface)
-
 	// ROS Client with dynamic gateway and outbound IP discovery (Rule 7 Zero-Hardcode)
 	detectedGW := detectDefaultGateway()
 	detectedSelf := detectOutboundIP()
@@ -98,21 +87,13 @@ func NewServer(dir string, corePID int) (*Server, error) {
 		CubeXIP:  detectedSelf,
 		Username: "admin",
 	})
-
 	// Sub Center
-
 	subCenter := sub.NewCenterWithWorkDir(dir, func() *schema.ConfigIR {
-
 		return engMgr.GetIR()
-
 	})
-
 	// Host Base Manager
-
 	hostMgr := host.NewManager(dir)
-
 	// ROS Manager
-
 	ros.SetLocalPanelVersion(version)
 	rosMgr := ros.NewManager(dir)
 	rosMgr.SetMixedPortProvider(func() int {
@@ -131,61 +112,34 @@ func NewServer(dir string, corePID int) (*Server, error) {
 		}
 		return compiler.BuildMihomo(ir)
 	})
-
 	// Adblock & Domain Filter Manager
-
 	adblockMgr := adblock.NewManager(config.ResolveClashAPIBase(cfgIR.Network.ClashAPIPort))
-
 	adblockMgr.InitStorage(dir)
-
 	filterCfg := adblockMgr.GetFilterConfig()
-
 	cfgIR.AdBlockEnabled = filterCfg.Enabled
-
 	cfgIR.AdBlockWhitelist = filterCfg.WhitelistDomains
-
 	// DNS Rewrite Manager (CNAME & Static A Mapping)
-
 	dnsRewriteMgr := dnsrewrite.NewManager(dir)
-
 	rwCfg := dnsRewriteMgr.GetConfig()
-
 	cfgIR.DNSRewriteEnabled = rwCfg.Enabled
-
 	cfgIR.DNSRewrites = rwCfg.Rules
 	if !inherited {
 		engMgr.UpdateIR(cfgIR)
 	}
-
 	// Backup Time Machine Manager
-
 	backupMgr := backup.NewManager(dir)
-
 	// AI Copilot
-
-	aiCopilot := ai.NewCopilot(dir, nil, nil, nil, func() error {
-
-		_, err := engMgr.SwitchEngine(engMgr.GetActiveEngine())
-
-		return err
-
-	})
-
+	aiCopilot := ai.NewCopilot(dir)
 	// LAN Device Discovery & Alias Manager
-
 	devMgr := device.NewManager(dir, rosMgr, config.ResolveClashAPIBase(cfgIR.Network.ClashAPIPort))
-
 	// Ring Log Buffer (Fixed-size true circular buffer calibrated by host RAM)
 	ringCap := 350
 	if perf.DetectTotalRAMMb() < 1024 {
 		ringCap = 250
 	}
 	logBuffer := NewRingLogBuffer(ringCap)
-
 	logWriter := &LogBufferWriter{buf: logBuffer}
-
 	log.SetOutput(io.MultiWriter(os.Stderr, logWriter))
-
 	if !inherited && runtime.GOOS == "linux" {
 		resolvAudit := netenv.AuditResolvConf("/etc/resolv.conf", nil, detectedGW)
 		if resolvAudit.HasSelfLoop {
@@ -205,90 +159,56 @@ func NewServer(dir string, corePID int) (*Server, error) {
 			logBuffer.Add("INFO", "DNS_GUARD", fmt.Sprintf("宿主机 /etc/resolv.conf 启动预检通过，无自环风险 (nameservers: %s)", strings.Join(resolvAudit.Nameservers, ", ")))
 		}
 	}
-
 	themeMgr, err := themes.NewManagerFromWorkDir(dir)
 	if err != nil {
 		log.Printf("[Themes] Failed to initialize theme manager: %v", err)
 	}
-
 	engMgr.SetLogCallback(func(level, module, msg string) {
-
 		if level == "DEBUG" {
 			return
 		}
-
 		if domain, clientIP, rule, ok := parseAdblockIntercept(msg); ok && adblockMgr != nil {
 			adblockMgr.RecordBlocked(domain, clientIP, rule)
 		}
-
 		if isRoutineEngineLogMessage(level, module, msg) {
 			return
 		}
-
 		logBuffer.Add(level, module, msg)
-
 	})
-
 	srv := &Server{
-
-		workDir: dir,
-
-		engMgr: engMgr,
-
-		netCtrl: netCtrl,
-
-		rosClient: rosClient,
-
-		subCenter: subCenter,
-
-		adblockMgr: adblockMgr,
-
-		dnsRewriteMgr: dnsRewriteMgr,
-
-		backupMgr: backupMgr,
-
-		aiCopilot: aiCopilot,
-
-		hostMgr: hostMgr,
-
-		rosMgr: rosMgr,
-
+		workDir:         dir,
+		engMgr:          engMgr,
+		netCtrl:         netCtrl,
+		rosClient:       rosClient,
+		subCenter:       subCenter,
+		adblockMgr:      adblockMgr,
+		dnsRewriteMgr:   dnsRewriteMgr,
+		backupMgr:       backupMgr,
+		aiCopilot:       aiCopilot,
+		hostMgr:         hostMgr,
+		rosMgr:          rosMgr,
 		devMgr:          devMgr,
 		themeMgr:        themeMgr,
-		deltaRulesMgr:   rules.NewDeltaManager(filepath.Join(dataDir, "rules_manifest.json"), filepath.Join(dataDir, "ir_cache.bin")),
 		diagEngine:      diagnostics.NewEngine(),
 		bbrMgr:          netstack.GetBBRManager(),
-		topoMgr:         host.GetTopologyManager(),
-		sceneMgr:        profile.NewScenePresetManager(dataDir),
-		timeMachine:     telemetry.NewTimeMachine(144),
-		dnsRadarMgr:     dnsradar.NewDNSRadarManager(dataDir),
-		weeklyReportMgr: telemetry.GetWeeklyReportManager(),
 		authMgr:         NewConsoleAuthManager(dir),
 		ewmaMgr:         probe.NewEWMAManager(),
 		triangleEngine:  probe.NewTriangleEngine(0.40, 0.30, 0.30),
 		bandwidthProber: probe.NewBandwidthProber(probe.DefaultQuotaConfig),
 		switchHistory:   probe.NewSwitchHistoryRing(64),
-
-		logBuffer:    logBuffer,
-		delayCache:   make(map[string]delayCacheEntry),
-		delaySFGroup: make(map[string]*delayFlightCall),
-		stopCh:       make(chan struct{}),
-
+		logBuffer:       logBuffer,
+		delayCache:      make(map[string]delayCacheEntry),
+		delaySFGroup:    make(map[string]*delayFlightCall),
+		stopCh:          make(chan struct{}),
 		httpClient: &http.Client{
-
 			Transport: &http.Transport{
-
-				MaxIdleConns: 12,
-
+				MaxIdleConns:        12,
 				MaxIdleConnsPerHost: 6,
-
-				IdleConnTimeout: 30 * time.Second,
+				IdleConnTimeout:     30 * time.Second,
 			},
-
 			Timeout: 2 * time.Second,
 		},
 	}
-
 	srv.mcpServer = mcp.NewServer(srv, version)
 	srv.commitConfirmMgr = NewCommitConfirmManager(dir, srv.executeCommitConfirmRollback, nil)
 	srv.monthlyLedger = traffic.NewMonthlyLedger(dir)
@@ -297,7 +217,6 @@ func NewServer(dir string, corePID int) (*Server, error) {
 	if cfgIR != nil && len(cfgIR.Proxies) > 0 {
 		srv.autoSyncGuard.SetInitialState(cfgIR.Proxies)
 	}
-
 	irClashPort := 0
 	if cfgIR != nil {
 		irClashPort = cfgIR.Network.ClashAPIPort
@@ -312,7 +231,6 @@ func NewServer(dir string, corePID int) (*Server, error) {
 		srv.logBuffer.Add("INFO", "WAN_HEALER", fmt.Sprintf("WAN重拨与连接自愈: 已瞬时冲刷陈旧连接池 (原因: %s)", reason))
 		telemetry.GetGlobalFlightRecorder().Record(telemetry.CatWANIPChange, "INFO", fmt.Sprintf("宽带重新拨号或公网状态变化（%s），已自动清理旧连接", reason), 0)
 	})
-
 	srv.userOverrideMgr = compiler.NewUserOverrideManager(dir)
 	if !inherited && cfgIR != nil {
 		uSpec := srv.userOverrideMgr.GetSpec()
@@ -324,13 +242,11 @@ func NewServer(dir string, corePID int) (*Server, error) {
 		engMgr.UpdateIR(cfgIR)
 	}
 	srv.stallDetector = probe.NewPassiveStallDetector()
-
 	if !inherited {
 		tuneReport := dataplane.OptimizeKernelForHighThroughput(dataDir)
 		log.Printf("[KernelTuner] UDP Buffer: %v, Conntrack: %v, BBR: %v",
 			tuneReport.UDPBuffersOptimized, tuneReport.ConntrackOptimized, tuneReport.BBRDetected)
 	}
-
 	srv.staleFlowKiller = dataplane.NewStaleFlowKiller(clashAPIAddr, clashSecret)
 	srv.circuitBreaker = probe.NewPassiveCircuitBreaker(5, 5*time.Minute, func(nodeName, reason string) {
 		cooldown := srv.circuitBreaker.CurrentBackoff(nodeName)
@@ -380,14 +296,12 @@ func NewServer(dir string, corePID int) (*Server, error) {
 			telemetry.GetGlobalFlightRecorder().Record(telemetry.EventCategory("DNS_JITTER"), "WARN", detail, 0)
 		}
 	})
-
 	managedEWMA := make([]string, 0, len(schema.StandardRegions))
 	for _, reg := range schema.StandardRegions {
 		if reg.FallName != "" {
 			managedEWMA = append(managedEWMA, reg.FallName)
 		}
 	}
-
 	srv.ewmaSched = probe.NewEWMAScheduler(probe.SchedulerConfig{
 		ClashAPIBase:   clashAPIAddr,
 		ClashAPISecret: clashSecret,
@@ -440,7 +354,6 @@ func NewServer(dir string, corePID int) (*Server, error) {
 	srv.coordinator = NewRuntimeCoordinator(srv.engMgr, srv.rosMgr, srv.ewmaSched)
 	srv.upstreamReg = upstream.NewRegistry(4, 30*time.Second)
 	srv.registerDefaultUpstreamProviders()
-
 	srv.failOpenCtrl = dataplane.NewFailOpenController(func(state dataplane.FailOpenState, reason string) {
 		if state == dataplane.FailOpenActive {
 			srv.logBuffer.Add("WARN", "FAIL_OPEN", fmt.Sprintf("已启用 IPv4 标记旁路: %s（DNS 与缓存 Fake-IP 的可用性未保证）", reason))
@@ -504,15 +417,12 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 	SafeGo("IdleMemoryScavenger", func() {
 		srv.memGuard.StartIdleScavenger(stopCtx, 3*time.Minute)
 	})
-
 	SafeGo("EWMAScheduler", func() {
 		srv.ewmaSched.Run(stopCtx)
 	})
-
 	SafeGo("SecurityRadarPrewarm", func() {
 		_ = srv.getSecurityRadarBase()
 	})
-
 	SafeGo("WANHealerWatch", func() {
 		// Wait for core readiness before watching gateway transitions to prevent early Clash API dial noise
 		for !srv.engMgr.IsCoreReady() {
@@ -534,22 +444,15 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 			}
 			return gatewayReachability(err)
 		}
-
 		srv.wanHealer.WatchGatewayTransition(stopCtx, 15*time.Second, probeGateway)
 	})
-
 	srv.initTrafficState()
-
 	srv.startTrafficCollector()
-
 	srv.startConntrackSweeper()
-
 	srv.startDailySubscriptionAutoUpdate()
 	if !inherited {
 		srv.startStartupSubscriptionRefresh()
 	}
-	srv.startSmartHealthPing()
-
 	// BBRv3 / TCP 拥塞控制静默内核优化
 	if !inherited {
 		SafeGo("BBR_AutoOptimize", func() {
@@ -557,17 +460,11 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 			_, _ = srv.bbrMgr.Optimize()
 		})
 	}
-
 	// Negative optimization: TimeMachine_Sampler dummy ticker removed for resource conservation
-
 	srv.adblockMgr.StartScheduler(func(msg string) {
-
 		srv.logBuffer.Add("INFO", "ADBLOCK", msg)
-
 		srv.syncAdblockToEngines()
-
 	})
-
 	// 冷启先完成快照指纹校验与四档 TTL 衰减水合，再启动内核，确保第 0 秒编译即享 Tier-0 优选序
 	if !inherited {
 		cfgIR := engMgr.GetIR()
@@ -577,19 +474,12 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 			SafeGo("WarmStandbyPostHydrate", engMgr.WarmStandbyConfigs)
 		}
 	}
-
 	// Automatically boot the active engine immediately on daemon startup (Zero-wait cold boot)
-
 	SafeGo("DaemonBoot", func() {
-
 		activeEng := engMgr.GetActiveEngine()
-
 		if activeEng == "" {
-
 			activeEng = schema.EngineMihomo
-
 		}
-
 		if inherited {
 			log.Printf("[Engine] Inherited live %s (PID %d)", activeEng, engMgr.GetCurrentProcPID())
 		} else if _, err := engMgr.SwitchEngine(activeEng); err != nil {
@@ -607,22 +497,16 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 		} else {
 			log.Printf("🚀 [Engine] Core engine %s successfully started on boot\n", activeEng)
 		}
-
 		if srv.shouldRunROSPatrol() {
-
 			SafeGo("DaemonROSBoot", func() {
-
 				if err := rosMgr.RestoreRulesAfterBoot(); err == nil {
 					log.Println("🛡️ [ROS] Auto-boot: Restored DNS Hijack and Fake-IP backtrack routes")
 				}
-
 				if purged := rosMgr.PurgeStaleFakeIPConnections(); purged > 0 {
 					log.Printf("🧹 [ROS] Auto-boot: Purged %d stale conntrack entries\n", purged)
 				}
 			})
-
 		}
-
 		if hostMgr != nil {
 			SafeGo("DaemonHostBoot", func() {
 				time.Sleep(10 * time.Second)
@@ -655,9 +539,7 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 				}
 			})
 		}
-
 	})
-
 	// 🌐 战场一：家宽 PPPoE 重拨 IPv6 PD 前缀漂移自愈监听 (Linux Netlink 事件驱动)
 	if runtime.GOOS == "linux" {
 		SafeGo("IPv6NetlinkWatcher", func() {
@@ -672,23 +554,17 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 			<-srv.stopCh
 		})
 	}
-
 	srv.mdnsResponder = mdns.NewResponder(mdns.DefaultHostname, 2026, nil)
 	srv.mdnsResponder.Start(context.Background(), SafeGo)
 }
 
 type LogEntry struct {
-	ID int64 `json:"id"`
-
+	ID        int64  `json:"id"`
 	Timestamp string `json:"time"`
-
-	TS int64 `json:"ts,omitempty"`
-
-	Level string `json:"level"` // INFO, WARN, ERROR, DEBUG
-
-	Module string `json:"module"` // ROS, ENGINE, ROUTING, SECURITY, DNSREWRITE, DOCKER
-
-	Message string `json:"msg"`
+	TS        int64  `json:"ts,omitempty"`
+	Level     string `json:"level"`  // INFO, WARN, ERROR, DEBUG
+	Module    string `json:"module"` // ROS, ENGINE, ROUTING, SECURITY, DNSREWRITE, DOCKER
+	Message   string `json:"msg"`
 }
 
 // RingLogBuffer is a thread-safe in-memory ring buffer with strict capacity gating (<2MB RAM limit).
@@ -785,129 +661,68 @@ type LogBufferWriter struct {
 var ansiStripRegexGlobal = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]|\x1b\].*?\x07`)
 
 func stripANSILog(s string) string {
-
 	return ansiStripRegexGlobal.ReplaceAllString(s, "")
-
 }
 
 func (w *LogBufferWriter) Write(p []byte) (n int, err error) {
-
 	n = len(p)
-
 	raw := stripANSILog(strings.TrimSpace(string(p)))
-
 	if raw == "" || w.buf == nil {
-
 		return n, nil
-
 	}
-
 	for _, line := range strings.Split(raw, "\n") {
-
 		line = strings.TrimSpace(line)
-
 		if line == "" {
-
 			continue
-
 		}
-
 		msg := line
-
 		if len(msg) >= 20 && msg[4] == '/' && msg[7] == '/' && msg[10] == ' ' && msg[13] == ':' && msg[16] == ':' {
-
 			msg = strings.TrimSpace(msg[20:])
-
 		}
-
 		module := "SYS"
-
 		if start := strings.Index(msg, "["); start >= 0 {
-
 			if end := strings.Index(msg[start:], "]"); end > 1 {
-
 				modCandidate := strings.TrimSpace(msg[start+1 : start+end])
-
 				if len(modCandidate) <= 15 && !strings.Contains(modCandidate, " ") {
-
 					module = strings.ToUpper(modCandidate)
-
 					msg = strings.TrimSpace(msg[start+end+1:])
-
 				}
-
 			}
-
 		}
-
 		level := "INFO"
-
 		lower := strings.ToLower(line)
-
 		isBenign := strings.Contains(lower, "operation was canceled") ||
-
 			strings.Contains(lower, "context canceled") ||
-
 			strings.Contains(lower, "context deadline exceeded") ||
-
 			strings.Contains(lower, "i/o timeout") ||
-
 			strings.Contains(lower, "use of closed network connection") ||
-
 			strings.Contains(lower, "connection reset by peer") ||
-
 			strings.Contains(lower, "broken pipe") ||
-
 			strings.Contains(lower, "endpoint not connected") ||
-
 			strings.Contains(lower, "software caused connection abort") ||
-
 			strings.Contains(lower, "connection refused") ||
-
 			strings.Contains(lower, "dial tcp 127.0.0.1:") ||
-
 			strings.Contains(lower, "connection download closed") ||
-
 			strings.Contains(lower, "connection upload closed") ||
-
 			strings.Contains(lower, "missing fakeip record") ||
-
 			strings.Contains(lower, "default interface changed by monitor")
-
 		isLifecycleInfo := strings.Contains(lower, "shutting down") ||
-
 			strings.Contains(lower, "shutdown complete") ||
-
 			strings.Contains(lower, "service stopped") ||
-
 			strings.Contains(lower, "service reload") ||
-
 			strings.Contains(lower, "graceful shutdown")
-
 		if isBenign {
-
 			continue
-
 		} else if isLifecycleInfo {
-
 			level = "INFO"
-
 		} else if strings.Contains(msg, "🚨") || strings.Contains(lower, "error") || strings.Contains(lower, "critical") || strings.Contains(lower, "fatal") {
-
 			level = "ERROR"
-
 		} else if strings.Contains(msg, "⚠️") || strings.Contains(lower, "warn") {
-
 			level = "WARN"
-
 		}
-
 		w.buf.Add(level, module, msg)
-
 	}
-
 	return n, nil
-
 }
 
 type delayCacheEntry struct {
@@ -922,154 +737,93 @@ type delayFlightCall struct {
 }
 
 type Server struct {
-	liveUpgrade func() error
-	standby     atomic.Bool
-	workDir     string
-
-	engMgr *engine.Manager
-
-	netCtrl *netstack.Controller
-
-	rosClient *netstack.RosClient
-
-	subCenter *sub.Center
-
-	adblockMgr *adblock.Manager
-
-	dnsRewriteMgr *dnsrewrite.Manager
-
-	backupMgr *backup.Manager
-
-	aiCopilot *ai.Copilot
-
-	hostMgr *host.Manager
-
-	rosMgr *ros.Manager
-
-	devMgr   *device.Manager
-	themeMgr *themes.Manager
-
-	deltaRulesMgr *rules.DeltaManager
-
-	diagEngine *diagnostics.Engine
-
-	bbrMgr *netstack.BBRManager
-
-	topoMgr *host.TopologyManager
-
-	sceneMgr *profile.ScenePresetManager
-
-	timeMachine *telemetry.TimeMachine
-
-	dnsRadarMgr *dnsradar.DNSRadarManager
-
-	weeklyReportMgr   *telemetry.WeeklyReportManager
-	authMgr           *ConsoleAuthManager
-	commitConfirmMgr  *CommitConfirmManager
-	mdnsResponder     *mdns.Responder
-	ewmaMgr           *probe.EWMAManager
-	ewmaSched         *probe.EWMAScheduler
-	switchHistory     *probe.SwitchHistoryRing
-	coordinator       *RuntimeCoordinator
-	upstreamReg       *upstream.Registry
-	autoSyncGuard     *sub.AutoSyncGuard
-	subSnapshots      *sub.SnapshotStore
-	subSyncMu         sync.Mutex
-	wanHealer         *dataplane.WANHealer
-	userOverrideMgr   *compiler.UserOverrideManager
-	stallDetector     *probe.PassiveStallDetector
-	triangleEngine    *probe.TriangleEngine
-	bandwidthProber   *probe.BandwidthProber
-	bandwidthProbeMu  sync.Mutex
-	bandwidthInitOnce sync.Once
-	staleFlowKiller   *dataplane.StaleFlowKiller
-	circuitBreaker    *probe.PassiveCircuitBreaker
-	failOpenCtrl      *dataplane.FailOpenController
-	memGuard          *perf.MemoryGuard
-	coreVerMu         sync.Mutex
-	coreVerCache      map[string]cachedCoreBinaryVer
-	configIRCacheMu   sync.Mutex
-	configIRCacheVer  uint64
-	configIRCacheData []byte
-	securityRadarMu   sync.Mutex
-	securityRadarVer  uint64
-	securityRadarAt   time.Time
-	securityRadarData *security.SecurityAuditReport
-	securityRadarBusy bool
-	isMaintenance     atomic.Bool
-	draining          atomic.Bool
-	dataplaneSnapshot atomic.Pointer[DataplaneHealthSnapshot]
-
-	logBuffer *RingLogBuffer
-
-	liveUpSpeed atomic.Int64
-
-	liveDownSpeed atomic.Int64
-
-	liveConnCount atomic.Int32
-
-	httpClient *http.Client
-
-	trafficMu sync.Mutex
-
-	trafficMonth string
-
+	liveUpgrade        func() error
+	standby            atomic.Bool
+	workDir            string
+	engMgr             *engine.Manager
+	netCtrl            *netstack.Controller
+	rosClient          *netstack.RosClient
+	subCenter          *sub.Center
+	adblockMgr         *adblock.Manager
+	dnsRewriteMgr      *dnsrewrite.Manager
+	backupMgr          *backup.Manager
+	aiCopilot          *ai.Copilot
+	hostMgr            *host.Manager
+	rosMgr             *ros.Manager
+	devMgr             *device.Manager
+	themeMgr           *themes.Manager
+	diagEngine         *diagnostics.Engine
+	bbrMgr             *netstack.BBRManager
+	authMgr            *ConsoleAuthManager
+	commitConfirmMgr   *CommitConfirmManager
+	mdnsResponder      *mdns.Responder
+	ewmaMgr            *probe.EWMAManager
+	ewmaSched          *probe.EWMAScheduler
+	switchHistory      *probe.SwitchHistoryRing
+	coordinator        *RuntimeCoordinator
+	upstreamReg        *upstream.Registry
+	autoSyncGuard      *sub.AutoSyncGuard
+	subSnapshots       *sub.SnapshotStore
+	subSyncMu          sync.Mutex
+	wanHealer          *dataplane.WANHealer
+	userOverrideMgr    *compiler.UserOverrideManager
+	stallDetector      *probe.PassiveStallDetector
+	triangleEngine     *probe.TriangleEngine
+	bandwidthProber    *probe.BandwidthProber
+	bandwidthProbeMu   sync.Mutex
+	bandwidthInitOnce  sync.Once
+	staleFlowKiller    *dataplane.StaleFlowKiller
+	circuitBreaker     *probe.PassiveCircuitBreaker
+	failOpenCtrl       *dataplane.FailOpenController
+	memGuard           *perf.MemoryGuard
+	coreVerMu          sync.Mutex
+	coreVerCache       map[string]cachedCoreBinaryVer
+	configIRCacheMu    sync.Mutex
+	configIRCacheVer   uint64
+	configIRCacheData  []byte
+	securityRadarMu    sync.Mutex
+	securityRadarVer   uint64
+	securityRadarAt    time.Time
+	securityRadarData  *security.SecurityAuditReport
+	securityRadarBusy  bool
+	isMaintenance      atomic.Bool
+	draining           atomic.Bool
+	dataplaneSnapshot  atomic.Pointer[DataplaneHealthSnapshot]
+	logBuffer          *RingLogBuffer
+	liveUpSpeed        atomic.Int64
+	liveDownSpeed      atomic.Int64
+	liveConnCount      atomic.Int32
+	httpClient         *http.Client
+	trafficMu          sync.Mutex
+	trafficMonth       string
 	monthOutboundBytes int64
-
-	monthInboundBytes int64
-
+	monthInboundBytes  int64
 	// In-Flight Singleflight & Multi-Strategy Group Delay Cache
-	delayCacheMu sync.RWMutex
-	delayCache   map[string]delayCacheEntry
-	delaySFMu    sync.Mutex
-	delaySFGroup map[string]*delayFlightCall
-
+	delayCacheMu          sync.RWMutex
+	delayCache            map[string]delayCacheEntry
+	delaySFMu             sync.Mutex
+	delaySFGroup          map[string]*delayFlightCall
 	lastCoreOutboundBytes int64
-
-	lastCoreInboundBytes int64
-
-	lastTrafficDiskSave time.Time
-
-	lastSavedOutBytes int64
-
-	mcpServer *mcp.Server
-
-	monthlyLedger *traffic.MonthlyLedger
-
-	smartPingMutex sync.RWMutex
-
-	smartPingEnabled bool
-
-	smartPingIntervalMin int
-
-	smartPingLastCheck int64
-
-	smartPingFailovers int
-
-	smartPingLastLog string
-
-	smartPingGroupHealth []SmartPingGroupState
-
-	reloadTimerMu sync.Mutex
-	reloadTimer   *time.Timer
-
-	delaySaveMu         sync.Mutex
-	delaySaveTimer      *time.Timer
-	lastDiagnosticsSave time.Time
-	diagnosticsDirty    atomic.Bool
-
-	stopCh   chan struct{}
-	stopOnce sync.Once
-
-	httpMu      sync.Mutex
-	httpServers []*http.Server
-
-	activeRateOnce    sync.Once
-	activeRateTracker *activeRateTracker
-	threeLightCfg     *threeLightProbeConfig
-
-	deployerOnce    sync.Once
-	deployerHandler *deployer.HTTPHandler
+	lastCoreInboundBytes  int64
+	lastTrafficDiskSave   time.Time
+	lastSavedOutBytes     int64
+	mcpServer             *mcp.Server
+	monthlyLedger         *traffic.MonthlyLedger
+	reloadTimerMu         sync.Mutex
+	reloadTimer           *time.Timer
+	delaySaveMu           sync.Mutex
+	delaySaveTimer        *time.Timer
+	lastDiagnosticsSave   time.Time
+	diagnosticsDirty      atomic.Bool
+	stopCh                chan struct{}
+	stopOnce              sync.Once
+	httpMu                sync.Mutex
+	httpServers           []*http.Server
+	activeRateOnce        sync.Once
+	activeRateTracker     *activeRateTracker
+	threeLightCfg         *threeLightProbeConfig
+	deployerOnce          sync.Once
+	deployerHandler       *deployer.HTTPHandler
 }
 
 func (s *Server) registerHTTPServer(srv *http.Server) {
@@ -1106,19 +860,16 @@ func (s *Server) Close() {
 		s.reloadTimer = nil
 	}
 	s.reloadTimerMu.Unlock()
-
 	s.delaySaveMu.Lock()
 	if s.delaySaveTimer != nil {
 		s.delaySaveTimer.Stop()
 		s.delaySaveTimer = nil
 	}
 	s.delaySaveMu.Unlock()
-
 	s.trafficMu.Lock()
 	s.saveTrafficStateLocked(true)
 	s.trafficMu.Unlock()
 	s.savePersistentDelayCacheForce()
-
 	if s.monthlyLedger != nil {
 		s.monthlyLedger.Close()
 	}
@@ -1144,11 +895,9 @@ func (s *Server) UpdateIRAndReload(ir *schema.ConfigIR, debounce time.Duration) 
 	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
 		return err
 	}
-
 	if debounce <= 0 {
 		debounce = 150 * time.Millisecond
 	}
-
 	s.reloadTimerMu.Lock()
 	defer s.reloadTimerMu.Unlock()
 	if s.reloadTimer != nil {
@@ -1189,7 +938,6 @@ func WriteFileAtomic(filename string, data []byte, perm os.FileMode) error {
 	defer func() {
 		_ = os.Remove(tmpName)
 	}()
-
 	if _, err := tmpFile.Write(data); err != nil {
 		_ = tmpFile.Close()
 		return err
@@ -1260,11 +1008,8 @@ func (s *Server) setDelayCacheEntryLocked(key string, entry delayCacheEntry) {
 }
 
 func sendJSON(w http.ResponseWriter, data any) {
-
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-
 	_ = json.NewEncoder(w).Encode(data)
-
 }
 
 func sendJSONError(w http.ResponseWriter, statusCode int, msg string) {
@@ -1278,34 +1023,22 @@ func sendJSONError(w http.ResponseWriter, statusCode int, msg string) {
 	})
 }
 func (s *Server) syncAdblockToEngines() {
-
 	if s.adblockMgr == nil || s.engMgr == nil {
-
 		return
-
 	}
-
 	cfg := s.adblockMgr.GetFilterConfig()
-
 	ir := s.engMgr.GetIR()
-
 	if ir != nil {
-
 		ir.AdBlockEnabled = cfg.Enabled
-
 		ir.AdBlockWhitelist = cfg.WhitelistDomains
-
 		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
 			log.Printf("[Engine] persist IR before reload: %v", err)
 			return
 		}
-
 		SafeGo("AdBlockSyncReload", func() {
 			_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
 		})
-
 	}
-
 }
 
 // shouldRunROSPatrol returns true only when RouterOS credentials are configured
@@ -1331,34 +1064,22 @@ func (s *Server) shouldRunROSPatrol() bool {
 }
 
 func (s *Server) syncDNSRewriteToEngines() {
-
 	if s.dnsRewriteMgr == nil || s.engMgr == nil {
-
 		return
-
 	}
-
 	cfg := s.dnsRewriteMgr.GetConfig()
-
 	ir := s.engMgr.GetIR()
-
 	if ir != nil {
-
 		ir.DNSRewriteEnabled = cfg.Enabled
-
 		ir.DNSRewrites = cfg.Rules
-
 		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
 			log.Printf("[Engine] persist IR before reload: %v", err)
 			return
 		}
-
 		SafeGo("DNSRewriteSyncReload", func() {
 			_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
 		})
-
 	}
-
 }
 
 func maskHostConfigResponse(cfg host.HostConfig) host.HostConfig {
@@ -1469,10 +1190,8 @@ func parseAdblockIntercept(msg string) (domain, clientIP, rule string, ok bool) 
 	if !strings.Contains(lower, "reject") && !strings.Contains(lower, "block") && !strings.Contains(lower, "217heidai") {
 		return "", "", "", false
 	}
-
 	rulePart := "217heidai (去广告&隐私追踪)"
 	clientIP = "未知终端"
-
 	// 1. Mihomo 经典格式: ... 10.0.0.50:54321 --> ad.com:443 match ... using REJECT
 	if arrowIdx := strings.Index(msg, " --> "); arrowIdx != -1 {
 		leftPart := strings.TrimSpace(msg[:arrowIdx])
@@ -1482,7 +1201,6 @@ func parseAdblockIntercept(msg string) (domain, clientIP, rule string, ok bool) 
 		if colonIdx := strings.LastIndex(leftPart, ":"); colonIdx != -1 {
 			clientIP = leftPart[:colonIdx]
 		}
-
 		rightPart := strings.TrimSpace(msg[arrowIdx+5:])
 		targetPart := rightPart
 		if matchIdx := strings.Index(rightPart, " match "); matchIdx != -1 {
@@ -1496,19 +1214,16 @@ func parseAdblockIntercept(msg string) (domain, clientIP, rule string, ok bool) 
 		} else if spaceIdx := strings.Index(rightPart, " "); spaceIdx != -1 {
 			targetPart = strings.TrimSpace(rightPart[:spaceIdx])
 		}
-
 		if colonIdx := strings.LastIndex(targetPart, ":"); colonIdx != -1 {
 			domain = targetPart[:colonIdx]
 		} else {
 			domain = targetPart
 		}
-
 		domain = strings.Trim(domain, "[]")
 		if domain != "" && strings.Contains(domain, ".") {
 			return domain, clientIP, rulePart, true
 		}
 	}
-
 	// 2. sing-box 格式: [xxx] router: match rule[xxx] -> reject 或 inbound connection to domain
 	fields := strings.Fields(msg)
 	for _, f := range fields {
@@ -1523,7 +1238,6 @@ func parseAdblockIntercept(msg string) (domain, clientIP, rule string, ok bool) 
 			}
 		}
 	}
-
 	return "", "", "", false
 }
 
@@ -1538,7 +1252,6 @@ func (s *Server) handleIPv6PrefixChanged(evt netstack.IPv6AddressEvent) bool {
 	if curIR == nil || !curIR.Network.IPv6 {
 		return false
 	}
-
 	log.Printf("🌐 [IPv6自愈总线] 捕获公网单播前缀变更: %s/%d (网卡: %s, 删除: %v)，触发策略路由平滑刷新",
 		evt.IP, evt.PrefixLen, evt.Interface, evt.IsDeleted)
 	s.syncKernelFastPath(curIR)

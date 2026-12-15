@@ -19,7 +19,6 @@ func ParseSubscription(raw []byte) ([]schema.ProxyNode, error) {
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("empty subscription data")
 	}
-
 	// 1. Try Clash YAML (look for 'proxies:')
 	if strings.Contains(trimmed, "proxies:") {
 		var clashCfg struct {
@@ -38,7 +37,6 @@ func ParseSubscription(raw []byte) ([]schema.ProxyNode, error) {
 			}
 		}
 	}
-
 	// 2. Try sing-box JSON (look for 'outbounds')
 	if strings.HasPrefix(trimmed, "{") && strings.Contains(trimmed, "outbounds") {
 		var sbCfg struct {
@@ -57,7 +55,6 @@ func ParseSubscription(raw []byte) ([]schema.ProxyNode, error) {
 			}
 		}
 	}
-
 	// 3. Try base64 decoded plain-text links
 	var textToParse = trimmed
 	if !strings.Contains(trimmed, "://") {
@@ -75,7 +72,6 @@ func ParseSubscription(raw []byte) ([]schema.ProxyNode, error) {
 			}
 		}
 	}
-
 	// 4. Parse URI lines (ss://, vmess://, vless://, trojan://, hysteria2://, tuic://)
 	lines := strings.Split(textToParse, "\n")
 	nodes := make([]schema.ProxyNode, 0)
@@ -89,11 +85,9 @@ func ParseSubscription(raw []byte) ([]schema.ProxyNode, error) {
 			nodes = append(nodes, node)
 		}
 	}
-
 	if clean := sanitizeSubscriptionNodes(nodes); len(clean) > 0 {
 		return clean, nil
 	}
-
 	return nil, fmt.Errorf("unrecognized subscription format or no valid nodes found")
 }
 
@@ -113,7 +107,6 @@ func UniversalSmartParse(rawInput string) ([]schema.ProxyNode, error) {
 	if trimmed == "" {
 		return nil, fmt.Errorf("empty input")
 	}
-
 	// 1. Strip markdown fences (```yaml ... ``` or ```json ... ``` or ``` ...)
 	if strings.HasPrefix(trimmed, "```") {
 		lines := strings.Split(trimmed, "\n")
@@ -125,14 +118,12 @@ func UniversalSmartParse(rawInput string) ([]schema.ProxyNode, error) {
 			trimmed = strings.TrimSpace(strings.Join(lines, "\n"))
 		}
 	}
-
 	// 2. Unescape common HTML encoded entities
 	trimmed = strings.ReplaceAll(trimmed, "&amp;", "&")
 	trimmed = strings.ReplaceAll(trimmed, "&lt;", "<")
 	trimmed = strings.ReplaceAll(trimmed, "&gt;", ">")
 	trimmed = strings.ReplaceAll(trimmed, "&quot;", "\"")
 	trimmed = strings.ReplaceAll(trimmed, "&#39;", "'")
-
 	return ParseSubscription([]byte(trimmed))
 }
 
@@ -164,7 +155,6 @@ func parseClashNode(p map[string]any) schema.ProxyNode {
 		}
 		return false
 	}
-
 	cipher := getString("cipher")
 	if cipher == "" {
 		cipher = getString("method")
@@ -176,7 +166,6 @@ func parseClashNode(p map[string]any) schema.ProxyNode {
 	if ports == "" {
 		ports = getString("server_ports")
 	}
-
 	node := schema.ProxyNode{
 		Name:           getString("name"),
 		Type:           strings.ToLower(getString("type")),
@@ -192,14 +181,12 @@ func parseClashNode(p map[string]any) schema.ProxyNode {
 		Network:        getString("network"),
 		Flow:           getString("flow"),
 	}
-
 	if node.Password == "" {
 		node.Password = getString("psk")
 	}
 	if node.SNI == "" {
 		node.SNI = getString("sni")
 	}
-
 	if rawAlpn, ok := p["alpn"].([]any); ok {
 		for _, a := range rawAlpn {
 			if as, ok := a.(string); ok && as != "" {
@@ -209,7 +196,6 @@ func parseClashNode(p map[string]any) schema.ProxyNode {
 	} else if rawAlpnStr, ok := p["alpn"].([]string); ok {
 		node.ALPN = rawAlpnStr
 	}
-
 	// Auto-enable TLS for protocols that inherently require TLS
 	if node.Type == "hysteria2" || node.Type == "hy2" || node.Type == "tuic" || node.Type == "trojan" || node.Type == "anytls" {
 		node.TLS = true
@@ -217,9 +203,7 @@ func parseClashNode(p map[string]any) schema.ProxyNode {
 	if node.Flow != "" {
 		node.TLS = true
 	}
-
 	p = compiler.SanitizeNodeRawConfig(p)
-
 	if wsOpts, ok := p["ws-opts"].(map[string]any); ok {
 		if path := compiler.UnwrapScalarString(wsOpts["path"]); path != "" {
 			node.Path = path
@@ -237,9 +221,7 @@ func parseClashNode(p map[string]any) schema.ProxyNode {
 			node.Path = path
 		}
 	}
-
 	node.RawConfig = p
-
 	return node
 }
 
@@ -264,12 +246,10 @@ func parseSingboxNode(ob map[string]any) schema.ProxyNode {
 		}
 		return 0
 	}
-
 	pType := strings.ToLower(getString("type"))
 	if pType == "direct" || pType == "block" || pType == "dns" || pType == "selector" || pType == "urltest" {
 		return schema.ProxyNode{}
 	}
-
 	cipher := getString("method")
 	if cipher == "" {
 		cipher = getString("cipher")
@@ -304,7 +284,6 @@ func parseSingboxNode(ob map[string]any) schema.ProxyNode {
 	case string:
 		node.Ports = strings.ReplaceAll(strings.TrimSpace(sp), ":", "-")
 	}
-
 	raw := make(map[string]any)
 	for k, v := range ob {
 		raw[k] = v
@@ -317,7 +296,6 @@ func parseSingboxNode(ob map[string]any) schema.ProxyNode {
 		raw["ports"] = node.Ports
 		raw["mport"] = node.Ports
 	}
-
 	if tlsMap, ok := ob["tls"].(map[string]any); ok {
 		node.TLS = true
 		if sni, ok := tlsMap["server_name"].(string); ok {
@@ -356,7 +334,6 @@ func parseSingboxNode(ob map[string]any) schema.ProxyNode {
 			}
 		}
 	}
-
 	if transMap, ok := ob["transport"].(map[string]any); ok {
 		node.Network = compiler.UnwrapScalarString(transMap["type"])
 		if path := compiler.UnwrapScalarString(transMap["path"]); path != "" {
@@ -365,7 +342,6 @@ func parseSingboxNode(ob map[string]any) schema.ProxyNode {
 			node.Path = sn
 		}
 	}
-
 	node.RawConfig = compiler.SanitizeNodeRawConfig(raw)
 	return node
 }
@@ -373,7 +349,6 @@ func parseSingboxNode(ob map[string]any) schema.ProxyNode {
 // ParseURILink parses a single node URI (ss, vmess, vless, trojan, hysteria2, tuic).
 func ParseURILink(link string) (schema.ProxyNode, error) {
 	node := schema.ProxyNode{}
-
 	if strings.HasPrefix(link, "vmess://") {
 		// vmess is base64 encoded JSON
 		b64 := strings.TrimPrefix(link, "vmess://")
@@ -431,12 +406,10 @@ func ParseURILink(link string) (schema.ProxyNode, error) {
 		node.RawConfig = raw
 		return node, nil
 	}
-
 	u, err := url.Parse(link)
 	if err != nil {
 		return node, err
 	}
-
 	if u.Fragment != "" {
 		if unescaped, err := url.QueryUnescape(u.Fragment); err == nil && unescaped != "" {
 			node.Name = unescaped
@@ -447,7 +420,6 @@ func ParseURILink(link string) (schema.ProxyNode, error) {
 	if node.Name == "" {
 		node.Name = u.Host
 	}
-
 	node.Server = u.Hostname()
 	node.Port, _ = strconv.Atoi(u.Port())
 	if node.Server == "" && u.Host != "" {
@@ -464,7 +436,6 @@ func ParseURILink(link string) (schema.ProxyNode, error) {
 			node.Server = hostStr
 		}
 	}
-
 	scheme := strings.ToLower(u.Scheme)
 	switch scheme {
 	case "vless":
@@ -485,7 +456,6 @@ func ParseURILink(link string) (schema.ProxyNode, error) {
 		if q.Get("insecure") == "1" || q.Get("insecure") == "true" {
 			node.SkipCertVerify = true
 		}
-
 		raw := map[string]any{
 			"name":   node.Name,
 			"type":   "vless",
@@ -825,7 +795,6 @@ func ParseURILink(link string) (schema.ProxyNode, error) {
 		}
 		node.RawConfig = raw
 	}
-
 	return node, nil
 }
 

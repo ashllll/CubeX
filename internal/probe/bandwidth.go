@@ -91,10 +91,8 @@ func (p *BandwidthProber) ProbeWithKey(ctx context.Context, cacheKey, proxyURL, 
 	if cacheKey == "" {
 		cacheKey = proxyURL
 	}
-
 	p.mu.Lock()
 	p.resetDailyWindowLocked()
-
 	// Check 6h cache keyed by isolated node/fingerprint key
 	if !forceRefresh {
 		if cached, ok := p.cache[cacheKey]; ok && time.Since(cached.TestedAt) < p.cfg.CacheTTL {
@@ -103,14 +101,12 @@ func (p *BandwidthProber) ProbeWithKey(ctx context.Context, cacheKey, proxyURL, 
 			return &cached, nil
 		}
 	}
-
 	// Enforce 24h global daily quota ceiling before opening any network transfer
 	if p.dailyUsage+p.cfg.MaxChunkBytes > p.cfg.DailyQuotaBytes {
 		p.mu.Unlock()
 		return nil, ErrQuotaExceeded
 	}
 	p.mu.Unlock()
-
 	// Configure HTTP client using explicit proxy URL (no local DialContext DNS resolution for target host)
 	transport := &http.Transport{
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
@@ -124,12 +120,10 @@ func (p *BandwidthProber) ProbeWithKey(ctx context.Context, cacheKey, proxyURL, 
 		}
 		transport.Proxy = http.ProxyURL(parsedProxy)
 	}
-
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   10 * time.Second,
 	}
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, testTargetURL, nil)
 	if err != nil {
 		return nil, err
@@ -137,7 +131,6 @@ func (p *BandwidthProber) ProbeWithKey(ctx context.Context, cacheKey, proxyURL, 
 	// Range request: 0 to MaxChunkBytes-1 (<= 2 MiB hard guard)
 	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", p.cfg.MaxChunkBytes-1))
 	req.Header.Set("User-Agent", "CubeX-Probe/10.2")
-
 	t0 := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
@@ -147,15 +140,12 @@ func (p *BandwidthProber) ProbeWithKey(ctx context.Context, cacheKey, proxyURL, 
 		return nil, fmt.Errorf("probe request failed: %w", err)
 	}
 	defer netutil.DrainAndCloseBody(resp)
-
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		return nil, fmt.Errorf("server returned unexpected status %d", resp.StatusCode)
 	}
-
 	limitReader := io.LimitReader(resp.Body, p.cfg.MaxChunkBytes)
 	buf := make([]byte, 32*1024)
 	var totalRead int64
-
 	for {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -174,29 +164,23 @@ func (p *BandwidthProber) ProbeWithKey(ctx context.Context, cacheKey, proxyURL, 
 			return nil, fmt.Errorf("probe read failed: %w", rErr)
 		}
 	}
-
 	if totalRead <= 0 {
 		return nil, errors.New("bandwidth probe returned 0 bytes")
 	}
-
 	duration := time.Since(t0)
 	if duration < 10*time.Millisecond {
 		duration = 10 * time.Millisecond
 	}
-
 	// Record daily quota
 	p.mu.Lock()
 	p.resetDailyWindowLocked()
 	p.dailyUsage += totalRead
 	p.mu.Unlock()
-
 	// Calculate Throughput (Mbps)
 	bits := float64(totalRead) * 8.0
 	seconds := duration.Seconds()
 	mbps := (bits / seconds) / 1_000_000.0
-
 	grade := classifySpeedGrade(mbps)
-
 	res := BandwidthResult{
 		BytesSampled:   totalRead,
 		DurationMs:     duration.Milliseconds(),
@@ -205,11 +189,9 @@ func (p *BandwidthProber) ProbeWithKey(ctx context.Context, cacheKey, proxyURL, 
 		TestedAt:       time.Now(),
 		Cached:         false,
 	}
-
 	p.mu.Lock()
 	p.cache[cacheKey] = res
 	p.mu.Unlock()
-
 	return &res, nil
 }
 

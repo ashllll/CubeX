@@ -52,16 +52,13 @@ func NewController(tproxyPort, dnsPort int, tunIface string) *Controller {
 func (c *Controller) ApplyNFTables() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
 	c.bypassMode = false
 	script := c.GenerateNFTablesScript()
-
 	nftPath, ok := netenv.FindHostBinary("nft")
 	if !ok {
 		netenv.SyncFirewallDNSGuardRules(context.Background(), false)
 		return fmt.Errorf("未检测到 nft 命令，已自动切换至标准兼容模式")
 	}
-
 	cmd := exec.Command(nftPath, "-f", "-")
 	cmd.Stdin = strings.NewReader(script)
 	if err := cmd.Run(); err != nil {
@@ -76,7 +73,6 @@ func (c *Controller) ApplyNFTables() error {
 func (c *Controller) EmergencyBypass() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
 	c.bypassMode = true
 	if nftPath, ok := netenv.FindHostBinary("nft"); ok {
 		cmd := exec.Command(nftPath, "delete", "table", "inet", "cubex")
@@ -90,7 +86,6 @@ func (c *Controller) EmergencyBypass() error {
 func (c *Controller) GetStatus() NetworkStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
 	return NetworkStatus{
 		NFTablesActive:   !c.bypassMode,
 		TProxyPort:       c.tproxyPort,

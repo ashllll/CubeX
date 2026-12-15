@@ -24,6 +24,8 @@ TCP_QUIET_SECONDS = 60
 PINGS = {"网关": os.environ.get("NETPULSE_GATEWAY", ""), "公网IPv4甲": "223.5.5.5", "公网IPv4乙": "119.29.29.29",
          "公网IPv6": "2400:3200::1"}
 DNS = {"DNS哨兵": "health.cubex.local", "DNS直连": "www.baidu.com", "DNS代理": "api.openai.com"}
+MODEL_HOST = os.environ.get("NETPULSE_MODEL_HOST", "")
+MODEL = os.environ.get("NETPULSE_MODEL", "Qwen4-35B-A3B")
 CN = ("https://connectivitycheck.platform.hicloud.com/generate_204",
       "https://connect.rom.miui.com/generate_204")
 PROXY = ("https://www.gstatic.com/generate_204", "https://cp.cloudflare.com/generate_204")
@@ -159,6 +161,21 @@ def plane():
         bad = [k for k in ("core_alive", "clash_api", "tun_ready", "dns_service", "dns_sentinel")
                if data.get(k) is False]
         raise ValueError("健康异常 " + ",".join(bad))
+
+
+def model():
+    key = (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "model-key").read_text().strip()
+    conn = http.client.HTTPConnection(MODEL_HOST, timeout=3)
+    try:
+        conn.request("GET", "/v1/models", headers={"Authorization": "Bearer " + key})
+        res = conn.getresponse()
+        if res.status != 200:
+            raise ValueError(f"HTTP {res.status}")
+        data = json.loads(res.read(1024 * 1024)).get("data")
+        if not isinstance(data, list) or not any(isinstance(m, dict) and m.get("id") == MODEL for m in data):
+            raise ValueError("未找到通知模型")
+    finally:
+        conn.close()
 
 
 def counters():
@@ -463,6 +480,8 @@ class Pulse:
             for i, (name, domain) in enumerate(DNS.items()):
                 group.create_task(self.probe(name, 2 if i == 0 else 5, 500, dns, domain, offset=0.4*i, proxy=i != 1))
             group.create_task(self.probe("CubeX状态", 2, 700, self.status))
+            if MODEL_HOST:
+                group.create_task(self.probe("本地模型接口", 30, 2500, model, offset=1))
             group.create_task(self.probe("CubeX数据面", 1, 700, plane, offset=0.3, proxy=True))
             group.create_task(self.probe("直连HTTPS", 5, 1200, HTTPS(CN, False)))
             group.create_task(self.probe("代理HTTPS", 5, 1500, HTTPS(PROXY, True), offset=0.6, proxy=True))
@@ -476,6 +495,13 @@ def log_notice(title, body):
     return {"ok": True}
 
 
+def notification_sender():
+    if os.environ.get("NETPULSE_NOTIFY", "").strip().lower() in ("iphone", "netdoctor"):
+        import netdoctor
+        return netdoctor.send_iphone
+    return log_notice
+
+
 if __name__ == "__main__":
     pulse = Pulse(json.loads(STATE.read_text()) if STATE.exists() else {})
-    asyncio.run(pulse.run(log_notice))
+    asyncio.run(pulse.run(notification_sender()))

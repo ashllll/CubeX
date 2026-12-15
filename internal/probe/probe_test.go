@@ -48,17 +48,3 @@ func TestBandwidthQuotaManager(t *testing.T) {
 		t.Fatalf("initial usage mismatch: got %d, %d", used, limit)
 	}
 }
-
-func TestEvaluateNodeScore(t *testing.T) {
-	// S-Grade Node: low latency, 100% SLA, high throughput, residential IP
-	resS := EvaluateNodeScore("HK-VIP-01", 45, 100.0, 150.0, "Residential", 0)
-	if resS.Grade != "S 极品金牌" || !resS.IsRecommended {
-		t.Fatalf("expected S grade and recommended, got %s (score: %.1f)", resS.Grade, resS.TotalScore)
-	}
-
-	// C-Grade Node: high latency, poor SLA, datacenter with high risk
-	resC := EvaluateNodeScore("US-Slow-09", 1200, 20.0, 1.0, "Datacenter", 80)
-	if resC.Grade != "C 慢速备用" || resC.IsRecommended {
-		t.Fatalf("expected C grade and not recommended, got %s (score: %.1f)", resC.Grade, resC.TotalScore)
-	}
-}

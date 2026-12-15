@@ -86,7 +86,6 @@ func WriteFileAtomic(filename string, data []byte, perm os.FileMode) error {
 	defer func() {
 		_ = os.Remove(tmpName)
 	}()
-
 	if _, err := tmpFile.Write(data); err != nil {
 		_ = tmpFile.Close()
 		return err
@@ -138,35 +137,27 @@ func resolveStorageLayoutWithEnv(workDir, envStoreDir, envMode, mountsRaw string
 			ManifestPath: filepath.Join(storeDir, ManifestFileName),
 		}
 	}
-
 	storeCandidate := filepath.Join(workDir, "store")
 	dataCandidate := filepath.Join(workDir, "data")
 	etcCandidate := filepath.Join(workDir, "etc")
-
 	if envMode == string(StorageModeLegacyDual) {
 		return buildLegacyLayout(workDir, dataCandidate, etcCandidate)
 	}
-
 	if isSymlinkInto(dataCandidate, storeCandidate) || isSymlinkInto(etcCandidate, storeCandidate) {
 		return buildSingleStoreLayout(workDir, storeCandidate)
 	}
-
 	storeMounted := isMountPointFromMounts(storeCandidate, mountsRaw)
 	dataMounted := isMountPointFromMounts(dataCandidate, mountsRaw)
 	etcMounted := isMountPointFromMounts(etcCandidate, mountsRaw)
-
 	if envMode == string(StorageModeSingleStore) || storeMounted || hasStoreArtifacts(storeCandidate) {
 		return buildSingleStoreLayout(workDir, storeCandidate)
 	}
-
 	if dataMounted || etcMounted || hasLegacyArtifacts(dataCandidate, etcCandidate) {
 		return buildLegacyLayout(workDir, dataCandidate, etcCandidate)
 	}
-
 	if dirExists(storeCandidate) {
 		return buildSingleStoreLayout(workDir, storeCandidate)
 	}
-
 	return buildLegacyLayout(workDir, dataCandidate, etcCandidate)
 }
 
@@ -204,7 +195,6 @@ func EnsureStoreLayout(workDir string) (StoreLayout, error) {
 	if err := os.MkdirAll(filepath.Join(layout.EtcDir, "rules"), 0755); err != nil {
 		return layout, err
 	}
-
 	if layout.Mode == StorageModeSingleStore {
 		legacyData := filepath.Join(layout.WorkDir, "data")
 		legacyEtc := filepath.Join(layout.WorkDir, "etc")
@@ -244,17 +234,14 @@ func DetectDualPathConflict(workDir string) *DualPathConflict {
 	if storeDir == "" {
 		storeDir = filepath.Join(cleanWork, "store")
 	}
-
 	legacyData := filepath.Join(cleanWork, "data")
 	legacyEtc := filepath.Join(cleanWork, "etc")
 	storeData := filepath.Join(storeDir, "data")
 	storeEtc := filepath.Join(storeDir, "etc")
-
 	conflict := &DualPathConflict{}
 	if filepath.Clean(legacyData) == filepath.Clean(storeData) && filepath.Clean(legacyEtc) == filepath.Clean(storeEtc) {
 		return conflict
 	}
-
 	type checkPair struct {
 		rel      string
 		legacy   string
@@ -267,7 +254,6 @@ func DetectDualPathConflict(workDir string) *DualPathConflict {
 		{"etc/config.yaml", filepath.Join(legacyEtc, "config.yaml"), filepath.Join(storeEtc, "config.yaml")},
 		{"etc/config.json", filepath.Join(legacyEtc, "config.json"), filepath.Join(storeEtc, "config.json")},
 	}
-
 	for _, p := range pairs {
 		lExists := !isSymlink(filepath.Dir(p.legacy)) && fileExists(p.legacy)
 		sExists := fileExists(p.store)
@@ -278,7 +264,6 @@ func DetectDualPathConflict(workDir string) *DualPathConflict {
 			conflict.StorePaths = append(conflict.StorePaths, p.store)
 		}
 	}
-
 	if conflict.HasConflict {
 		conflict.Warning = "检测到旧版双路径 (data/etc) 与单卷路径 (store/) 同时存在独立配置文件，继续并行写入可能导致配置分裂"
 		conflict.Remediation = "建议确认 store/ 目录数据最新后，将旧 data/ 与 etc/ 归档备份并移除（或建立软链接指向 store/{data,etc}）。"
@@ -298,7 +283,6 @@ func CreateMigrationSnapshot(workDir string) (*MigrationSnapshot, error) {
 	if isSymlink(legacyData) && isSymlink(legacyEtc) {
 		return nil, nil
 	}
-
 	var candidateFiles []string
 	collect := func(base, prefix string) {
 		if !dirExists(base) || isSymlink(base) {
@@ -320,7 +304,6 @@ func CreateMigrationSnapshot(workDir string) (*MigrationSnapshot, error) {
 	if len(candidateFiles) == 0 {
 		return nil, nil
 	}
-
 	ts := time.Now().UTC().Format("20060102-150405.000000000")
 	snapDir := filepath.Join(storeDir, "migrations", "pre-v10-"+ts)
 	if err := os.MkdirAll(snapDir, 0700); err != nil {
@@ -345,7 +328,6 @@ func CreateMigrationSnapshot(workDir string) (*MigrationSnapshot, error) {
 			candidateFiles = append(candidateFiles, ManifestFileName)
 		}
 	}
-
 	snap := &MigrationSnapshot{
 		SnapshotDir:   snapDir,
 		CreatedAt:     time.Now().UTC().Format(time.RFC3339),
@@ -373,7 +355,6 @@ func RollbackMigrationSnapshot(snapshotDir, workDir string) error {
 	snapEtc := filepath.Join(cleanSnap, "etc")
 	dstData := filepath.Join(cleanWork, "data")
 	dstEtc := filepath.Join(cleanWork, "etc")
-
 	restoreTree := func(srcDir, dstDir string) error {
 		if !dirExists(srcDir) {
 			return nil
@@ -400,7 +381,6 @@ func RollbackMigrationSnapshot(snapshotDir, workDir string) error {
 			return WriteFileAtomic(target, raw, 0644)
 		})
 	}
-
 	if err := restoreTree(snapData, dstData); err != nil {
 		return err
 	}
@@ -449,7 +429,6 @@ func SaveInstallManifest(manifestPath string, m *InstallManifest) error {
 	if m.ListenPort <= 0 {
 		m.ListenPort = DefaultPort
 	}
-
 	payload, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err

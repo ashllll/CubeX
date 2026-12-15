@@ -24,31 +24,26 @@ func ParseCubeXVersion(raw string) CubeXVersion {
 	if len(m) == 0 {
 		return CubeXVersion{Raw: s}
 	}
-
 	major, _ := strconv.Atoi(m[1])
 	minor, _ := strconv.Atoi(m[2])
 	patch := 0
 	if len(m) > 3 && m[3] != "" {
 		patch, _ = strconv.Atoi(m[3])
 	}
-
 	suffix := ""
 	if len(m) > 4 {
 		suffix = strings.ToLower(m[4])
 	}
-
 	lower := strings.ToLower(s)
 	isTest := strings.HasPrefix(lower, "test") ||
 		strings.Contains(suffix, "test") ||
 		strings.Contains(suffix, "rc") ||
 		strings.Contains(suffix, "beta") ||
 		strings.Contains(suffix, "alpha")
-
 	channelWeight := 2
 	if isTest {
 		channelWeight = 1
 	}
-
 	return CubeXVersion{
 		Major:         major,
 		Minor:         minor,
@@ -63,7 +58,6 @@ func ParseCubeXVersion(raw string) CubeXVersion {
 func CompareVersions(v1, v2 string) int {
 	p1 := ParseCubeXVersion(v1)
 	p2 := ParseCubeXVersion(v2)
-
 	if p1.Major != p2.Major {
 		if p1.Major > p2.Major {
 			return 1

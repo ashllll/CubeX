@@ -121,7 +121,6 @@ func AuditResolvConf(resolvPath string, localIPs []string, gatewayIP string) Res
 			_, gatewayIP = parseProcNetDefaultRoute("/proc/net/route")
 		}
 	}
-
 	raw, err := os.ReadFile(resolvPath)
 	if err != nil {
 		return ResolvConfAudit{
@@ -152,7 +151,6 @@ func AuditResolvConfContent(resolvPath, content string, localIPs []string, gatew
 			}
 		}
 	}
-
 	fallbackDNS := SelectSafeFallbackDNS(gatewayIP, localIPs)
 	audit := ResolvConfAudit{
 		Path:        resolvPath,
@@ -162,7 +160,6 @@ func AuditResolvConfContent(resolvPath, content string, localIPs []string, gatew
 		HasSelfLoop: len(looped) > 0,
 		FallbackDNS: fallbackDNS,
 	}
-
 	if audit.HasSelfLoop {
 		loopStr := strings.Join(looped, ", ")
 		audit.Warning = fmt.Sprintf(

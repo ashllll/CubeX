@@ -38,7 +38,6 @@ func main() {
 		printMenu()
 		return
 	}
-
 	cmd := os.Args[1]
 	switch cmd {
 	case "switch":
@@ -135,10 +134,8 @@ func handleSwitch(target string) {
 	if t == "mihomo" || t == "mi" {
 		engineName = "mihomo"
 	}
-
 	fmt.Printf("⚡ 正在执行热切换 -> [\033[1;32m%s\033[0m]...\n", engineName)
 	start := time.Now()
-
 	payload, _ := json.Marshal(map[string]string{"engine": engineName})
 	raw, code, err := doJSONPost("/engine/switch", payload)
 	if err != nil {
@@ -148,7 +145,6 @@ func handleSwitch(target string) {
 		fmt.Fprintf(os.Stderr, "❌ 切换请求返回 HTTP %d: %s\n", code, strings.TrimSpace(string(raw)))
 		os.Exit(1)
 	}
-
 	var envelope struct {
 		Status string `json:"status"`
 		Error  string `json:"error"`
@@ -267,7 +263,6 @@ func handleHost(args []string) {
 	if len(args) > 0 {
 		subCmd = strings.ToLower(args[0])
 	}
-
 	switch subCmd {
 	case "status":
 		fmt.Println("🖥️  正在探查宿主运行环境...")
@@ -284,7 +279,6 @@ func handleHost(args []string) {
 		fmt.Printf("  宿主平台: \033[1;36m%v\033[0m\n", info["platform_name"])
 		fmt.Printf("  内核版本: %v\n", info["kernel_version"])
 		fmt.Printf("  宿主状态: 连通 (%v)\n", info["connected"])
-
 	case "sync", "heal":
 		fmt.Println("⚡ 正在执行全宿主多底座同步与自愈...")
 		raw, code, err := doJSONPost("/host/firewall/apply", nil)
@@ -296,7 +290,6 @@ func handleHost(args []string) {
 			os.Exit(1)
 		}
 		fmt.Println("  ✓ 宿主防火墙与路由策略同步成功！")
-
 	case "ikuai":
 		fmt.Println("🩺 正在巡检与加固爱快 (iKuai) Web-RPC 联动与静态回指路由...")
 		raw, code, err := doJSONPost("/host/ikuai/sync", nil)
@@ -318,7 +311,6 @@ func handleHost(args []string) {
 				}
 			}
 		}
-
 	case "ros":
 		fmt.Println("🩺 正在深度巡检 RouterOS 策略路由与 Netwatch 看门狗...")
 		raw, code, err := doJSONPost("/ros/routing/clean-and-reapply", nil)
@@ -330,7 +322,6 @@ func handleHost(args []string) {
 			os.Exit(1)
 		}
 		fmt.Println("  ✓ RouterOS 策略路由及 Netwatch 刷新完成！")
-
 	default:
 		fmt.Println("用法: cubex host <status|sync|ikuai|ros>")
 		os.Exit(2)

@@ -73,14 +73,12 @@ func (sm *StateSnapshotManager) GenerateChecksum(data []byte) string {
 func (sm *StateSnapshotManager) CreateSnapshot(version, platform string) (*StateSnapshot, []byte, error) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
-
 	snap := &StateSnapshot{
 		Version:      version,
 		Timestamp:    time.Now().Unix(),
 		CreatedAt:    time.Now().Format("2006-01-02 15:04:05"),
 		HostPlatform: platform,
 	}
-
 	// 1. Read IR
 	irPath := filepath.Join(sm.dataDir, "config.ir.json")
 	if d, err := os.ReadFile(irPath); err == nil && len(d) > 0 {
@@ -103,19 +101,16 @@ func (sm *StateSnapshotManager) CreateSnapshot(version, platform string) (*State
 			}
 		}
 	}
-
 	// 2. Read Host Config
 	hostPath := filepath.Join(sm.dataDir, "host-config.json")
 	if d, err := os.ReadFile(hostPath); err == nil && len(d) > 0 {
 		snap.HostConfig = json.RawMessage(d)
 	}
-
 	// 3. Read ROS Config
 	rosPath := filepath.Join(sm.dataDir, "ros-config.json")
 	if d, err := os.ReadFile(rosPath); err == nil && len(d) > 0 {
 		snap.ROSConfig = json.RawMessage(d)
 	}
-
 	// 4. Read Device Policies
 	devPath := filepath.Join(sm.dataDir, "devices.json")
 	if d, err := os.ReadFile(devPath); err == nil && len(d) > 0 {
@@ -125,20 +120,17 @@ func (sm *StateSnapshotManager) CreateSnapshot(version, platform string) (*State
 			snap.Metadata.TotalDevices = len(devList)
 		}
 	}
-
 	// Compute checksum on payload
 	rawBytes, err := json.Marshal(snap)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to marshal snapshot: %w", err)
 	}
 	snap.ChecksumSHA256 = sm.GenerateChecksum(rawBytes)
-
 	// Re-marshal with final checksum included
 	finalBytes, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to format final snapshot: %w", err)
 	}
-
 	return snap, finalBytes, nil
 }
 
@@ -147,31 +139,25 @@ func (sm *StateSnapshotManager) RestoreSnapshot(rawBytes []byte, reloadFn func()
 	start := time.Now()
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-
 	var snap StateSnapshot
 	if err := json.Unmarshal(rawBytes, &snap); err != nil {
 		return nil, fmt.Errorf("invalid snapshot format: %w", err)
 	}
-
 	if len(snap.IRData) == 0 {
 		return nil, fmt.Errorf("snapshot does not contain valid gateway IR configuration")
 	}
-
 	// Validate IR syntax
 	var irTest map[string]any
 	if err := json.Unmarshal(snap.IRData, &irTest); err != nil {
 		return nil, fmt.Errorf("corrupt IR payload in snapshot: %w", err)
 	}
-
 	if err := os.MkdirAll(sm.dataDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to prepare data directory: %w", err)
 	}
-
 	// POSIX atomic write for config.ir.json
 	irPath := filepath.Join(sm.dataDir, "config.ir.json")
 	tmpIR := irPath + ".restore.tmp"
 	bakIR := irPath + ".restore.bak"
-
 	if err := os.WriteFile(tmpIR, snap.IRData, 0644); err != nil {
 		return nil, fmt.Errorf("failed to write temporary IR file: %w", err)
 	}
@@ -181,7 +167,6 @@ func (sm *StateSnapshotManager) RestoreSnapshot(rawBytes []byte, reloadFn func()
 		_ = os.Rename(bakIR, irPath) // Rollback
 		return nil, fmt.Errorf("atomic rename failed for IR: %w", err)
 	}
-
 	// Restore Host Config if present
 	if len(snap.HostConfig) > 0 {
 		hostPath := filepath.Join(sm.dataDir, "host-config.json")
@@ -189,7 +174,6 @@ func (sm *StateSnapshotManager) RestoreSnapshot(rawBytes []byte, reloadFn func()
 			return nil, fmt.Errorf("failed to restore host-config.json: %w", err)
 		}
 	}
-
 	// Restore ROS Config if present
 	if len(snap.ROSConfig) > 0 {
 		rosPath := filepath.Join(sm.dataDir, "ros-config.json")
@@ -197,7 +181,6 @@ func (sm *StateSnapshotManager) RestoreSnapshot(rawBytes []byte, reloadFn func()
 			return nil, fmt.Errorf("failed to restore ros-config.json: %w", err)
 		}
 	}
-
 	// Restore Devices if present
 	if len(snap.DevicePolicies) > 0 {
 		devPath := filepath.Join(sm.dataDir, "devices.json")
@@ -205,14 +188,12 @@ func (sm *StateSnapshotManager) RestoreSnapshot(rawBytes []byte, reloadFn func()
 			return nil, fmt.Errorf("failed to restore devices.json: %w", err)
 		}
 	}
-
 	// Trigger live daemon re-indexing
 	if reloadFn != nil {
 		if err := reloadFn(); err != nil {
 			return nil, fmt.Errorf("snapshot files restored but daemon re-indexing returned error: %w", err)
 		}
 	}
-
 	return &SnapshotRestoreResult{
 		Success:            true,
 		Version:            snap.Version,

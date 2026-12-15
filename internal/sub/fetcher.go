@@ -328,7 +328,6 @@ func (f *Fetcher) FetchWithContext(ctx context.Context, urlStr string) (*FetchRe
 	if err == nil {
 		return res, nil
 	}
-
 	var directFE *FetchError
 	if errors.As(err, &directFE) {
 		// 明确拒收、体积/语法/参数/客户端鉴权限流等场景严禁盲目走代理重拉，立即透传归因
@@ -349,7 +348,6 @@ func (f *Fetcher) FetchWithContext(ctx context.Context, urlStr string) (*FetchRe
 			}
 		}
 	}
-
 	// 先验确认活跃核心与本地 mixed-port 真实监听就绪后再借道，彻底杜绝核心未就绪/冷启动时的无效超时阻塞
 	if f.proxyReadyCheck == nil {
 		return nil, err
@@ -358,7 +356,6 @@ func (f *Fetcher) FetchWithContext(ctx context.Context, urlStr string) (*FetchRe
 	if !ready || mixedAddr == "" {
 		return nil, err
 	}
-
 	proxyURL, pErr := url.Parse(mixedAddr)
 	if pErr == nil {
 		proxyTr := &http.Transport{
@@ -393,7 +390,6 @@ func (f *Fetcher) FetchWithContext(ctx context.Context, urlStr string) (*FetchRe
 			return nil, proxyFE
 		}
 	}
-
 	if directFE != nil {
 		return nil, directFE
 	}
@@ -410,7 +406,6 @@ func (f *Fetcher) doFetchWithFallback(ctx context.Context, urlStr string, client
 	uas := subscriptionUserAgents()
 	var lastErr error
 	attempts := 0
-
 	for idx, ua := range uas {
 		if ctx.Err() != nil {
 			if lastErr != nil {
@@ -434,7 +429,6 @@ func (f *Fetcher) doFetchWithFallback(ctx context.Context, urlStr string, client
 			case <-timer.C:
 			}
 		}
-
 		attempts++
 		res, allowFallback, err := f.doFetchSingleUA(ctx, urlStr, client, ua)
 		if err == nil {
@@ -458,7 +452,6 @@ func (f *Fetcher) doFetchWithFallback(ctx context.Context, urlStr string, client
 func classifyHTTP403Snippet(contentType, retryAfter, snippet string) (explicitAuthRefusal bool, allowUAFallback bool) {
 	lowBody := strings.ToLower(strings.TrimSpace(snippet))
 	lowCT := strings.ToLower(contentType)
-
 	// 明确限流或含鉴权/Token 拒绝特征一律立即熔断
 	if strings.TrimSpace(retryAfter) != "" || strings.Contains(lowCT, "application/json") {
 		return true, false
@@ -504,9 +497,7 @@ func (f *Fetcher) doFetchSingleUA(ctx context.Context, urlStr string, client *ht
 			Err:             err,
 		}
 	}
-
 	req.Header.Set("User-Agent", userAgent)
-
 	resp, err := client.Do(req)
 	if err != nil {
 		cat := classifyRawErrorString(err)
@@ -520,11 +511,9 @@ func (f *Fetcher) doFetchSingleUA(ctx context.Context, urlStr string, client *ht
 		}
 	}
 	defer netutil.DrainAndCloseBody(resp)
-
 	if resp.StatusCode != http.StatusOK {
 		explicitRefusal := false
 		allowFallback := false
-
 		switch resp.StatusCode {
 		case http.StatusUnauthorized, http.StatusNotFound, http.StatusGone, http.StatusTooManyRequests:
 			explicitRefusal = true
@@ -539,7 +528,6 @@ func (f *Fetcher) doFetchSingleUA(ctx context.Context, urlStr string, client *ht
 		case http.StatusNotAcceptable, http.StatusUnsupportedMediaType:
 			allowFallback = true
 		}
-
 		return nil, allowFallback, &FetchError{
 			Category:        "http_status",
 			Domain:          domain,
@@ -549,7 +537,6 @@ func (f *Fetcher) doFetchSingleUA(ctx context.Context, urlStr string, client *ht
 			Message:         fmt.Sprintf("subscription server returned HTTP status %d", resp.StatusCode),
 		}
 	}
-
 	// Guard against memory explosion with 15MB limit reader (+1 byte overflow sentinel)
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSubResponseBytes+1))
 	if err != nil {
@@ -568,11 +555,9 @@ func (f *Fetcher) doFetchSingleUA(ctx context.Context, urlStr string, client *ht
 			Message:         "subscription response exceeds 15MB limit (body_too_large)",
 		}
 	}
-
 	res := &FetchResult{
 		DurationMs: time.Since(startTime).Milliseconds(),
 	}
-
 	// Parse subscription userinfo header (e.g. upload=1234; download=5678; total=99999; expire=1700000000)
 	userinfo := resp.Header.Get("Subscription-Userinfo")
 	if userinfo != "" {
@@ -595,7 +580,6 @@ func (f *Fetcher) doFetchSingleUA(ctx context.Context, urlStr string, client *ht
 			}
 		}
 	}
-
 	trimmedBody := strings.TrimSpace(string(body))
 	if trimmedBody == "" {
 		return nil, true, &FetchError{
@@ -615,7 +599,6 @@ func (f *Fetcher) doFetchSingleUA(ctx context.Context, urlStr string, client *ht
 			Message:  "subscription server returned HTML page instead of proxy nodes",
 		}
 	}
-
 	nodes, err := ParseSubscription(body)
 	if err != nil {
 		return nil, true, &FetchError{
@@ -626,7 +609,6 @@ func (f *Fetcher) doFetchSingleUA(ctx context.Context, urlStr string, client *ht
 			Err:      err,
 		}
 	}
-
 	res.Nodes = nodes
 	res.NodeCount = len(nodes)
 	return res, false, nil

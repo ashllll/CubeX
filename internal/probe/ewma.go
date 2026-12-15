@@ -54,10 +54,8 @@ func (m *EWMAManager) RecordSample(nodeName string, rawDelayMs int, isSuccess bo
 	if nodeName == "" {
 		return NodeEWMA{}
 	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	item, exists := m.nodes[nodeName]
 	if !exists {
 		item = &NodeEWMA{
@@ -66,11 +64,9 @@ func (m *EWMAManager) RecordSample(nodeName string, rawDelayMs int, isSuccess bo
 		}
 		m.nodes[nodeName] = item
 	}
-
 	now := time.Now()
 	item.LastSampleAt = now
 	item.TotalSamples++
-
 	if isSuccess && rawDelayMs > 0 {
 		// Append to sliding window
 		if len(item.Samples) >= m.maxWindowSize {
@@ -78,7 +74,6 @@ func (m *EWMAManager) RecordSample(nodeName string, rawDelayMs int, isSuccess bo
 		} else {
 			item.Samples = append(item.Samples, rawDelayMs)
 		}
-
 		delayF := float64(rawDelayMs)
 		if item.SRTT <= 0 {
 			// First sample: initialize SRTT and estimate initial variance
@@ -90,7 +85,6 @@ func (m *EWMAManager) RecordSample(nodeName string, rawDelayMs int, isSuccess bo
 			item.RTTVAR = (1.0-m.beta)*item.RTTVAR + m.beta*diff
 			item.SRTT = (1.0-m.alpha)*item.SRTT + m.alpha*delayF
 		}
-
 		item.ConsecutiveFails = 0
 	} else {
 		// Timeout / failure penalty
@@ -101,7 +95,6 @@ func (m *EWMAManager) RecordSample(nodeName string, rawDelayMs int, isSuccess bo
 			item.Samples = append(item.Samples, 0)
 		}
 	}
-
 	// Compute LossRate in sliding window
 	if len(item.Samples) > 0 {
 		failCount := 0
@@ -112,39 +105,32 @@ func (m *EWMAManager) RecordSample(nodeName string, rawDelayMs int, isSuccess bo
 		}
 		item.LossRate = float64(failCount) / float64(len(item.Samples))
 	}
-
 	// Calculate EffectiveDelay: SRTT + 1.5 * Jitter + Failure Penalty
 	// Failure penalty adds 200ms per consecutive timeout, up to 3000ms
 	failPenalty := float64(item.ConsecutiveFails * 200)
 	if failPenalty > 3000 {
 		failPenalty = 3000
 	}
-
 	eff := item.SRTT + (1.5 * item.RTTVAR) + failPenalty
 	if eff < 1 {
 		eff = 1
 	}
 	item.EffectiveDelay = int(math.Round(eff))
-
 	// Stability score calculation (0 - 100)
 	score := 100.0
-
 	// Latency deduction
 	if item.SRTT > 300 {
 		score -= (item.SRTT - 300) * 0.1
 	} else if item.SRTT > 100 {
 		score -= (item.SRTT - 100) * 0.05
 	}
-
 	// Jitter deduction (high variance penalizes stability)
 	if item.RTTVAR > 30 {
 		score -= (item.RTTVAR - 30) * 0.5
 	}
-
 	// Loss penalty (heavy penalty for packet loss/timeout)
 	score -= item.LossRate * 50.0
 	score -= float64(item.ConsecutiveFails) * 15.0
-
 	if score < 0 {
 		score = 0
 	}
@@ -152,7 +138,6 @@ func (m *EWMAManager) RecordSample(nodeName string, rawDelayMs int, isSuccess bo
 		score = 100
 	}
 	item.StabilityScore = math.Round(score*10) / 10
-
 	// Grade classification
 	if item.ConsecutiveFails >= 2 || item.LossRate >= 0.5 {
 		item.Grade = "C 离线/丢包"
@@ -165,7 +150,6 @@ func (m *EWMAManager) RecordSample(nodeName string, rawDelayMs int, isSuccess bo
 	} else {
 		item.Grade = "B 波动较大"
 	}
-
 	return *item
 }
 
@@ -173,7 +157,6 @@ func (m *EWMAManager) RecordSample(nodeName string, rawDelayMs int, isSuccess bo
 func (m *EWMAManager) GetNodeScore(nodeName string) (NodeEWMA, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
 	item, exists := m.nodes[nodeName]
 	if !exists {
 		return NodeEWMA{NodeName: nodeName}, false
@@ -185,7 +168,6 @@ func (m *EWMAManager) GetNodeScore(nodeName string) (NodeEWMA, bool) {
 func (m *EWMAManager) GetAllScores() map[string]NodeEWMA {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
 	res := make(map[string]NodeEWMA, len(m.nodes))
 	for k, v := range m.nodes {
 		res[k] = *v
@@ -206,13 +188,10 @@ func (m *EWMAManager) ShouldSwitch(
 	if currentActive == "" || candidate == "" || currentActive == candidate {
 		return false, "相同节点无需切换"
 	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	act, actExists := m.nodes[currentActive]
 	cand, candExists := m.nodes[candidate]
-
 	// 1. If active node does not exist or has failed continuously, switch immediately to valid candidate
 	if !actExists || act.ConsecutiveFails >= 2 || (act.LossRate >= 0.6 && act.TotalSamples >= 3) {
 		if candExists && cand.ConsecutiveFails == 0 && cand.EffectiveDelay > 0 {
@@ -223,12 +202,10 @@ func (m *EWMAManager) ShouldSwitch(
 		}
 		return true, "当前节点不可用，切至候选节点"
 	}
-
 	// 2. Candidate must be healthy
 	if !candExists || cand.ConsecutiveFails > 0 || cand.EffectiveDelay <= 0 {
 		return false, "候选节点未就绪或存在丢包，放弃切线"
 	}
-
 	// 3. Cooldown check: prevent rapid switching back and forth
 	cd := m.cooldown
 	if customCooldown > 0 {
@@ -238,7 +215,6 @@ func (m *EWMAManager) ShouldSwitch(
 		remaining := cd - time.Since(act.LastSwitchAt)
 		return false, fmt.Sprintf("防抖冷却期生效中 (剩余 %.1fs)，抑制频繁切线", remaining.Seconds())
 	}
-
 	// 4. Threshold evaluation
 	marginMs := m.defaultMargin
 	if customMarginMs > 0 {
@@ -248,14 +224,11 @@ func (m *EWMAManager) ShouldSwitch(
 	if customMarginRatio > 0 {
 		marginRatio = customMarginRatio
 	}
-
 	diffMs := act.EffectiveDelay - cand.EffectiveDelay
 	if diffMs <= 0 {
 		return false, fmt.Sprintf("候选节点等效延迟 (%dms) 未优于当前节点 (%dms)", cand.EffectiveDelay, act.EffectiveDelay)
 	}
-
 	ratio := float64(diffMs) / float64(act.EffectiveDelay)
-
 	// Both absolute margin and relative ratio must be satisfied to trigger a switch
 	if diffMs >= marginMs && ratio >= marginRatio {
 		cand.LastSwitchAt = time.Now()
@@ -265,7 +238,6 @@ func (m *EWMAManager) ShouldSwitch(
 		return true, fmt.Sprintf("候选节点综合防抖时延优于当前节点 %dms (改善 %.1f%%)，超越防抖阈值 (%dms, %.0f%%)",
 			diffMs, ratio*100.0, marginMs, marginRatio*100.0)
 	}
-
 	return false, fmt.Sprintf("候选节点微小优势 %dms (改善 %.1f%%) 处于防抖抑制区间 (阈值: %dms, %.0f%%)，维持稳态",
 		diffMs, ratio*100.0, marginMs, marginRatio*100.0)
 }
@@ -274,7 +246,6 @@ func (m *EWMAManager) ShouldSwitch(
 func (m *EWMAManager) MarkSwitch(nodeName string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	if item, ok := m.nodes[nodeName]; ok {
 		item.LastSwitchAt = time.Now()
 	}
@@ -294,7 +265,6 @@ type CandidateRank struct {
 func (m *EWMAManager) RankNodes(nodeNames []string) []CandidateRank {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
 	ranks := make([]CandidateRank, 0, len(nodeNames))
 	for _, name := range nodeNames {
 		stat, ok := m.nodes[name]
@@ -314,7 +284,6 @@ func (m *EWMAManager) RankNodes(nodeNames []string) []CandidateRank {
 			HasSample:        true,
 		})
 	}
-
 	sort.Slice(ranks, func(i, j int) bool {
 		a, b := ranks[i], ranks[j]
 		aHealthy := a.ConsecutiveFails == 0
@@ -330,7 +299,6 @@ func (m *EWMAManager) RankNodes(nodeNames []string) []CandidateRank {
 		}
 		return a.StabilityScore > b.StabilityScore
 	})
-
 	return ranks
 }
 
@@ -400,12 +368,10 @@ func (m *EWMAManager) ResetPenalty(nodeName string) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
 	item, exists := m.nodes[nodeName]
 	if !exists || item == nil {
 		return
 	}
-
 	if item.ConsecutiveFails > 0 {
 		item.ConsecutiveFails = 0
 		eff := item.SRTT + (1.5 * item.RTTVAR)
@@ -419,4 +385,3 @@ func (m *EWMAManager) ResetPenalty(nodeName string) {
 		item.Grade = "A 常规可用"
 	}
 }
-

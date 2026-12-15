@@ -24,185 +24,55 @@ import (
 )
 
 func (s *Server) handleNetstackBypass(w http.ResponseWriter, r *http.Request) {
-
 	_ = s.netCtrl.EmergencyBypass()
-
 	sendJSON(w, map[string]any{"status": "bypassed", "message": "已成功切换至纯直连逃生模式"})
-
 }
-
-
-func (s *Server) handleChaosStatus(w http.ResponseWriter, r *http.Request) {
-	rosConnected := false
-	rosHost := ""
-	rosVersion := ""
-	cubexIP := ""
-	if s.rosMgr != nil && s.rosMgr.IsConfigured() {
-		rosCfg := s.rosMgr.GetConfig()
-		rosHost = rosCfg["host"]
-		rosConnected = s.rosMgr.IsConnectedCached()
-		cubexIP = s.rosMgr.GetOutboundIP()
-	}
-
-	escapeMode := "Netwatch 0秒逃生 + 爱快 Option 6 自愈"
-	gw := netenv.DetectHostTopology("", "").GatewayIP
-	trimmedHost := strings.TrimSpace(rosHost)
-	isUnifiGW := gw != "" && (trimmedHost == "" || trimmedHost == gw) && netenv.DetectRouterFingerprintFast(gw).Family == "unifi"
-	if isUnifiGW {
-		escapeMode = "UniFi OS 旁路模式：客户端直连兜底（未启用 RouterOS Netwatch 逃生）"
-	} else if trimmedHost == "" {
-		escapeMode = "旁路模式：未配置主路由逃生链路"
-	}
-
-	sendJSON(w, map[string]any{
-		"status":           "ok",
-		"resilience_score": 100,
-		"ros_connected":    rosConnected,
-		"ros_host":         rosHost,
-		"ros_version":      rosVersion,
-		"cubex_ip":         cubexIP,
-		"watchdog_active":  true,
-		"escape_mode":      escapeMode,
-		"last_drill_time":  time.Now().Format("2006-01-02 15:04:05"),
-	})
-}
-
-
 
 // --- 维度一：QoS 智能流控与动态调度器 ---
 
-
-
-
 // --- 维度二：双核规则增量热补丁与冷启动零等待 ---
-
-
-
 
 // --- 维度四：全链路一秒体检自省与极简故障自愈 ---
 
 // resolveGatewayIP resolves the configured primary router IP or dynamically probes the host default gateway.
 
-
-func (s *Server) handleBBRStatus(w http.ResponseWriter, r *http.Request) {
-	status := s.bbrMgr.Detect()
-	sendJSON(w, map[string]any{"status": "ok", "bbr": status})
-}
-
-
-
-
-
 // 维度二：全网拓扑动态绘制与多宿主邻居透视
-
-
-func (s *Server) handleNetworkTopology(w http.ResponseWriter, r *http.Request) {
-	graph := s.topoMgr.GetGraph()
-	sendJSON(w, map[string]any{"status": "ok", "topology": graph})
-}
-
-
 
 // 维度三：全家终端精细化带宽画像与单设备 VIP 抢占流控
 
-
-
-
-
 // 维度四：7x24h 智能哨兵巡检与异常自愈黑匣子
-
-
-
-
 
 // ── Test v7.1 四大核心架构演进接口 ──
 
 // 维度一：QUIC 0-RTT 极速连接迁移
 
-
-
-
 // 维度二：三大极客场景模式一键切换
-
 
 // ── Test v7.2 三大进阶演进接口 ──
 
 // 维度一：双宽带多路径智能分流与毫秒容灾
 
-
-
 // 维度二：全链路微突发抖动探测雷达
-
-
-
-
-
-
 
 // 维度二：Linux / PVE 网卡级 XDP / eBPF 零拷贝快转
 
-
-
-
-
 // 维度三：局域网边缘弱网智能识别与动态微流控
-
-
-
-
-
-
 
 // ── Test v7.4 三大深度协同与物理防护接口 ──
 
 // 维度一：软路由硬件 NAT 流表加速深度协同
 
-
-
-
-
-
-
 // 维度二：全链路智能 MTU / MSS 动态自协商与分片消除雷达
-
-
-
-
-
 
 // 维度三：局域网全拓扑 ARP 动态防欺骗与非法 DHCP 探针
 
-
-
-
-
-
 // ── DNS 负缓存免疫与常访域名预取引擎 API ──
-
-
-
-
-
-
 
 // ── Test v7.5 核心进阶架构接口 ──
 
 // 维度一：高防风控自适应会话粘滞一致性哈希调度
 
-
-
-
-
-
-
 // 维度二：双引擎内存极简回收与连接池热清洗
-
-
-
-
-
-
-
 
 const securityRadarCacheTTL = 30 * time.Second
 
@@ -241,14 +111,14 @@ func (s *Server) getSecurityRadarBase() *security.SecurityAuditReport {
 		report := cloneSecurityRadarReport(s.securityRadarData)
 		if time.Since(s.securityRadarAt) >= securityRadarCacheTTL && !s.securityRadarBusy {
 			s.securityRadarBusy = true
-			go func() {
+			SafeGo("SecurityRadarRefresh", func() {
 				defer func() {
 					s.securityRadarMu.Lock()
 					s.securityRadarBusy = false
 					s.securityRadarMu.Unlock()
 				}()
 				_ = s.computeSecurityRadarBase(ver, nil)
-			}()
+			})
 		}
 		s.securityRadarMu.Unlock()
 		return report
@@ -258,9 +128,7 @@ func (s *Server) getSecurityRadarBase() *security.SecurityAuditReport {
 }
 
 func (s *Server) handleSecurityRadar(w http.ResponseWriter, r *http.Request) {
-
 	report := s.getSecurityRadarBase()
-
 	// 联动宿主底座安全与路由巡检 (RouterOS, 爱快 iKuai 或 OpenWrt)
 	appendHostLinkageItem := func(ok bool, details string, specs string, warnRec string, logPass string, logWarn string) {
 		item := security.SecurityTestItem{
@@ -295,14 +163,12 @@ func (s *Server) handleSecurityRadar(w http.ResponseWriter, r *http.Request) {
 			report.Summary = fmt.Sprintf("前 6 项核心防泄露检测均已通过，第 %d 项「主路由底座联动策略与防泄露巡检」存在待加固项（85/100），点击【一键立即自愈】即可自动补齐。", len(report.Items))
 		}
 	}
-
 	if s.hostMgr != nil {
 		hostCfg := s.hostMgr.GetConfig()
 		cached := s.hostMgr.GetCachedHostInfo()
 		isROS := (cached != nil && cached.PlatformID == "routeros") || hostCfg.PlatformType == "routeros"
 		isIKuai := (cached != nil && cached.PlatformID == "ikuai") || hostCfg.PlatformType == "ikuai"
 		isOpenWrt := ((cached != nil && cached.PlatformID == "openwrt") || hostCfg.PlatformType == "openwrt") && hostCfg.Host != ""
-
 		if isROS && s.rosMgr != nil && s.rosMgr.IsConnected() {
 			reportROS, err := s.rosMgr.InspectRouting()
 			ts := time.Now().Format("15:04:05")
@@ -358,85 +224,49 @@ func (s *Server) handleSecurityRadar(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-
 	sendJSON(w, report)
-
 }
 
-
 func (s *Server) handleSecurityRemediate(w http.ResponseWriter, r *http.Request) {
-
 	ir := s.engMgr.GetIR()
-
 	result := security.AutoRemediateAll(ir)
-
 	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
 		return
 	}
-
 	// 同步联动宿主底层自愈与加固 (RouterOS Netwatch/Table/FastTrack, 爱快静态路由/DHCP 或 Linux 内核转发/防火墙)
 	cached := s.hostMgr.GetCachedHostInfo()
 	hostCfg := s.hostMgr.GetConfig()
 	isROS := (cached != nil && cached.PlatformID == "routeros") || hostCfg.PlatformType == "routeros"
-
 	if isROS && s.rosMgr != nil && s.rosMgr.IsConnected() {
-
 		if _, err := s.rosMgr.CleanAndReapplyRouting(""); err == nil {
-
 			result.RemediatedItems = append(result.RemediatedItems, "宿主底座联动自愈: MikroTik RouterOS 策略路由 table cubex、FastTrack 加速白名单与 Netwatch 毫秒级逃生探针已同步加固！")
-
 		} else {
-
 			log.Printf("[SecurityRemediate] ROS remediation warning: %v", err)
-
 		}
-
 	} else if s.hostMgr != nil {
-
 		hostCfg := s.hostMgr.GetConfig()
-
 		cached := s.hostMgr.GetCachedHostInfo()
-
 		if hostCfg.Enabled && hostCfg.Host != "" {
-
 			if _, err := s.hostMgr.ApplyFirewall("permissive", true); err == nil {
-
 				if (cached != nil && cached.PlatformID == "ikuai") || hostCfg.PlatformType == "ikuai" {
-
 					result.RemediatedItems = append(result.RemediatedItems, "宿主底座联动自愈: 爱快 iKuai 静态回指路由 198.18.0.0/15 与 DHCP DNS 已同步全自动下发加固！")
-
 				} else if (cached != nil && cached.PlatformID == "openwrt") || hostCfg.PlatformType == "openwrt" {
-
 					result.RemediatedItems = append(result.RemediatedItems, "宿主底座联动自愈: OpenWrt 宿主静态回指路由 198.18.0.0/15、DHCP Option 6 与转发放行已同步加固！")
-
 				} else {
-
 					result.RemediatedItems = append(result.RemediatedItems, "宿主底座联动自愈: Linux 宿主 IPv4 转发与防火墙连通性已同步加固！")
-
 				}
-
 			} else {
-
 				log.Printf("[SecurityRemediate] Host remediation warning: %v", err)
-
 			}
-
 		}
-
 	}
-
 	if _, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine()); err != nil {
-
 		log.Printf("[SecurityRemediate] Engine reload notice: %v", err)
-
 	}
-
 	sendJSON(w, result)
-
 }
-
 
 func (s *Server) handleRosScript(w http.ResponseWriter, r *http.Request) {
 	targetIP := ""
@@ -455,7 +285,6 @@ func (s *Server) handleRosScript(w http.ResponseWriter, r *http.Request) {
 	if targetIP != "" && s.rosClient != nil {
 		s.rosClient.SetCubeXIP(targetIP)
 	}
-
 	var script, clean string
 	if s.rosMgr != nil {
 		script = s.rosMgr.GenerateWinBoxScript(targetIP)
@@ -470,42 +299,24 @@ func (s *Server) handleRosScript(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-
 func (s *Server) handleRosConntrackClean(w http.ResponseWriter, r *http.Request) {
-
 	if r.Method != http.MethodPost {
-
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-
 		return
-
 	}
-
 	purged := 0
-
 	if s.rosMgr != nil {
-
 		purged = s.rosMgr.PurgeStaleFakeIPConnections()
-
 	}
-
 	if purged > 0 {
-
 		s.logBuffer.Add("INFO", "ROS", fmt.Sprintf("手动触发: 已清理 RouterOS 连接跟踪表中 %d 条残留 Fake-IP 僵尸连接", purged))
-
 	}
-
 	sendJSON(w, map[string]any{
-
-		"ok": true,
-
+		"ok":     true,
 		"purged": purged,
-
-		"msg": fmt.Sprintf("已成功清算 %d 条 Fake-IP 僵尸连接", purged),
+		"msg":    fmt.Sprintf("已成功清算 %d 条 Fake-IP 僵尸连接", purged),
 	})
-
 }
-
 
 func (s *Server) handleHostPreview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -568,27 +379,22 @@ func (s *Server) handleHostPreview(w http.ResponseWriter, r *http.Request) {
 		rollbackNote = "纯旁路由停用服务即恢复直连，零残留。"
 	}
 	sendJSON(w, map[string]any{
-		"ok":             true,
-		"platform":       plat,
-		"configured":     hasCreds,
-		"local_ip":       localIP,
-		"router_host":    cfg.Host,
-		"title":          title,
-		"items":          items,
-		"rollback_note":  rollbackNote,
+		"ok":            true,
+		"platform":      plat,
+		"configured":    hasCreds,
+		"local_ip":      localIP,
+		"router_host":   cfg.Host,
+		"title":         title,
+		"items":         items,
+		"rollback_note": rollbackNote,
 	})
 }
 
 func (s *Server) handleHostInfo(w http.ResponseWriter, r *http.Request) {
-
 	info, err := s.hostMgr.GetHostInfoCached()
-
 	if err != nil && info != nil && info.RawError == "" {
-
 		info.RawError = err.Error()
-
 	}
-
 	if info != nil {
 		localHost := s.hostMgr.DetectLocalHostInfo()
 		info.LocalPlatformID = localHost.PlatformID
@@ -607,44 +413,25 @@ func (s *Server) handleHostInfo(w http.ResponseWriter, r *http.Request) {
 			info.RouterFingerprint = &fp
 		}
 	}
-
 	sendJSON(w, info)
-
 }
 
-
 func (s *Server) handleHostConfig(w http.ResponseWriter, r *http.Request) {
-
 	switch r.Method {
-
 	case http.MethodGet:
-
 		sendJSON(w, maskHostConfigResponse(s.hostMgr.GetConfig()))
-
 	case http.MethodPost, http.MethodPut:
-
 		var cfg host.HostConfig
-
 		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-
 			http.Error(w, err.Error(), http.StatusBadRequest)
-
 			return
-
 		}
-
 		restoreHostMaskedSecrets(&cfg, s.hostMgr.GetConfig())
-
 		if err := s.hostMgr.SaveConfig(cfg); err != nil {
-
 			sendJSON(w, map[string]any{"error": err.Error()})
-
 			return
-
 		}
-
 		if cfg.Host != "" && cfg.User != "" && cfg.Port != 22 {
-
 			plat := strings.ToLower(strings.TrimSpace(cfg.PlatformType))
 			if plat == "" {
 				if cached := s.hostMgr.GetCachedHostInfo(); cached != nil && cached.Connected {
@@ -657,181 +444,104 @@ func (s *Server) handleHostConfig(w http.ResponseWriter, r *http.Request) {
 					portVal = 80
 				}
 				_ = s.rosMgr.SaveConfig(map[string]string{
-
-					"host": cfg.Host,
-
-					"port": strconv.Itoa(portVal),
-
-					"user": cfg.User,
-
+					"host":     cfg.Host,
+					"port":     strconv.Itoa(portVal),
+					"user":     cfg.User,
 					"password": cfg.Password,
 				})
 			} else if plat != "" && plat != "auto" && s.rosMgr != nil && s.rosMgr.IsConfigured() {
 				// Switching explicitly to another platform (iKuai/OpenWrt/Linux/fnOS/PVE) clears stale ros-config.json
 				_ = s.rosMgr.ClearConfig()
 			}
-
 		}
-
 		sendJSON(w, map[string]any{"ok": true, "config": maskHostConfigResponse(s.hostMgr.GetConfig())})
-
 	default:
-
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-
 	}
-
 }
 
-
 func (s *Server) handleHostTest(w http.ResponseWriter, r *http.Request) {
-
 	if r.Method != http.MethodPost {
-
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-
 		return
-
 	}
-
 	var cfg host.HostConfig
-
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-
 		http.Error(w, err.Error(), http.StatusBadRequest)
-
 		return
-
 	}
-
 	restoreHostMaskedSecrets(&cfg, s.hostMgr.GetConfig())
-
 	if normPort, err := host.ValidateHostPortForPlatform(cfg.PlatformType, cfg.Port); err != nil {
 		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	} else {
 		cfg.Port = normPort
 	}
-
 	res, err := s.hostMgr.TestSSH(cfg)
-
 	if err != nil {
-
 		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
-
 		return
-
 	}
-
 	sendJSON(w, res)
-
 }
 
-
 func (s *Server) handleHostFirewallApply(w http.ResponseWriter, r *http.Request) {
-
 	if r.Method != http.MethodPost {
-
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-
 		return
-
 	}
-
 	var req struct {
-		Mode string `json:"mode"`
-
-		EnablePenetration *bool `json:"enable_penetration"`
-
-		ConfirmMode string `json:"confirm_mode"`
-
-		TTLSeconds int `json:"ttl_seconds"`
+		Mode              string `json:"mode"`
+		EnablePenetration *bool  `json:"enable_penetration"`
+		ConfirmMode       string `json:"confirm_mode"`
+		TTLSeconds        int    `json:"ttl_seconds"`
 	}
-
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	prevIRJSON := s.snapshotCurrentIRJSON()
-
 	if req.Mode == "" {
-
 		req.Mode = "permissive"
-
 	}
-
 	enablePenetration := true
-
 	if req.EnablePenetration != nil {
-
 		enablePenetration = *req.EnablePenetration
-
 	}
-
 	// 1. 本端核心安全基线与双核规则自愈 (统一将原按钮 2 的自愈中枢全量合并入全宿主自愈总线)
-
 	var localRemediations []string
-
 	if s.engMgr != nil {
-
 		ir := s.engMgr.GetIR()
-
 		secRes := security.AutoRemediateAll(ir)
-
 		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
 			return
 		}
-
 		if len(secRes.RemediatedItems) > 0 {
-
 			localRemediations = append(localRemediations, secRes.RemediatedItems...)
-
 		}
-
 		if _, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine()); err != nil {
-
 			log.Printf("[HostFirewallApply] Engine hot reload notice: %v", err)
-
 		} else {
-
 			localRemediations = append(localRemediations, "CubeX 双核透明代理引擎已完成全维度安全基线热加固")
-
 		}
-
 	}
-
 	// 2. 宿主防火墙与网络编排 (自动适配 OpenWrt、爱快 iKuai、Linux / 飞牛 fnOS / PVE 等宿主底座)
-
 	res, err := s.hostMgr.ApplyFirewall(req.Mode, enablePenetration)
-
 	if err != nil {
-
 		sendJSON(w, map[string]any{
-
-			"success": false,
-
-			"error": err.Error(),
-
+			"success":            false,
+			"error":              err.Error(),
 			"local_remediations": localRemediations,
 		})
-
 		return
-
 	}
-
 	if len(localRemediations) > 0 {
-
 		res.Logs = append(localRemediations, res.Logs...)
-
 	}
-
 	if cc := s.armCommitConfirm(r, req.ConfirmMode, "宿主机防火墙与安全基线加固", "host_firewall", "", prevIRJSON, req.TTLSeconds); cc != nil {
 		w.Header().Set("X-CubeX-Commit-Tx", cc.TxID)
 	}
-
 	sendJSON(w, res)
-
 }
-
 
 // ──────────────────────────────────────────────
 
@@ -839,61 +549,37 @@ func (s *Server) handleHostFirewallApply(w http.ResponseWriter, r *http.Request)
 
 // ──────────────────────────────────────────────
 
-
 func (s *Server) handleROSInspect(w http.ResponseWriter, r *http.Request) {
-
 	report, err := s.rosMgr.InspectRouting()
-
 	if err != nil {
-
 		sendJSON(w, map[string]any{"error": err.Error()})
-
 		return
-
 	}
-
 	sendJSON(w, report)
-
 }
 
-
 func (s *Server) handleROSApply(w http.ResponseWriter, r *http.Request) {
-
 	if r.Method != http.MethodPost {
-
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-
 		return
-
 	}
-
 	var req struct {
 		TargetIP    string `json:"target_ip"`
 		ConfirmMode string `json:"confirm_mode"`
 		TTLSeconds  int    `json:"ttl_seconds"`
 	}
-
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	prevIRJSON := s.snapshotCurrentIRJSON()
-
 	res, err := s.rosMgr.ApplyRouting(req.TargetIP)
-
 	if err != nil {
-
 		sendJSON(w, map[string]any{"error": err.Error()})
-
 		return
-
 	}
-
 	if cc := s.armCommitConfirm(r, req.ConfirmMode, "RouterOS 策略路由下发", "ros_bypass", req.TargetIP, prevIRJSON, req.TTLSeconds); cc != nil {
 		w.Header().Set("X-CubeX-Commit-Tx", cc.TxID)
 	}
-
 	sendJSON(w, res)
-
 }
-
 
 func (s *Server) resolveActiveHostPlatform() (string, host.HostConfig, *host.HostInfo) {
 	if s.hostMgr == nil {
@@ -901,14 +587,12 @@ func (s *Server) resolveActiveHostPlatform() (string, host.HostConfig, *host.Hos
 	}
 	hostCfg := s.hostMgr.GetConfig()
 	cached := s.hostMgr.GetCachedHostInfo()
-
 	if !hostCfg.Enabled || strings.TrimSpace(hostCfg.Host) == "" {
 		if s.rosMgr != nil && s.rosMgr.IsConnected() {
 			return "routeros", hostCfg, cached
 		}
 		return "", hostCfg, cached
 	}
-
 	plat := ""
 	if explicit := strings.ToLower(strings.TrimSpace(hostCfg.PlatformType)); explicit != "" && explicit != "auto" {
 		plat = explicit
@@ -919,61 +603,38 @@ func (s *Server) resolveActiveHostPlatform() (string, host.HostConfig, *host.Hos
 }
 
 func (s *Server) handleROSCleanAndReapply(w http.ResponseWriter, r *http.Request) {
-
 	if r.Method != http.MethodPost {
-
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-
 		return
-
 	}
-
 	var req struct {
 		TargetIP    string `json:"target_ip"`
 		ConfirmMode string `json:"confirm_mode"`
 		TTLSeconds  int    `json:"ttl_seconds"`
 	}
-
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	prevIRJSON := s.snapshotCurrentIRJSON()
-
 	// 1. 本端核心安全基线与双核规则自愈 (原按钮 2 核心功能全量合并入总线)
-
 	var localRemediations []string
-
 	if s.engMgr != nil {
-
 		ir := s.engMgr.GetIR()
-
 		secRes := security.AutoRemediateAll(ir)
-
 		if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
 			return
 		}
-
 		if len(secRes.RemediatedItems) > 0 {
-
 			localRemediations = append(localRemediations, secRes.RemediatedItems...)
-
 		}
-
 		if _, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine()); err != nil {
-
 			log.Printf("[CleanAndReapply] Engine hot reload notice: %v", err)
-
 		} else {
-
 			localRemediations = append(localRemediations, "CubeX 双核透明代理引擎已完成全维度安全基线热加固")
-
 		}
-
 	}
-
 	// 2. 按宿主底座平台精准分流全栈自愈 (严禁爱快/OpenWrt/Linux 误调 RouterOS REST API)
 	platID, hostCfg, _ := s.resolveActiveHostPlatform()
-
 	switch platID {
 	case "ikuai", "openwrt", "generic_router", "generic":
 		if s.hostMgr == nil || !hostCfg.Enabled || hostCfg.Host == "" {
@@ -1015,7 +676,6 @@ func (s *Server) handleROSCleanAndReapply(w http.ResponseWriter, r *http.Request
 			Errors:  []string{},
 		})
 		return
-
 	case "linux", "fnos", "pve":
 		// 若宿主为 PVE/飞牛/Linux 容器宿主机且同时直连了 RouterOS 主路由，仍协同加固 RouterOS
 		if s.rosMgr != nil && s.rosMgr.IsConnected() {
@@ -1044,7 +704,6 @@ func (s *Server) handleROSCleanAndReapply(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-
 	if platID != "routeros" && (s.rosMgr == nil || !s.rosMgr.IsConnected()) {
 		sendJSON(w, &ros.ApplyResult{
 			Success: false,
@@ -1053,69 +712,39 @@ func (s *Server) handleROSCleanAndReapply(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
-
 	res, err := s.rosMgr.CleanAndReapplyRouting(req.TargetIP)
-
 	if err != nil {
-
 		sendJSON(w, map[string]any{"error": err.Error(), "actions": localRemediations})
-
 		return
-
 	}
-
 	if len(localRemediations) > 0 {
-
 		res.Actions = append(localRemediations, res.Actions...)
-
 	}
-
 	if cc := s.armCommitConfirm(r, req.ConfirmMode, "RouterOS 策略路由全量自愈重配", "ros_bypass", req.TargetIP, prevIRJSON, req.TTLSeconds); cc != nil {
 		w.Header().Set("X-CubeX-Commit-Tx", cc.TxID)
 	}
-
 	sendJSON(w, res)
-
 }
 
-
 func (s *Server) handleROSIpv6Setup(w http.ResponseWriter, r *http.Request) {
-
 	if r.Method != http.MethodPost {
-
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-
 		return
-
 	}
-
 	platID, _, _ := s.resolveActiveHostPlatform()
-
 	if platID == "openwrt" && s.hostMgr != nil {
-
 		logs, err := s.hostMgr.SetupOpenWrtIPv6()
-
 		if err != nil {
-
 			sendJSON(w, map[string]any{"error": err.Error()})
-
 			return
-
 		}
-
 		sendJSON(w, map[string]any{
-
 			"success": true,
-
-			"logs": logs,
-
+			"logs":    logs,
 			"message": "OpenWrt 原生 IPv6 锁定与防 DNS 泄露配置完成",
 		})
-
 		return
-
 	}
-
 	if platID == "ikuai" {
 		sendJSON(w, map[string]any{
 			"success": true,
@@ -1124,7 +753,6 @@ func (s *Server) handleROSIpv6Setup(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-
 	if platID != "routeros" && (s.rosMgr == nil || !s.rosMgr.IsConnected()) {
 		sendJSON(w, map[string]any{
 			"success": true,
@@ -1133,74 +761,43 @@ func (s *Server) handleROSIpv6Setup(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-
 	var req struct {
 		WanInterface string `json:"wan_interface"`
 	}
-
 	_ = json.NewDecoder(r.Body).Decode(&req)
-
 	res, err := s.rosMgr.SetupIPv6DualStack(req.WanInterface)
-
 	if err != nil {
-
 		sendJSON(w, map[string]any{"error": err.Error()})
-
 		return
-
 	}
-
 	sendJSON(w, res)
-
 }
 
-
 func (s *Server) handleROSConfig(w http.ResponseWriter, r *http.Request) {
-
 	switch r.Method {
-
 	case http.MethodGet:
-
 		sendJSON(w, maskROSConfigResponse(s.rosMgr.GetConfig()))
-
 	case http.MethodPost, http.MethodPut:
-
 		var cfg map[string]string
-
 		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-
 			http.Error(w, err.Error(), http.StatusBadRequest)
-
 			return
-
 		}
-
 		if schema.IsMaskedSecret(cfg["password"]) {
 			cfg["password"] = s.rosMgr.GetConfig()["password"]
 		}
-
 		if strings.TrimSpace(cfg["port"]) == "22" {
 			cfg["port"] = "80"
 		}
-
 		if err := s.rosMgr.SaveConfig(cfg); err != nil {
-
 			sendJSON(w, map[string]any{"error": err.Error()})
-
 			return
-
 		}
-
 		if cfg["host"] != "" && cfg["user"] != "" {
-
 			port := 80
-
 			if p, err := strconv.Atoi(cfg["port"]); err == nil && p > 0 && p != 22 {
-
 				port = p
-
 			}
-
 			existingHostCfg := s.hostMgr.GetConfig()
 			platType := strings.ToLower(strings.TrimSpace(existingHostCfg.PlatformType))
 			// Sync into hostMgr when unconfigured/disabled/routeros/auto, or when RouterOS REST API is actually verified reachable
@@ -1212,31 +809,19 @@ func (s *Server) handleROSConfig(w http.ResponseWriter, r *http.Request) {
 				((platType == "openwrt" || platType == "ikuai") && s.rosMgr != nil && s.rosMgr.IsConnected())
 			if shouldSyncHost {
 				_ = s.hostMgr.SaveConfig(host.HostConfig{
-
-					Enabled: true,
-
-					Host: cfg["host"],
-
-					Port: port,
-
-					User: cfg["user"],
-
-					Password: cfg["password"],
-
+					Enabled:      true,
+					Host:         cfg["host"],
+					Port:         port,
+					User:         cfg["user"],
+					Password:     cfg["password"],
 					PlatformType: "routeros",
 				})
 			}
-
 		}
-
 		sendJSON(w, map[string]any{"status": "saved"})
-
 	default:
-
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-
 	}
-
 }
 
 // ──────────────────────────────────────────────
@@ -1245,97 +830,52 @@ func (s *Server) handleROSConfig(w http.ResponseWriter, r *http.Request) {
 
 // ──────────────────────────────────────────────
 
-
 func (s *Server) handleHostUpgradeCheck(w http.ResponseWriter, r *http.Request) {
-
 	cached := s.hostMgr.GetCachedHostInfo()
-
 	platID := ""
-
 	if cached != nil {
-
 		platID = cached.PlatformID
-
 	}
-
 	cfg := s.hostMgr.GetConfig()
-
 	if cfg.PlatformType != "" && cfg.PlatformType != "auto" {
-
 		platID = cfg.PlatformType
-
 	}
-
 	// 1. If currently linked host is iKuai
-
 	if platID == "ikuai" || (cached != nil && strings.Contains(strings.ToLower(cached.OSName), "ikuai")) {
-
 		ver := "4.0.314-beta"
-
 		if cached != nil && cached.KernelVersion != "" {
-
 			ver = cached.KernelVersion
-
 		}
-
 		sendJSON(w, map[string]any{
-
-			"output": fmt.Sprintf("爱快 iKuai 固件运行状态正常 (当前版本: %s, 平台: 官方商用云端镜像通道, 状态: 就绪)", ver),
-
+			"output":            fmt.Sprintf("爱快 iKuai 固件运行状态正常 (当前版本: %s, 平台: 官方商用云端镜像通道, 状态: 就绪)", ver),
 			"installed_version": ver,
-
-			"latest_version": ver,
-
-			"channel": "stable/beta",
-
-			"status": "System is up to date",
-
-			"has_update": false,
-
-			"is_routeros": false,
-
-			"platform_id": "ikuai",
+			"latest_version":    ver,
+			"channel":           "stable/beta",
+			"status":            "System is up to date",
+			"has_update":        false,
+			"is_routeros":       false,
+			"platform_id":       "ikuai",
 		})
-
 		return
-
 	}
-
 	// 2. If currently linked host is OpenWrt
-
 	if platID == "openwrt" || (cached != nil && strings.Contains(strings.ToLower(cached.OSName), "openwrt")) {
-
 		ver := "OpenWrt Linux"
-
 		if cached != nil && cached.OSName != "" {
-
 			ver = cached.OSName
-
 		}
-
 		sendJSON(w, map[string]any{
-
-			"output": fmt.Sprintf("OpenWrt 固件与系统包运行正常 (当前版本: %s, 状态: 就绪)", ver),
-
+			"output":            fmt.Sprintf("OpenWrt 固件与系统包运行正常 (当前版本: %s, 状态: 就绪)", ver),
 			"installed_version": ver,
-
-			"latest_version": ver,
-
-			"channel": "official",
-
-			"status": "System is up to date",
-
-			"has_update": false,
-
-			"is_routeros": false,
-
-			"platform_id": "openwrt",
+			"latest_version":    ver,
+			"channel":           "official",
+			"status":            "System is up to date",
+			"has_update":        false,
+			"is_routeros":       false,
+			"platform_id":       "openwrt",
 		})
-
 		return
-
 	}
-
 	// 3. RouterOS check (strictly isolated from Linux SSH)
 	if platID == "routeros" {
 		if s.rosMgr.IsConnected() {
@@ -1366,7 +906,6 @@ func (s *Server) handleHostUpgradeCheck(w http.ResponseWriter, r *http.Request) 
 		})
 		return
 	}
-
 	if platID == "" && s.rosMgr.IsConnected() {
 		res, err := s.rosMgr.CheckROSFirmwareUpgradeDetails()
 		if err != nil {
@@ -1388,7 +927,6 @@ func (s *Server) handleHostUpgradeCheck(w http.ResponseWriter, r *http.Request) 
 		})
 		return
 	}
-
 	_ = cfg
 	if cfg.Enabled && cfg.Host != "" {
 		out, err := s.hostMgr.CheckHostUpgrade()
@@ -1399,17 +937,14 @@ func (s *Server) handleHostUpgradeCheck(w http.ResponseWriter, r *http.Request) 
 		sendJSON(w, map[string]any{"output": out, "is_routeros": false})
 		return
 	}
-
 	sendJSON(w, map[string]any{"error": "未检测到已连接的 RouterOS 或宿主机 SSH，请先在「系统升级与联动」配置联动凭证"})
 }
-
 
 func (s *Server) handleHostUpgradeExecute(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	cached := s.hostMgr.GetCachedHostInfo()
 	platID := ""
 	if cached != nil {
@@ -1419,55 +954,34 @@ func (s *Server) handleHostUpgradeExecute(w http.ResponseWriter, r *http.Request
 	if cfg.PlatformType != "" && cfg.PlatformType != "auto" {
 		platID = cfg.PlatformType
 	}
-
 	if platID == "ikuai" || (cached != nil && strings.Contains(strings.ToLower(cached.OSName), "ikuai")) {
 		sendJSON(w, map[string]string{"output": "💡 爱快 iKuai 作为商用网络设备系统，固件升级请在爱快 Web 管理后台 [系统设置 -> 固件升级] 统一执行，或升级对应 Docker / 虚拟机镜像。CubeX 已与当前版本保持 100% 宿主共生协同！"})
 		return
 	}
-
 	if platID == "routeros" {
 		if !s.rosMgr.IsConnected() {
 			sendJSON(w, map[string]string{"error": "RouterOS REST API 尚未连通，请先验证并保存 WinBox 管理凭据后再执行固件升级！"})
 			return
 		}
 		err := s.rosMgr.TriggerROSFirmwareUpgrade()
-
 		if err != nil {
-
 			sendJSON(w, map[string]any{"error": err.Error()})
-
 			return
-
 		}
-
 		sendJSON(w, map[string]string{"output": "🚀 RouterOS 官方固件下载与安装升级指令已成功下发！RouterOS 将在下载完成后自动安全重启并应用新版系统。"})
-
 		return
-
 	}
-
 	_ = cfg
-
 	if cfg.Enabled && cfg.Host != "" {
-
 		out, err := s.hostMgr.ExecuteHostUpgrade()
-
 		if err != nil {
-
 			sendJSON(w, map[string]any{"error": err.Error()})
-
 			return
-
 		}
-
 		sendJSON(w, map[string]string{"output": out})
-
 		return
-
 	}
-
 	sendJSON(w, map[string]any{"error": "未检测到已连接的 RouterOS 或宿主机 SSH"})
-
 }
 
 // ──────────────────────────────────────────────
@@ -1476,45 +990,26 @@ func (s *Server) handleHostUpgradeExecute(w http.ResponseWriter, r *http.Request
 
 // ──────────────────────────────────────────────
 
-
 func (s *Server) handleDeviceAlias(w http.ResponseWriter, r *http.Request) {
-
 	if r.Method != http.MethodPost {
-
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-
 		return
-
 	}
-
 	var req struct {
-		IP string `json:"ip"`
-
-		MAC string `json:"mac"`
-
+		IP   string `json:"ip"`
+		MAC  string `json:"mac"`
 		Name string `json:"name"`
 	}
-
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-
 		http.Error(w, err.Error(), http.StatusBadRequest)
-
 		return
-
 	}
-
 	if err := s.devMgr.SetAlias(req.IP, req.MAC, req.Name); err != nil {
-
 		sendJSON(w, map[string]any{"error": err.Error()})
-
 		return
-
 	}
-
 	sendJSON(w, map[string]any{"status": "saved", "ip": req.IP, "name": req.Name})
-
 }
-
 
 func (s *Server) handleRouterHardware(w http.ResponseWriter, r *http.Request) {
 	if s.rosMgr == nil {
@@ -1536,7 +1031,6 @@ func (s *Server) handleRouterHardware(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-
 func (s *Server) handleRouterClients(w http.ResponseWriter, r *http.Request) {
 	if s.devMgr == nil {
 		sendJSON(w, map[string]any{"status": "ok", "clients": []any{}, "total": 0})
@@ -1550,7 +1044,6 @@ func (s *Server) handleRouterClients(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-
 func (s *Server) syncDevicePoliciesToIR(ir *schema.ConfigIR) {
 	if s.devMgr == nil || ir == nil {
 		return
@@ -1562,7 +1055,6 @@ func (s *Server) syncDevicePoliciesToIR(ir *schema.ConfigIR) {
 			macToIP[strings.ToUpper(d.MAC)] = d.IP
 		}
 	}
-
 	policies := s.devMgr.GetPolicies()
 	seenIPs := make(map[string]bool)
 	devPolicies := make([]schema.DevicePolicy, 0, len(policies))
@@ -1624,7 +1116,6 @@ func (s *Server) handleDeviceToggle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "device manager not initialized", http.StatusInternalServerError)
 		return
 	}
-
 	targetMode := strings.ToLower(strings.TrimSpace(req.Mode))
 	boundNode := strings.TrimSpace(req.BoundNode)
 	if targetMode == "" {
@@ -1642,19 +1133,16 @@ func (s *Server) handleDeviceToggle(w http.ResponseWriter, r *http.Request) {
 			targetMode = "proxy"
 		}
 	}
-
 	reloaded, reloadErr := s.applyDevicePolicyAndReload(req.IP, req.MAC, targetMode, boundNode)
 	if reloadErr != nil && !reloaded {
 		w.WriteHeader(http.StatusInternalServerError)
 		sendJSON(w, map[string]any{"status": "error", "error": reloadErr.Error()})
 		return
 	}
-
 	effectiveLayer := "gateway_kernel"
 	if s.rosMgr != nil && s.rosMgr.IsConfigured() {
 		effectiveLayer = "routeros_hardware"
 	}
-
 	msg := fmt.Sprintf("设备 %s 已切换为【CubeX 旁路加速】", req.IP)
 	if targetMode == "media" {
 		msg = fmt.Sprintf("设备 %s 已切换为【影音/NAS专属（刮削加速 · PT直通）】", req.IP)
@@ -1667,7 +1155,6 @@ func (s *Server) handleDeviceToggle(w http.ResponseWriter, r *http.Request) {
 			msg = fmt.Sprintf("设备 %s 已切换为【网关内核直连】", req.IP)
 		}
 	}
-
 	sendJSON(w, map[string]any{
 		"status":          "ok",
 		"ip":              req.IP,
@@ -1679,7 +1166,6 @@ func (s *Server) handleDeviceToggle(w http.ResponseWriter, r *http.Request) {
 		"message":         msg,
 	})
 }
-
 
 func (s *Server) handleDeviceBatch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -1705,7 +1191,6 @@ func (s *Server) handleDeviceBatch(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
 		return
 	}
-
 	reloaded := false
 	var reloadErr error
 	if s.engMgr != nil && batchRes.Updated > 0 {
@@ -1725,7 +1210,6 @@ func (s *Server) handleDeviceBatch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-
 	if s.staleFlowKiller != nil && len(batchRes.AffectedIPs) > 0 {
 		affected := append([]string(nil), batchRes.AffectedIPs...)
 		SafeGo("KillBatchClientConns", func() {
@@ -1739,7 +1223,6 @@ func (s *Server) handleDeviceBatch(w http.ResponseWriter, r *http.Request) {
 			}
 		})
 	}
-
 	actionName := "全部设备切换为旁路加速"
 	if !enable {
 		actionName = "全部设备回归直连"
@@ -1770,46 +1253,26 @@ func (s *Server) handleDeviceBatch(w http.ResponseWriter, r *http.Request) {
 	sendJSON(w, resp)
 }
 
-
 func (s *Server) handleHostAutoSetup(w http.ResponseWriter, r *http.Request) {
-
 	if r.Method != http.MethodPost {
-
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-
 		return
-
 	}
-
 	// 1. Check if iKuai Host is active
-
 	cached := s.hostMgr.GetCachedHostInfo()
-
 	hostCfg := s.hostMgr.GetConfig()
-
 	if (cached != nil && cached.PlatformID == "ikuai") || hostCfg.PlatformType == "ikuai" {
-
 		fwRes, err := s.hostMgr.ApplyFirewall("permissive", true)
-
 		if err == nil {
-
 			sendJSON(w, map[string]any{
-
-				"ok": true,
-
+				"ok":        true,
 				"host_type": "ikuai",
-
-				"message": "爱快 iKuai 原生联动完成：198.18.0.0/15 静态回指路由与 DHCP DNS 已校准生效。",
-
-				"result": fwRes,
+				"message":   "爱快 iKuai 原生联动完成：198.18.0.0/15 静态回指路由与 DHCP DNS 已校准生效。",
+				"result":    fwRes,
 			})
-
 			return
-
 		}
-
 	}
-
 	if (cached != nil && host.IsGenericRouterPlatform(cached.PlatformID)) || host.IsGenericRouterPlatform(hostCfg.PlatformType) {
 		fwRes, err := s.hostMgr.ApplyFirewall("permissive", true)
 		if err == nil {
@@ -1822,87 +1285,48 @@ func (s *Server) handleHostAutoSetup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-
 	// 2. Check if ROS is connected
-
 	if s.rosMgr.IsConnected() {
-
 		res, err := s.rosMgr.ApplyRouting("")
-
 		if err == nil {
-
 			sendJSON(w, map[string]any{
-
-				"ok": true,
-
+				"ok":        true,
 				"host_type": "routeros",
-
-				"message": "RouterOS 原生联动完成：策略路由与防 DNS 泄露规则已校准生效。",
-
-				"result": res,
+				"message":   "RouterOS 原生联动完成：策略路由与防 DNS 泄露规则已校准生效。",
+				"result":    res,
 			})
-
 			return
-
 		}
-
 	}
-
 	// 3. Check if Host SSH is connected (Linux/fnOS/PVE)
-
 	if cached != nil && cached.Connected {
-
 		fwRes, err := s.hostMgr.ApplyFirewall("permissive", true)
-
 		if err == nil {
-
 			sendJSON(w, map[string]any{
-
-				"ok": true,
-
+				"ok":        true,
 				"host_type": cached.PlatformID,
-
-				"message": fmt.Sprintf("%s 宿主机联动完成：内核数据包转发 (ip_forward=1) 与防火墙放行规则已生效。", cached.OSName),
-
-				"result": fwRes,
+				"message":   fmt.Sprintf("%s 宿主机联动完成：内核数据包转发 (ip_forward=1) 与防火墙放行规则已生效。", cached.OSName),
+				"result":    fwRes,
 			})
-
 			return
-
 		}
-
 	}
-
 	// 3. Fallback try ROS anyway
-
 	res, err := s.rosMgr.ApplyRouting("")
-
 	if err == nil {
-
 		sendJSON(w, map[string]any{
-
-			"ok": true,
-
+			"ok":        true,
 			"host_type": "routeros",
-
-			"message": "RouterOS 原生联动已生效。",
-
-			"result": res,
+			"message":   "RouterOS 原生联动已生效。",
+			"result":    res,
 		})
-
 		return
-
 	}
-
 	sendJSON(w, map[string]any{
-
-		"ok": false,
-
+		"ok":    false,
 		"error": "未能自动探测到有效宿主连接。请在「宿主共生」凭据中配置 RouterOS 或宿主机 SSH 凭证后再试。",
 	})
-
 }
-
 
 func (s *Server) handleIkuaiSync(w http.ResponseWriter, r *http.Request) {
 	if s.hostMgr == nil {
@@ -1942,7 +1366,6 @@ func (s *Server) handleHostBypassRemove(w http.ResponseWriter, r *http.Request) 
 		TargetIP  string `json:"target_ip"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-
 	platID, hostCfg, _ := s.resolveActiveHostPlatform()
 	rosConfigured := s.rosMgr != nil && strings.TrimSpace(s.rosMgr.GetConfig()["host"]) != ""
 	if platID == "routeros" || (platID != "ikuai" && platID != "openwrt" && !host.IsGenericRouterPlatform(platID) && rosConfigured) {
@@ -1973,7 +1396,6 @@ func (s *Server) handleHostBypassRemove(w http.ResponseWriter, r *http.Request) 
 		sendJSON(w, map[string]any{"ok": true, "message": "RouterOS 旁路策略与路由规则已完整撤回，零残留", "logs": logs})
 		return
 	}
-
 	if s.hostMgr == nil {
 		sendJSON(w, map[string]any{"ok": false, "error": "宿主管理器未就绪"})
 		return
@@ -1997,7 +1419,6 @@ func (s *Server) handleHostBypassRemove(w http.ResponseWriter, r *http.Request) 
 	}
 	sendJSON(w, map[string]any{"ok": true, "message": "宿主旁路策略与路由规则已完整撤回，零残留", "logs": logs})
 }
-
 
 func (s *Server) handleIkuaiDockerParams(w http.ResponseWriter, r *http.Request) {
 	hostIP := ""
@@ -2033,11 +1454,9 @@ func (s *Server) handleIkuaiDockerParams(w http.ResponseWriter, r *http.Request)
 	if cubexIP == "" {
 		cubexIP = detectOutboundIP()
 	}
-
 	image := "fyasshole/cubex:latest"
 	imageFallback := "ghcr.io/zyeyefyass/cubex:latest"
 	containerName := "cubex"
-
 	dockerRunCLI := fmt.Sprintf(`docker run -d \
   --name %s \
   --restart always \
@@ -2049,7 +1468,6 @@ func (s *Server) handleIkuaiDockerParams(w http.ResponseWriter, r *http.Request)
   -v /docker/cubex/data:/app/data \
   -v /docker/cubex/etc:/app/etc \
   %s`, containerName, image)
-
 	dockerCompose := fmt.Sprintf(`version: '3.8'
 services:
   cubex:
@@ -2066,7 +1484,6 @@ services:
       - /docker/cubex/data:/app/data
       - /docker/cubex/etc:/app/etc
 `, image, containerName)
-
 	macvlanRunCLI := fmt.Sprintf(`docker run -d \
   --name %s \
   --restart always \
@@ -2079,7 +1496,6 @@ services:
   -v /docker/cubex/data:/app/data \
   -v /docker/cubex/etc:/app/etc \
   %s`, containerName, cubexIP, image)
-
 	resp := map[string]any{
 		"container_name":    containerName,
 		"image":             image,
@@ -2142,13 +1558,11 @@ services:
 
 // detectOutboundIP discovers the local host's active IP used for outbound routing
 
-
 func (s *Server) handleOpenWrtInspect(w http.ResponseWriter, r *http.Request) {
 	hostIP := ""
 	port := 80
 	user := "root"
 	pass := ""
-
 	if s.hostMgr != nil {
 		hostCfg := s.hostMgr.GetConfig()
 		if hostCfg.Host != "" {
@@ -2167,7 +1581,6 @@ func (s *Server) handleOpenWrtInspect(w http.ResponseWriter, r *http.Request) {
 	if user == "" {
 		user = "root"
 	}
-
 	cubexIP := ""
 	if s.hostMgr != nil && hostIP != "" {
 		cubexIP = s.hostMgr.GetOutboundIP(hostIP)
@@ -2175,17 +1588,14 @@ func (s *Server) handleOpenWrtInspect(w http.ResponseWriter, r *http.Request) {
 	if cubexIP == "" {
 		cubexIP = detectOutboundIP()
 	}
-
 	client := openwrt.NewClient(openwrt.Config{
 		Host:     hostIP,
 		Port:     port,
 		User:     user,
 		Password: pass,
 	})
-
 	sysInfo, probeErr := client.Probe()
 	hasRoute, hasDNS, details, inspectErr := client.InspectRouting(cubexIP)
-
 	resp := map[string]any{
 		"host_ip":   hostIP,
 		"port":      port,
@@ -2195,7 +1605,6 @@ func (s *Server) handleOpenWrtInspect(w http.ResponseWriter, r *http.Request) {
 		"details":   details,
 		"connected": probeErr == nil || inspectErr == nil,
 	}
-
 	if sysInfo != nil {
 		resp["hostname"] = sysInfo.Hostname
 		resp["model"] = sysInfo.Model
@@ -2211,17 +1620,14 @@ func (s *Server) handleOpenWrtInspect(w http.ResponseWriter, r *http.Request) {
 	if inspectErr != nil {
 		resp["inspect_warning"] = inspectErr.Error()
 	}
-
 	sendJSON(w, resp)
 }
-
 
 func (s *Server) handleOpenWrtApply(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	var req struct {
 		ConfirmMode string `json:"confirm_mode"`
 		TTLSeconds  int    `json:"ttl_seconds"`
@@ -2230,12 +1636,10 @@ func (s *Server) handleOpenWrtApply(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 	}
 	prevIRJSON := s.snapshotCurrentIRJSON()
-
 	hostIP := ""
 	port := 80
 	user := "root"
 	pass := ""
-
 	if s.hostMgr != nil {
 		hostCfg := s.hostMgr.GetConfig()
 		if hostCfg.Host != "" {
@@ -2254,7 +1658,6 @@ func (s *Server) handleOpenWrtApply(w http.ResponseWriter, r *http.Request) {
 	if user == "" {
 		user = "root"
 	}
-
 	cubexIP := ""
 	if s.hostMgr != nil && hostIP != "" {
 		cubexIP = s.hostMgr.GetOutboundIP(hostIP)
@@ -2262,22 +1665,18 @@ func (s *Server) handleOpenWrtApply(w http.ResponseWriter, r *http.Request) {
 	if cubexIP == "" {
 		cubexIP = detectOutboundIP()
 	}
-
 	client := openwrt.NewClient(openwrt.Config{
 		Host:     hostIP,
 		Port:     port,
 		User:     user,
 		Password: pass,
 	})
-
 	bypassLogs, err1 := client.ApplyBypass(cubexIP)
 	fwLogs, err2 := client.ApplyFirewall()
 	ipv6Logs, _ := client.ApplyIPv6Hardening()
-
 	allLogs := append([]string{}, bypassLogs...)
 	allLogs = append(allLogs, fwLogs...)
 	allLogs = append(allLogs, ipv6Logs...)
-
 	success := (err1 == nil && err2 == nil)
 	errMsg := ""
 	if err1 != nil {
@@ -2285,7 +1684,6 @@ func (s *Server) handleOpenWrtApply(w http.ResponseWriter, r *http.Request) {
 	} else if err2 != nil {
 		errMsg = err2.Error()
 	}
-
 	resp := map[string]any{
 		"success":  success,
 		"logs":     allLogs,
@@ -2301,7 +1699,6 @@ func (s *Server) handleOpenWrtApply(w http.ResponseWriter, r *http.Request) {
 	sendJSON(w, resp)
 }
 
-
 func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 	type TriadItem struct {
 		Name        string `json:"name"`
@@ -2313,9 +1710,7 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 		Detail      string `json:"detail,omitempty"`
 		LatencyMs   int    `json:"latency_ms"`
 	}
-
 	nodes := make(map[string]TriadItem)
-
 	// 1. RouterOS
 	rosHost := ""
 	if s.rosMgr != nil {
@@ -2354,7 +1749,6 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	nodes["routeros"] = rosItem
-
 	// 2. 爱快 iKuai
 	ikuaiTargetIP := ""
 	port := 443
@@ -2394,7 +1788,6 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	nodes["ikuai"] = ikuaiItem
-
 	// 3. iStoreOS / OpenWrt
 	owrtTargetIP := ""
 	owrtPort := 22
@@ -2434,7 +1827,6 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	nodes["openwrt"] = openwrtItem
-
 	allGood := rosItem.Online && rosItem.FakeIPRoute
 	summary := "软路由协同策略路由状态正常，198.18.0.0/15 回指生效"
 	if !rosItem.Online {
@@ -2459,7 +1851,6 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 		allGood = unifiItem.Online
 		summary = "已识别 UniFi OS 主路由（旁路模式）：策略回指需在 UniFi 控制台确认"
 	}
-
 	sendJSON(w, map[string]any{
 		"ok":        allGood,
 		"timestamp": time.Now().Format(time.RFC3339),
@@ -2468,15 +1859,12 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-
 func (s *Server) handleHostTriadHeal(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-
 	var logs []string
-
 	// 1. Heal RouterOS
 	if s.rosMgr != nil {
 		res, err := s.rosMgr.ApplyRouting("")
@@ -2490,7 +1878,6 @@ func (s *Server) handleHostTriadHeal(w http.ResponseWriter, r *http.Request) {
 			logs = append(logs, "⚠️ RouterOS 策略刷新异常: "+err.Error())
 		}
 	}
-
 	// 2. Heal iKuai or OpenWrt if configured
 	if s.hostMgr != nil {
 		hLogs, hErr := s.hostMgr.SyncHostBypass()
@@ -2500,7 +1887,6 @@ func (s *Server) handleHostTriadHeal(w http.ResponseWriter, r *http.Request) {
 			logs = append(logs, "⚠️ 伴生宿主回指刷新异常: "+hErr.Error())
 		}
 	}
-
 	// 3. Clean conntrack & reclaim memory
 	if runtime.GOOS == "linux" {
 		_ = exec.Command("conntrack", "-D", "-d", "198.18.0.0/15").Run()
@@ -2508,9 +1894,7 @@ func (s *Server) handleHostTriadHeal(w http.ResponseWriter, r *http.Request) {
 	runtime.GC()
 	debug.FreeOSMemory()
 	logs = append(logs, "✓ 系统底层连接池与内存已深度清算")
-
 	s.logBuffer.Add("INFO", "TRIAD", "软路由三巨头协同策略路由自愈巡检已全量执行完成")
-
 	sendJSON(w, map[string]any{
 		"ok":        true,
 		"logs":      logs,
@@ -2518,86 +1902,26 @@ func (s *Server) handleHostTriadHeal(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-
-
-
-
 // ── Test v7.6 维度三：RouterOS / 爱快 20ms 双向心跳与热修补影子总线 ──
-
-
-
-
-
-
-
 
 // 维度二：软路由硬件加速快路径与内核旁路协同
 
-
-
-
-
-
-
 // 维度三：全屋智能设备行为沙盒与异常上传拦截
-
-
-
-
-
-
 
 // 维度四：AI 伴生管家三秒全网根因拓扑雷达与一键自愈
 
-
-
-
-
-
 // 维度三：基于 BPF/XDP 的极速网络数据流旁路短路直通
 
-
-
-
-
-
-
 // 维度四：全协议 DNS 泄漏深度阻断与客户端网格防污染
-
-
-
-
-
 
 // ── Test v7.9 四大核心演进架构 HTTP 处理句柄 ──
 
 // 维度一：多通道多路径智能微流并发聚合
 
-
-
-
-
-
-
 // 维度二：微秒级流量特征感知与智能 QoS 抢占调度
-
-
-
-
 
 // 维度三：运营商级智能 ECS 保真与 Anycast 就近调度总线
 
-
-
-
-
 // 维度四：局域网全协议零信任微隔离与设备沙盒
-
-
-
-
-
-
-
 
 // ── Test v8.0 三大核心演进架构 Handler 实现 ──

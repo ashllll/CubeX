@@ -47,7 +47,6 @@ func (a *rosManagerAdapter) ProbeSystem(ctx context.Context, hostAddr string, po
 		scheme = "https"
 	}
 	baseURL := fmt.Sprintf("%s://%s:%d/rest", scheme, hostAddr, validPort)
-
 	getJSON := func(path string, dst any) error {
 		req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
 		if rErr != nil {
@@ -67,14 +66,12 @@ func (a *rosManagerAdapter) ProbeSystem(ctx context.Context, hostAddr string, po
 		}
 		return json.NewDecoder(resp.Body).Decode(dst)
 	}
-
 	var resInfo map[string]any
 	if err := getJSON("/system/resource", &resInfo); err != nil {
 		return "", "", false, false, err
 	}
 	arch := normalizeArch(fmt.Sprint(resInfo["architecture-name"]))
 	ver := fmt.Sprint(resInfo["version"])
-
 	var pkgs []map[string]any
 	hasContainer := false
 	if getJSON("/system/package", &pkgs) == nil {
@@ -85,7 +82,6 @@ func (a *rosManagerAdapter) ProbeSystem(ctx context.Context, hostAddr string, po
 			}
 		}
 	}
-
 	deviceModeOK := true
 	var dm map[string]any
 	if getJSON("/system/device-mode", &dm) == nil {
@@ -200,7 +196,6 @@ func (d *RouterOSDriver) Preflight(ctx context.Context, spec deployer.TargetSpec
 		})
 		return report, nil
 	}
-
 	arch, ver, hasContainer, dmOK, err := d.rosCtrl.ProbeSystem(ctx, hostAddr, port, user, spec.Password)
 	if err != nil {
 		report.Checks = append(report.Checks, deployer.PreflightCheckItem{
@@ -212,7 +207,6 @@ func (d *RouterOSDriver) Preflight(ctx context.Context, spec deployer.TargetSpec
 		})
 		return report, nil
 	}
-
 	report.DetectedArch = arch
 	report.DetectedOS = "RouterOS " + ver
 	report.DetectedGateway = hostAddr
@@ -223,7 +217,6 @@ func (d *RouterOSDriver) Preflight(ctx context.Context, spec deployer.TargetSpec
 		Severity: deployer.SeverityOK,
 		Summary:  fmt.Sprintf("已连通 RouterOS %s (%s)", ver, arch),
 	})
-
 	if strings.TrimSpace(cubexIP) == "" {
 		if !hasContainer || !dmOK {
 			report.Checks = append(report.Checks, deployer.PreflightCheckItem{
@@ -250,7 +243,6 @@ func (d *RouterOSDriver) Preflight(ctx context.Context, spec deployer.TargetSpec
 			Summary:  fmt.Sprintf("已锁定分流下一跳 IP: %s", cubexIP),
 		})
 	}
-
 	return report, nil
 }
 
@@ -300,7 +292,6 @@ func (d *RouterOSDriver) Execute(ctx context.Context, spec deployer.TargetSpec, 
 			"cubex_ip": cubexIP,
 		},
 	}
-
 	sink.OnPhase(deployer.PhaseLinkingHost, fmt.Sprintf("正在联动 RouterOS (%s) 下发共生路由...", hostAddr))
 	sink.OnStepStart("ros-apply-routing", "原子编排 table cubex、198.18.0.0/15 回指与 Netwatch 看门狗")
 	logs, err := d.rosCtrl.ApplyBypassAndNetwatch(ctx, hostAddr, port, user, spec.Password, cubexIP, spec.EnableIPv6)

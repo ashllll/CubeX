@@ -67,7 +67,6 @@ func ParseCoreHandshakeFailure(engineType, line string) (nodeName, targetHost, e
 		return "", "", "", false
 	}
 	lower := strings.ToLower(trimmed)
-
 	// Exclude health checks, DNS queries, cancellations, and routine UDP:443 QUIC fallback probes
 	if strings.Contains(lower, "health check") ||
 		strings.Contains(lower, "activate health check") ||
@@ -84,12 +83,10 @@ func ParseCoreHandshakeFailure(engineType, line string) (nodeName, targetHost, e
 		(strings.Contains(lower, ":443") && (strings.Contains(lower, "quic") || strings.Contains(lower, "udp"))) {
 		return "", "", "", false
 	}
-
 	errKind, isErr := classifyHandshakeError(lower)
 	if !isErr {
 		return "", "", "", false
 	}
-
 	eng := strings.ToLower(strings.TrimSpace(engineType))
 	if eng == "mihomo" || strings.Contains(lower, "[tcp] dial ") || strings.Contains(lower, "dial ") {
 		if m := reMihomoDialGroupNode.FindStringSubmatch(trimmed); len(m) == 3 {
@@ -100,7 +97,6 @@ func ParseCoreHandshakeFailure(engineType, line string) (nodeName, targetHost, e
 			targetHost = extractTargetHost(m[2])
 		}
 	}
-
 	if nodeName == "" {
 		if m := reSingboxOutboundTag.FindStringSubmatch(trimmed); len(m) == 2 {
 			nodeName = strings.TrimSpace(m[1])
@@ -109,7 +105,6 @@ func ParseCoreHandshakeFailure(engineType, line string) (nodeName, targetHost, e
 			}
 		}
 	}
-
 	if isBuiltinOrIgnoredNode(nodeName) {
 		return "", "", "", false
 	}
