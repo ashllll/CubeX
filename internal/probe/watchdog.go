@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -41,14 +42,14 @@ func (p *WatchdogPool) Execute(ctx context.Context, fn func(taskCtx context.Cont
 	taskCtx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	errChan := make(chan error, 1)
-	go func() {
+	netutil.SafeGo("Execute_44", func() {
 		defer func() {
 			if r := recover(); r != nil {
 				errChan <- fmt.Errorf("task panicked: %v\nstack: %s", r, debug.Stack())
 			}
 		}()
 		errChan <- fn(taskCtx)
-	}()
+	})
 	select {
 	case err := <-errChan:
 		return err
@@ -65,10 +66,10 @@ func (p *WatchdogPool) BatchExecute(ctx context.Context, tasks []func(ctx contex
 		wg.Add(1)
 		idx := i
 		t := task
-		go func() {
+		netutil.SafeGo("BatchExecute_68", func() {
 			defer wg.Done()
 			results[idx] = p.Execute(ctx, t)
-		}()
+		})
 	}
 	wg.Wait()
 	return results

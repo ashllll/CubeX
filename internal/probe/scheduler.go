@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"log"
 	"net/http"
 	"strings"
@@ -261,7 +262,8 @@ func (s *EWMAScheduler) runSingleCycle(ctx context.Context) {
 			break
 		}
 		wg.Add(1)
-		go func(node string) {
+		netutil.SafeGo("runSingleCycle_264", func() {
+			node := nodeName
 			defer wg.Done()
 			select {
 			case s.sem <- struct{}{}:
@@ -274,7 +276,7 @@ func (s *EWMAScheduler) runSingleCycle(ctx context.Context) {
 				result.delayMs, result.healthy = s.probeNodeDelay(ctx, node)
 			}
 			s.ewma.RecordSample(node, result.delayMs, result.healthy)
-		}(nodeName)
+		})
 	}
 	wg.Wait()
 	// Step 3: Evaluate dual-mode failover and optimization per group

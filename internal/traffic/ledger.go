@@ -3,6 +3,7 @@ package traffic
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,18 +62,18 @@ type connDelta struct {
 
 // MonthlyLedger 纯 Go 轻量、极简、无 CGO 依赖的当月代理出站累计流量账本
 type MonthlyLedger struct {
-	dataDir string
-	uplink   atomic.Uint64
-	downlink atomic.Uint64
+	dataDir   string
+	uplink    atomic.Uint64
+	downlink  atomic.Uint64
 	monthMu   sync.RWMutex
 	currMonth string
 	lastReset int64
 	connMu    sync.Mutex
 	connBytes map[string]connDelta
-	timeNow  func() time.Time
-	stopCh   chan struct{}
-	done     chan struct{}
-	stopOnce sync.Once
+	timeNow   func() time.Time
+	stopCh    chan struct{}
+	done      chan struct{}
+	stopOnce  sync.Once
 }
 
 func (l *MonthlyLedger) now() time.Time {
@@ -98,7 +99,7 @@ func NewMonthlyLedger(workDir string) *MonthlyLedger {
 		l.loadFromDisk(filepath.Join(workDir, "data"))
 	}
 	// 启动后台 1 分钟低频跨月巡检与 5 分钟定时刷盘协程
-	go l.backgroundWorker()
+	netutil.SafeGo("NewMonthlyLedger_101", func() { l.backgroundWorker() })
 	return l
 }
 

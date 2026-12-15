@@ -130,9 +130,9 @@ func doJSONGet(path string) ([]byte, int, error) {
 
 func handleSwitch(target string) {
 	t := strings.ToLower(target)
-	engineName := "singbox"
-	if t == "mihomo" || t == "mi" {
-		engineName = "mihomo"
+	engineName := "mihomo"
+	if t == "singbox" || t == "sing-box" || t == "sing" || t == "sb" {
+		engineName = "singbox"
 	}
 	fmt.Printf("⚡ 正在执行热切换 -> [\033[1;32m%s\033[0m]...\n", engineName)
 	start := time.Now()

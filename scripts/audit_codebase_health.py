@@ -101,12 +101,25 @@ for scan_dir in (cubexd_dir, engine_dir, deployer_dir):
                 with open(os.path.join(walk_root, fname), "r", encoding="utf-8", errors="ignore") as f:
                     cubexd_content += f.read() + "\n"
 
-# Count raw 'go func(' outside SafeGo wrapper (0 expected when netutil.SafeGo is used)
-raw_goroutines = len(re.findall(r'\bgo\s+func\(', cubexd_content))
-safego_calls = len(re.findall(r'\bSafeGo\(', cubexd_content))
+# Count raw 'go func(' outside SafeGo across all production cmd/internal packages.
+all_prod_content = ""
+for scan_dir in (os.path.join(ROOT, "cmd"), os.path.join(ROOT, "internal")):
+    if not os.path.isdir(scan_dir):
+        continue
+    for walk_root, _, fnames in os.walk(scan_dir):
+        for fname in sorted(fnames):
+            if not fname.endswith(".go") or fname.endswith("_test.go"):
+                continue
+            full_path = os.path.join(walk_root, fname)
+            if os.path.normpath(full_path) == os.path.normpath(os.path.join(ROOT, "internal", "netutil", "http_guard.go")):
+                continue
+            with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                all_prod_content += f.read() + "\n"
+raw_goroutines = len(re.findall(r'\bgo\s+(?:func\(|[A-Za-z_][\w.]*\s*\()', all_prod_content))
+safego_calls = len(re.findall(r'\bSafeGo\(', all_prod_content))
 
-print(f"  • Raw unguarded go func( in cubexd + engine + deployer: {raw_goroutines}")
-print(f"  • SafeGo() guarded goroutines in cubexd + engine + deployer: {safego_calls}")
+print(f"  • Raw unguarded go func( across cmd + internal production packages: {raw_goroutines}")
+print(f"  • SafeGo() guarded goroutines across cmd + internal production packages: {safego_calls}")
 
 if raw_goroutines > 0:
     print("  ⚠️  WARNING: Found unguarded raw go func() outside SafeGo(). Unhandled panic in any goroutine may crash daemon.")

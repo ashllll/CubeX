@@ -2792,7 +2792,7 @@ const {
 // ── Universal IR Model ──
 const ir = ref({
   meta: {
-    active_engine: 'singbox',
+    active_engine: 'mihomo',
     proxy_mode: 'rule'
   },
   network: {
@@ -4053,7 +4053,7 @@ function onMainContentScroll() {
     isUserScrolling = false
   }, 400)
 }
-const activeEngine = ref('singbox')
+const activeEngine = ref('mihomo')
 const switchingEngine = ref(false)
 const toastMsg = ref('')
 const toastError = ref(false)
@@ -10779,7 +10779,7 @@ async function runAuthorizedMountLoad() {
       systemStatus.value = { ...systemStatus.value, ...stRes.value }
       if (stRes.value.active_engine) {
         const eng = String(stRes.value.active_engine).toLowerCase().replace('-', '')
-        activeEngine.value = eng === 'mihomo' ? 'mihomo' : 'singbox'
+        activeEngine.value = eng === 'singbox' ? 'singbox' : 'mihomo'
       }
       if (stRes.value.initialized || (stRes.value.total_proxies && stRes.value.total_proxies > 0)) {
         localStorage.setItem('cubex_initialized', 'true')

@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"io"
 	"net"
 	"net/http"
@@ -354,13 +355,13 @@ func checkPersistMountWithStore(storeDir, etcDir, dataDir, mountInfo string, inD
 
 // ConnectivityProbeResult records the outcome of a lightweight HTTP connectivity check.
 type ConnectivityProbeResult struct {
-	Target      string
-	ViaProxy    string
-	Reachable   bool
-	ProxyUp     bool
-	HTTPStatus  int
-	LatencyMs   int64
-	Err         string
+	Target     string
+	ViaProxy   string
+	Reachable  bool
+	ProxyUp    bool
+	HTTPStatus int
+	LatencyMs  int64
+	Err        string
 }
 
 var (
@@ -560,10 +561,10 @@ func checkDomesticVsProxyConnectivityWithWorkDir(ctx context.Context, workDir st
 	var domRes, prxRes ConnectivityProbeResult
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go func() {
+	netutil.SafeGo("checkDomesticVsProxyConnectivityWithWorkDir_563", func() {
 		defer wg.Done()
 		domRes = domesticConnectivityProber(pCtx)
-	}()
+	})
 	if irInfo.Known && irInfo.NonDirectProxies == 0 {
 		wg.Wait()
 		item.Passed = false
@@ -587,14 +588,14 @@ func checkDomesticVsProxyConnectivityWithWorkDir(ctx context.Context, workDir st
 		return item
 	}
 	wg.Add(1)
-	go func() {
+	netutil.SafeGo("checkDomesticVsProxyConnectivityWithWorkDir_590", func() {
 		defer wg.Done()
 		if workDir != "" && irInfo.Known && irInfo.MixedPort > 0 && irInfo.MixedPort != 7890 {
 			prxRes = probeProxyOutboundHTTPWithPorts(pCtx, irInfo.MixedPort)
 		} else {
 			prxRes = proxyConnectivityProber(pCtx)
 		}
-	}()
+	})
 	wg.Wait()
 	switch {
 	case domRes.Reachable && prxRes.Reachable:
@@ -922,18 +923,18 @@ func CheckTransparentForwarding(ctx context.Context) TransparentForwardStatus {
 		wg    sync.WaitGroup
 	)
 	wg.Add(3)
-	go func() {
+	netutil.SafeGo("CheckTransparentForwarding_925", func() {
 		defer wg.Done()
 		ipFwd = checkHostIPForward()
-	}()
-	go func() {
+	})
+	netutil.SafeGo("CheckTransparentForwarding_929", func() {
 		defer wg.Done()
 		rpFlt = checkHostRPFilter(ctx)
-	}()
-	go func() {
+	})
+	netutil.SafeGo("CheckTransparentForwarding_933", func() {
 		defer wg.Done()
 		natMs = checkHostNatPostroutingMasquerade(ctx)
-	}()
+	})
 	wg.Wait()
 	checks := []CheckItemStatus{ipFwd, rpFlt, natMs}
 	st := TransparentForwardStatus{
@@ -1127,11 +1128,11 @@ func checkDiskFreeSpace(workDir string) CheckItemStatus {
 }
 
 var (
-	privateIPv4Pattern = regexp.MustCompile(`\b(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b`)
-	urlTokenPattern    = regexp.MustCompile(`https?://[^\s)"'` + "`" + `]+`)
-	pemSecretPattern   = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	privateIPv4Pattern  = regexp.MustCompile(`\b(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b`)
+	urlTokenPattern     = regexp.MustCompile(`https?://[^\s)"'` + "`" + `]+`)
+	pemSecretPattern    = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	bearerSecretPattern = regexp.MustCompile(`(?i)(Bearer\s+|PVEAPIToken=)[^\s;"']+`)
-	kvSecretPattern    = regexp.MustCompile(`(?i)(password|passwd|api_token|ssh_private_key|private_key|secret|token)(\s*[:=]\s*|\s*["']\s*:\s*)("[^"]*"|'[^']*'|[^\s,;&}]+)`)
+	kvSecretPattern     = regexp.MustCompile(`(?i)(password|passwd|api_token|ssh_private_key|private_key|secret|token)(\s*[:=]\s*|\s*["']\s*:\s*)("[^"]*"|'[^']*'|[^\s,;&}]+)`)
 )
 
 // ScrubDiagnosticText 屏蔽导出诊断内容中的内网敏感 IP（保留首段定位类别）、外部订阅/URL 与凭据密钥

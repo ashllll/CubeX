@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"net"
 	"net/http"
 	"strconv"
@@ -316,10 +317,10 @@ func (c *Client) runSSHCommand(cmd string) (string, error) {
 		err error
 	}
 	ch := make(chan cmdResult, 1)
-	go func() {
+	netutil.SafeGo("runSSHCommand_319", func() {
 		out, err := session.CombinedOutput(cmd)
 		ch <- cmdResult{out: out, err: err}
-	}()
+	})
 	select {
 	case res := <-ch:
 		if res.err != nil {

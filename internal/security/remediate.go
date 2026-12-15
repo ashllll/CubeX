@@ -104,9 +104,9 @@ func AutoRemediateAll(ir *schema.ConfigIR) *RemediateResult {
 	}
 	remediatedItems = append(remediatedItems, "QUIC 智能降级: 已配置双核 UDP 443/8443 智能降级策略 (QUICPolicy=smart/block)")
 	ir.UpdatedAt = time.Now()
-	engineName := "sing-box"
-	if ir.Meta.ActiveEngine == schema.EngineMihomo {
-		engineName = "mihomo"
+	engineName := "mihomo"
+	if ir.Meta.ActiveEngine == schema.EngineSingbox {
+		engineName = "sing-box"
 	}
 	// Re-audit the updated configuration rather than claiming a fixed score.
 	report := RunSecurityAudit(ir)

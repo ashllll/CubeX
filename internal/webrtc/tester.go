@@ -73,9 +73,9 @@ var DefaultSTUNTags = []STUNTarget{
 // RunWebRTCAudit performs bounded STUN resolution and leak-prevention probing.
 // It never fabricates DNS answers or latency values when a probe cannot run.
 func RunWebRTCAudit(ir *schema.ConfigIR) *AuditReport {
-	engineName := "sing-box"
-	if ir != nil && ir.Meta.ActiveEngine == schema.EngineMihomo {
-		engineName = "mihomo"
+	engineName := "mihomo"
+	if ir != nil && ir.Meta.ActiveEngine == schema.EngineSingbox {
+		engineName = "sing-box"
 	}
 	report := &AuditReport{
 		ActiveEngine:    engineName,

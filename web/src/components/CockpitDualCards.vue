@@ -188,7 +188,7 @@ import CbxIcon from './CbxIcon.vue'
 const props = defineProps({
   activeTab: { type: String, default: 'overview' },
   needsAuthUnlock: { type: Boolean, default: false },
-  activeEngine: { type: String, default: 'singbox' },
+  activeEngine: { type: String, default: 'mihomo' },
   hostCpu: { type: [Number, String], default: 0 },
   hostMemoryFree: { type: String, default: '充足' },
   hostMemoryTotal: { type: String, default: '--' },

@@ -27,7 +27,7 @@ func TestV1018_ConsoleSTUNConsistencyDualCore(t *testing.T) {
 		}
 	}
 
-	// 1. Mihomo: game console fake-ip rules MUST precede +.stun.* real-ip rules
+	// 1. Mihomo: game console fake-ip rules must be present and no broad STUN wildcard direct rule remains
 	mhBytes, err := BuildMihomo(ir)
 	if err != nil {
 		t.Fatalf("BuildMihomo failed: %v", err)
@@ -38,7 +38,7 @@ func TestV1018_ConsoleSTUNConsistencyDualCore(t *testing.T) {
 	}
 	dnsMap := mhMap["dns"].(map[string]any)
 	filters := dnsMap["fake-ip-filter"].([]any)
-	nintendoFakeIdx, wifiFakeIdx, stunRealIdx := -1, -1, -1
+	nintendoFakeIdx, wifiFakeIdx := -1, -1
 	for i, raw := range filters {
 		s, _ := raw.(string)
 		if s == "DOMAIN-SUFFIX,nintendo.net,fake-ip" {
@@ -47,18 +47,15 @@ func TestV1018_ConsoleSTUNConsistencyDualCore(t *testing.T) {
 		if s == "DOMAIN-SUFFIX,nintendowifi.net,fake-ip" {
 			wifiFakeIdx = i
 		}
-		if s == "DOMAIN-WILDCARD,+.stun.*,real-ip" && stunRealIdx == -1 {
-			stunRealIdx = i
+		if strings.Contains(s, "stun.*") || strings.Contains(s, "turn.*") {
+			t.Fatalf("broad STUN/TURN real-ip wildcard must not exist: %s", s)
 		}
 	}
-	if nintendoFakeIdx < 0 || wifiFakeIdx < 0 || stunRealIdx < 0 {
-		t.Fatalf("missing expected fake-ip-filter rules: nintendo=%d nintendowifi=%d stun=%d", nintendoFakeIdx, wifiFakeIdx, stunRealIdx)
-	}
-	if nintendoFakeIdx >= stunRealIdx || wifiFakeIdx >= stunRealIdx {
-		t.Fatalf("game console fake-ip rules must appear before +.stun.* real-ip: nintendo=%d nintendowifi=%d stun=%d", nintendoFakeIdx, wifiFakeIdx, stunRealIdx)
+	if nintendoFakeIdx < 0 || wifiFakeIdx < 0 {
+		t.Fatalf("missing expected game console fake-ip-filter rules: nintendo=%d nintendowifi=%d", nintendoFakeIdx, wifiFakeIdx)
 	}
 
-	// 2. sing-box: console domain_suffix -> dns-fakeip MUST precede domain_regex stun/turn -> dns-direct
+	// 2. sing-box: console domain_suffix -> dns-fakeip rules exist; no broad stun/turn direct regex
 	sbBytes, err := BuildSingBox(ir)
 	if err != nil {
 		t.Fatalf("BuildSingBox failed: %v", err)
@@ -69,7 +66,7 @@ func TestV1018_ConsoleSTUNConsistencyDualCore(t *testing.T) {
 	}
 	sbDNS := sbMap["dns"].(map[string]any)
 	sbRules := sbDNS["rules"].([]any)
-	sbGameIdx, sbStunIdx := -1, -1
+	sbGameIdx := -1
 	for i, raw := range sbRules {
 		m, _ := raw.(map[string]any)
 		if m["server"] == "dns-fakeip" {
@@ -85,16 +82,15 @@ func TestV1018_ConsoleSTUNConsistencyDualCore(t *testing.T) {
 		if m["server"] == "dns-direct" {
 			if dr, ok := m["domain_regex"].([]any); ok {
 				for _, r := range dr {
-					if str, ok := r.(string); ok && strings.Contains(str, "stun") {
-						sbStunIdx = i
-						break
+					if str, ok := r.(string); ok && (strings.Contains(str, "stun") || strings.Contains(str, "turn")) {
+						t.Fatalf("sing-box DNS must not wildcard STUN/TURN direct: %s", str)
 					}
 				}
 			}
 		}
 	}
-	if sbGameIdx < 0 || sbStunIdx < 0 || sbGameIdx >= sbStunIdx {
-		t.Fatalf("sing-box game dns-fakeip rule (%d) must precede stun dns-direct rule (%d)", sbGameIdx, sbStunIdx)
+	if sbGameIdx < 0 {
+		t.Fatalf("sing-box game dns-fakeip rule missing")
 	}
 
 	// 3. Explicit ForceDirectDomains override must win over GamingLowLatency

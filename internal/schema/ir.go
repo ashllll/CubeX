@@ -48,22 +48,22 @@ const (
 // ConfigIR is the Universal Intermediate Representation for CubeX.
 // Both Mihomo YAML and sing-box v1.14+ JSON are compiled from this single source of truth.
 type ConfigIR struct {
-	Meta              MetaConfig       `json:"meta" yaml:"meta"`
-	Network           NetworkConfig    `json:"network" yaml:"network"`
-	DNS               DNSConfig        `json:"dns" yaml:"dns"`
-	Subscriptions     []Subscription   `json:"subscriptions" yaml:"subscriptions"`
-	Proxies           []ProxyNode      `json:"proxies" yaml:"proxies"`
-	Groups            []StrategyGroup  `json:"groups" yaml:"groups"`
-	Rules             []Rule           `json:"rules" yaml:"rules"`
-	DevicePolicies    []DevicePolicy   `json:"device_policies" yaml:"device_policies"`
-	Profiles          []Profile        `json:"profiles" yaml:"profiles"`
-	AdBlockWhitelist  []string         `json:"adblock_whitelist,omitempty" yaml:"adblock_whitelist,omitempty"`
-	AdBlockEnabled    bool             `json:"adblock_enabled" yaml:"adblock_enabled"`
-	DNSRewriteEnabled bool             `json:"dns_rewrite_enabled" yaml:"dns_rewrite_enabled"`
-	DNSRewrites       []DNSRewriteRule   `json:"dns_rewrites,omitempty" yaml:"dns_rewrites,omitempty"`
-	UserOverrides     *UserOverrideRules `json:"user_overrides,omitempty" yaml:"user_overrides,omitempty"`
+	Meta              MetaConfig          `json:"meta" yaml:"meta"`
+	Network           NetworkConfig       `json:"network" yaml:"network"`
+	DNS               DNSConfig           `json:"dns" yaml:"dns"`
+	Subscriptions     []Subscription      `json:"subscriptions" yaml:"subscriptions"`
+	Proxies           []ProxyNode         `json:"proxies" yaml:"proxies"`
+	Groups            []StrategyGroup     `json:"groups" yaml:"groups"`
+	Rules             []Rule              `json:"rules" yaml:"rules"`
+	DevicePolicies    []DevicePolicy      `json:"device_policies" yaml:"device_policies"`
+	Profiles          []Profile           `json:"profiles" yaml:"profiles"`
+	AdBlockWhitelist  []string            `json:"adblock_whitelist,omitempty" yaml:"adblock_whitelist,omitempty"`
+	AdBlockEnabled    bool                `json:"adblock_enabled" yaml:"adblock_enabled"`
+	DNSRewriteEnabled bool                `json:"dns_rewrite_enabled" yaml:"dns_rewrite_enabled"`
+	DNSRewrites       []DNSRewriteRule    `json:"dns_rewrites,omitempty" yaml:"dns_rewrites,omitempty"`
+	UserOverrides     *UserOverrideRules  `json:"user_overrides,omitempty" yaml:"user_overrides,omitempty"`
 	FamilyScenes      *FamilyScenesConfig `json:"family_scenes,omitempty" yaml:"family_scenes,omitempty"`
-	UpdatedAt         time.Time          `json:"updated_at" yaml:"updated_at"`
+	UpdatedAt         time.Time           `json:"updated_at" yaml:"updated_at"`
 }
 
 // FamilyScenesConfig 定义四大家庭场景一键开关的真实持久化状态（直接驱动双核编译与设备策略）
@@ -98,19 +98,19 @@ type MetaConfig struct {
 }
 
 type NetworkConfig struct {
-	TunInterface string `json:"tun_interface" yaml:"tun_interface"`   // e.g. cubex-tun
-	TunIPv4      string `json:"tun_ipv4" yaml:"tun_ipv4"`             // e.g. 172.19.0.1/30
-	TunMTU       int    `json:"tun_mtu" yaml:"tun_mtu"`               // e.g. 9000
-	TunStack     string `json:"tun_stack" yaml:"tun_stack"`           // mixed / system / gvisor
-	TProxyPort   int    `json:"tproxy_port" yaml:"tproxy_port"`       // 7893
-	MixedPort    int    `json:"mixed_port" yaml:"mixed_port"`         // 7890
-	RedirPort    int    `json:"redir_port" yaml:"redir_port"`         // 7892
-	DNSPort      int    `json:"dns_port" yaml:"dns_port"`             // 53
-	ClashAPIPort int    `json:"clash_api_port" yaml:"clash_api_port"` // 9090
-	ClashSecret  string `json:"clash_secret" yaml:"clash_secret"`
+	TunInterface    string `json:"tun_interface" yaml:"tun_interface"`   // e.g. cubex-tun
+	TunIPv4         string `json:"tun_ipv4" yaml:"tun_ipv4"`             // e.g. 172.19.0.1/30
+	TunMTU          int    `json:"tun_mtu" yaml:"tun_mtu"`               // e.g. 9000
+	TunStack        string `json:"tun_stack" yaml:"tun_stack"`           // mixed / system / gvisor
+	TProxyPort      int    `json:"tproxy_port" yaml:"tproxy_port"`       // 7893
+	MixedPort       int    `json:"mixed_port" yaml:"mixed_port"`         // 7890
+	RedirPort       int    `json:"redir_port" yaml:"redir_port"`         // 7892
+	DNSPort         int    `json:"dns_port" yaml:"dns_port"`             // 53
+	ClashAPIPort    int    `json:"clash_api_port" yaml:"clash_api_port"` // 9090
+	ClashSecret     string `json:"clash_secret" yaml:"clash_secret"`
 	AllowLAN        bool   `json:"allow_lan" yaml:"allow_lan"`
 	IPv6            bool   `json:"ipv6" yaml:"ipv6"`
-	QUICPolicy      string `json:"quic_policy" yaml:"quic_policy"` // smart (default) / block / direct
+	QUICPolicy      string `json:"quic_policy" yaml:"quic_policy"`                                 // smart (default) / block / direct
 	RouteAllTraffic bool   `json:"route_all_traffic,omitempty" yaml:"route_all_traffic,omitempty"` // false (default): Fake-IP convergence (198.18.0.0/15) - zeroes NAS STUN/PT conflicts; true: traditional 0.0.0.0/0
 	LocalLANIP      string `json:"local_lan_ip,omitempty" yaml:"local_lan_ip,omitempty"`           // dynamic LAN IPv4 for cubex.local hosts/mDNS binding
 }
@@ -197,7 +197,7 @@ var BuiltinFakeIPFilterDomains = []string{
 	"+.aqara.com",
 	"+.aqara.cn",
 	"+.home-assistant.io",
-	// 4. NTP Time Sync & STUN/TURN NAT Traversal
+	// 4. NTP Time Sync & Domestic STUN Direct Exceptions
 	"*.ntp.org",
 	"+.pool.ntp.org",
 	"pool.ntp.org",
@@ -216,19 +216,12 @@ var BuiltinFakeIPFilterDomains = []string{
 	"+.ntp.aliyun.com",
 	"+.ntp.tencent.com",
 	"time.nist.gov",
-	"+.stun.*",
-	"stun.*",
-	"*.stun.*",
-	"+.turn.*",
-	"turn.*",
-	"*.turn.*",
+	// Domestic STUN stays direct; foreign STUN/TURN is intentionally left to Fake-IP/proxy
+	// isolation so WebRTC cannot expose the real WAN/DNS identity.
 	"stun.miwifi.com",
 	"stun.qq.com",
-	"stun.synology.com",
 	"stun.bilibili.com",
 	"stun.163.com",
-	"stun.cloudflare.com",
-	"stun.l.google.com",
 	// 5. BT / PT Trackers & NAS Direct Resolving
 	"+.tracker.*",
 	"tracker.*",
@@ -494,20 +487,20 @@ type ProxyNode struct {
 }
 
 type StrategyGroup struct {
-	Name           string   `json:"name" yaml:"name"`
-	Type           string   `json:"type" yaml:"type"` // select, urltest, fallback, loadbalance
-	Proxies        []string `json:"proxies" yaml:"proxies"`
-	Now            string   `json:"now" yaml:"now"` // currently active node
-	URL            string   `json:"url,omitempty" yaml:"url,omitempty"`
-	Interval       int      `json:"interval,omitempty" yaml:"interval,omitempty"`
-	Timeout        int      `json:"timeout,omitempty" yaml:"timeout,omitempty"`
-	Strategy       string   `json:"strategy,omitempty" yaml:"strategy,omitempty"`
-	Tolerance      int      `json:"tolerance,omitempty" yaml:"tolerance,omitempty"`
-	Icon           string   `json:"icon,omitempty" yaml:"icon,omitempty"`                       // openai, youtube, google, github, telegram, twitter, netflix, apple, microsoft, default
-	Category       string   `json:"category,omitempty" yaml:"category,omitempty"`               // business / region
-	Region         string   `json:"region,omitempty" yaml:"region,omitempty"`                   // HK, TW, SG, JPKR, US, OTHERS
-	Policy         string   `json:"policy,omitempty" yaml:"policy,omitempty"`                   // auto, fallback, disaster
-	IsCustom       bool     `json:"is_custom,omitempty" yaml:"is_custom,omitempty"`             // whether user manually added this
+	Name            string   `json:"name" yaml:"name"`
+	Type            string   `json:"type" yaml:"type"` // select, urltest, fallback, loadbalance
+	Proxies         []string `json:"proxies" yaml:"proxies"`
+	Now             string   `json:"now" yaml:"now"` // currently active node
+	URL             string   `json:"url,omitempty" yaml:"url,omitempty"`
+	Interval        int      `json:"interval,omitempty" yaml:"interval,omitempty"`
+	Timeout         int      `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	Strategy        string   `json:"strategy,omitempty" yaml:"strategy,omitempty"`
+	Tolerance       int      `json:"tolerance,omitempty" yaml:"tolerance,omitempty"`
+	Icon            string   `json:"icon,omitempty" yaml:"icon,omitempty"`                         // openai, youtube, google, github, telegram, twitter, netflix, apple, microsoft, default
+	Category        string   `json:"category,omitempty" yaml:"category,omitempty"`                 // business / region
+	Region          string   `json:"region,omitempty" yaml:"region,omitempty"`                     // HK, TW, SG, JPKR, US, OTHERS
+	Policy          string   `json:"policy,omitempty" yaml:"policy,omitempty"`                     // auto, fallback, disaster
+	IsCustom        bool     `json:"is_custom,omitempty" yaml:"is_custom,omitempty"`               // whether user manually added this
 	Disabled        bool     `json:"disabled,omitempty" yaml:"disabled,omitempty"`                 // whether rule routing for this group is temporarily bypassed
 	FilterKeywords  []string `json:"filter_keywords,omitempty" yaml:"filter_keywords,omitempty"`   // dynamic node filtering keywords
 	ExcludeKeywords []string `json:"exclude_keywords,omitempty" yaml:"exclude_keywords,omitempty"` // dynamic node exclusion keywords

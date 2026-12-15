@@ -5,6 +5,7 @@ package netstack
 import (
 	"encoding/binary"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"log"
 	"net"
 	"sync"
@@ -46,8 +47,8 @@ func NewIPv6PrefixWatcher(stopCh <-chan struct{}, onChanged func(event IPv6Addre
 		stopCh:  stopCh,
 		tracker: newIPv6PrefixTracker(2500*time.Millisecond, onChanged),
 	}
-	go w.readLoop()
-	go w.waitStop()
+	netutil.SafeGo("NewIPv6PrefixWatcher_49", func() { w.readLoop() })
+	netutil.SafeGo("NewIPv6PrefixWatcher_50", func() { w.waitStop() })
 	return w, nil
 }
 
@@ -136,7 +137,7 @@ func (w *IPv6PrefixWatcher) parseNetlinkMessages(data []byte) {
 		// 解析 rtattr
 		attrsData := msgData[unix.SizeofIfAddrmsg:]
 		ip, extFlags := parseIfAddrAttrs(attrsData)
-		if (extFlags & ifaFTentative) != 0 || (extFlags & ifaFDeprecated) != 0 {
+		if (extFlags&ifaFTentative) != 0 || (extFlags&ifaFDeprecated) != 0 {
 			continue
 		}
 		if ip == nil {

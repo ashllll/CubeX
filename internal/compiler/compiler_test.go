@@ -903,18 +903,22 @@ func TestFnOSLuckySTUNAndTUNConvergence(t *testing.T) {
 		t.Errorf("Default convergence mode must NOT set route-exclude-address (0.0.0.0/0 must not be captured)")
 	}
 
-	// Verify STUN bypass in Mihomo fake-ip-filter
+	// Verify Mihomo fake-ip-filter no longer sends all STUN/TURN traffic direct;
+	// only explicit domestic STUN endpoints stay real-ip.
 	dnsMap := mihomoMap["dns"].(map[string]any)
 	fakeipFilters := dnsMap["fake-ip-filter"].([]any)
-	foundSTUNFilter := false
+	foundDomesticSTUN := false
 	for _, f := range fakeipFilters {
-		if f == "DOMAIN-WILDCARD,+.stun.*,real-ip" || f == "DOMAIN-WILDCARD,stun.*,real-ip" {
-			foundSTUNFilter = true
-			break
+		str, _ := f.(string)
+		if strings.Contains(str, "stun.*") || strings.Contains(str, "turn.*") {
+			t.Errorf("Mihomo fake-ip-filter must not contain broad STUN/TURN wildcard: %s", str)
+		}
+		if str == "DOMAIN,stun.qq.com,real-ip" || str == "DOMAIN-SUFFIX,stun.qq.com,real-ip" || str == "DOMAIN-SUFFIX,qq.com,real-ip" {
+			foundDomesticSTUN = true
 		}
 	}
-	if !foundSTUNFilter {
-		t.Errorf("Mihomo fake-ip-filter missing STUN bypass rule (DOMAIN-WILDCARD,+.stun.*,real-ip)")
+	if !foundDomesticSTUN {
+		t.Errorf("Mihomo fake-ip-filter missing explicit domestic STUN direct rule")
 	}
 
 	// 2. Sing-box convergence verification
@@ -948,25 +952,32 @@ func TestFnOSLuckySTUNAndTUNConvergence(t *testing.T) {
 		}
 	}
 
-	// Verify Singbox DNS direct rule for STUN/TURN with precise regex
+	// Verify Sing-box DNS rules do not wildcard-route all STUN/TURN direct, while
+	// domestic STUN domains remain explicit direct exceptions.
 	sbDNS := sbMap["dns"].(map[string]any)
 	sbRules := sbDNS["rules"].([]any)
-	foundSTUNDNS := false
+	foundDomesticSTUN = false
 	for _, r := range sbRules {
 		m := r.(map[string]any)
 		if m["server"] == "dns-direct" {
 			if reg, hasReg := m["domain_regex"].([]any); hasReg {
 				for _, k := range reg {
-					if str, ok := k.(string); ok && strings.Contains(str, "stun") {
-						foundSTUNDNS = true
-						break
+					if str, ok := k.(string); ok && (strings.Contains(str, "stun") || strings.Contains(str, "turn")) {
+						t.Errorf("Singbox DNS rules must not contain broad STUN/TURN direct regex: %s", str)
+					}
+				}
+			}
+			if ds, hasSuffix := m["domain_suffix"].([]any); hasSuffix {
+				for _, k := range ds {
+					if str, ok := k.(string); ok && str == "stun.qq.com" {
+						foundDomesticSTUN = true
 					}
 				}
 			}
 		}
 	}
-	if !foundSTUNDNS {
-		t.Errorf("Singbox DNS rules missing domain_regex for STUN/TURN -> dns-direct rule")
+	if !foundDomesticSTUN {
+		t.Errorf("Singbox DNS rules missing explicit domestic STUN direct suffix")
 	}
 }
 

@@ -3,6 +3,7 @@ package telemetry
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/config"
 	"net/http"
 	"os"
 	"strings"
@@ -457,11 +458,7 @@ func NewLKGConfigGuard(activePath, lkgPath string, rec *FlightRecorder) *LKGConf
 
 // PromoteAfterStable 当新配置加载且双核稳定运行 15s 后调用，将 active 备份晋升为 LKG
 func (g *LKGConfigGuard) PromoteAfterStable(data []byte) error {
-	tmp := g.lkgPath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, g.lkgPath); err != nil {
+	if err := config.WriteFileAtomic(g.lkgPath, data, 0644); err != nil {
 		return err
 	}
 	if g.recorder != nil {
@@ -476,7 +473,7 @@ func (g *LKGConfigGuard) FallbackToLKG() ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read LKG snapshot failed: %w", err)
 	}
-	_ = os.WriteFile(g.activePath, raw, 0644)
+	_ = config.WriteFileAtomic(g.activePath, raw, 0644)
 	if g.recorder != nil {
 		g.recorder.Record(CatConfigLKG, "CRIT", "检测到运行配置异常，已自动回退至保底可用快照恢复网络", 0)
 	}

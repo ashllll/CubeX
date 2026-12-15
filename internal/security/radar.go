@@ -14,9 +14,9 @@ func RunSecurityAudit(ir *schema.ConfigIR) *SecurityAuditReport {
 	if ir == nil {
 		ir = schema.NewDefaultIR()
 	}
-	engineName := "sing-box"
-	if ir.Meta.ActiveEngine == schema.EngineMihomo {
-		engineName = "mihomo"
+	engineName := "mihomo"
+	if ir.Meta.ActiveEngine == schema.EngineSingbox {
+		engineName = "sing-box"
 	}
 	logs := make([]string, 0)
 	now := time.Now()

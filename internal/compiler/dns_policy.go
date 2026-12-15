@@ -342,8 +342,8 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 			}
 		}
 	}
-	// When GamingLowLatency + proxy path are active, keep game console domains (and their stun/turn subdomains)
-	// inside Fake-IP / proxy DNS rather than letting global stun.*/turn.* real-ip filters split media from control plane.
+	// When GamingLowLatency + proxy path are active, keep game console domains (and their media
+	// subdomains) inside Fake-IP / proxy DNS instead of letting explicit direct exceptions split them.
 	if ir.FamilyScenes != nil && ir.FamilyScenes.GamingLowLatency && !ir.Meta.ProxyPaused && ir.Meta.ProxyMode != schema.ModeDirect && hasUsableProxyNodes(ir) {
 		seenGame := make(map[string]struct{}, len(BuiltinGameConsoleSuffixes))
 		for _, raw := range BuiltinGameConsoleSuffixes {
@@ -525,8 +525,6 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 		for _, ddns := range BuiltinDDNSDirectDomains {
 			addPattern(ddns)
 		}
-		addRegex(`^(stun|turn)[0-9]*\.`)
-		addRegex(`\.(stun|turn)[0-9]*\.`)
 	}
 	for _, f := range ir.DNS.FakeIPFilter {
 		addPattern(f)

@@ -16,19 +16,19 @@ import (
 // FrontDispatcher 由 cubexd 常驻托管宿主机外部 :53 (UDP+TCP)、:7890 (Mixed TCP) 与 :9090 (Clash API TCP) 监听套接字，
 // 通过原子上游指针实现 Make-Before-Break 零断流热切：存量长连接继续在旧槽排空，新连接毫秒级切换至新槽，彻底消除 address already in use。
 type FrontDispatcher struct {
-	mu      sync.Mutex
-	started bool
-	closed  bool
-	dnsUDPConn *net.UDPConn
-	dnsTCPList net.Listener
-	mixedList  net.Listener
-	clashList  net.Listener
+	mu            sync.Mutex
+	started       bool
+	closed        bool
+	dnsUDPConn    *net.UDPConn
+	dnsTCPList    net.Listener
+	mixedList     net.Listener
+	clashList     net.Listener
 	dnsUpstream   atomic.Pointer[string]
 	mixedUpstream atomic.Pointer[string]
 	clashUpstream atomic.Pointer[string]
 	// 低内存退避切核期间开启微缓冲重试（<=300ms），保证 :53 DNS 零超时
 	fallbackBuffering atomic.Bool
-	stopCh chan struct{}
+	stopCh            chan struct{}
 }
 
 // NewFrontDispatcher 创建一个尚未绑定的前置分派器实例
@@ -220,7 +220,7 @@ func (d *FrontDispatcher) serveDNSUDP() {
 		}
 		pkt := make([]byte, n)
 		copy(pkt, buf[:n])
-		go d.forwardDNSUDPPacket(pkt, clientAddr)
+		netutil.SafeGo("serveDNSUDP_223", func() { d.forwardDNSUDPPacket(pkt, clientAddr) })
 	}
 }
 
@@ -291,7 +291,7 @@ func (d *FrontDispatcher) serveTCPForward(ln net.Listener, upstreamPtr *atomic.P
 				continue
 			}
 		}
-		go d.proxyTCPConn(clientConn, upstreamPtr, label)
+		netutil.SafeGo("serveTCPForward_294", func() { d.proxyTCPConn(clientConn, upstreamPtr, label) })
 	}
 }
 

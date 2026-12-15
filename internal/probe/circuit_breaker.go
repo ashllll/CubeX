@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,13 +33,13 @@ type NodeCircuitTracker struct {
 	ConsecutiveFails atomic.Int32 // 连续失败计数
 	QuarantineUntil  atomic.Int64 // 隔离截止毫秒时间戳
 	LastTripMilli    atomic.Int64 // 最近一次熔断时间
-	mu              sync.Mutex
-	head            int
-	count           int
-	ring            [16]NodeHealthSample // 固定容量 16 的环形采样数组
-	tripCount       int64
-	backoffStep     int   // 指数退避阶梯: 0->60s, 1->180s, 2->600s, 3+->1800s
-	recoveredAtMill int64 // 半开恢复稳定时间点，连续稳定 >= 10 分钟后清零退避阶梯
+	mu               sync.Mutex
+	head             int
+	count            int
+	ring             [16]NodeHealthSample // 固定容量 16 的环形采样数组
+	tripCount        int64
+	backoffStep      int   // 指数退避阶梯: 0->60s, 1->180s, 2->600s, 3+->1800s
+	recoveredAtMill  int64 // 半开恢复稳定时间点，连续稳定 >= 10 分钟后清零退避阶梯
 }
 
 // PassiveCircuitBreaker 零开销被动流量遥测熔断器 (Zero-Probe Passive Circuit Breaker)
@@ -55,11 +56,11 @@ type PassiveCircuitBreaker struct {
 	onTrip        func(nodeName string, reason string)
 	onRecover     func(nodeName string)
 	// v10.1.1 真实握手错误流被动熔断参数与风控护栏
-	handshakeWindow   time.Duration // 默认 6s
-	handshakeMinFails int           // 默认 4 次
-	handshakeMinHosts int           // 默认 2 个不同目标域名
-	backoffLadder     []time.Duration
-	localNetCheck     func() bool // 本机断网豁免快检 (<300ms)
+	handshakeWindow    time.Duration // 默认 6s
+	handshakeMinFails  int           // 默认 4 次
+	handshakeMinHosts  int           // 默认 2 个不同目标域名
+	backoffLadder      []time.Duration
+	localNetCheck      func() bool // 本机断网豁免快检 (<300ms)
 	stormMu            sync.Mutex
 	globalTripHistory  [8]int64
 	globalTripHead     int
@@ -230,7 +231,7 @@ func (cb *PassiveCircuitBreaker) RecordHandshakeFailure(nodeName, targetHost, re
 	t.tripCount++
 	t.mu.Unlock()
 	if cb.onTrip != nil {
-		go cb.onTrip(nodeName, reason)
+		netutil.SafeGo("RecordHandshakeFailure_233", func() { cb.onTrip(nodeName, reason) })
 	}
 	return true, cooldown
 }
@@ -297,7 +298,7 @@ func (cb *PassiveCircuitBreaker) RecordFailure(nodeName string, reason string) b
 		t.LastTripMilli.Store(now)
 		t.tripCount++
 		if cb.onTrip != nil {
-			go cb.onTrip(nodeName, reason)
+			netutil.SafeGo("RecordFailure_300", func() { cb.onTrip(nodeName, reason) })
 		}
 		return true
 	}
@@ -334,7 +335,7 @@ func (cb *PassiveCircuitBreaker) RecordSuccess(nodeName string, downBytes int64)
 		t.State.Store(int32(StateClosed))
 		t.recoveredAtMill = now
 		if cb.onRecover != nil {
-			go cb.onRecover(nodeName)
+			netutil.SafeGo("RecordSuccess_337", func() { cb.onRecover(nodeName) })
 		}
 	}
 }

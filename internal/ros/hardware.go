@@ -3,6 +3,7 @@ package ros
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"net"
 	"strconv"
 	"strings"
@@ -111,7 +112,7 @@ func (m *Manager) startRouterHWProbeLocked() {
 	done := make(chan struct{})
 	m.routerHWDone = done
 	m.routerHWInFlight = true
-	go func() {
+	netutil.SafeGo("startRouterHWProbeLocked_114", func() {
 		info, err := m.fetchRouterHardwareInfo()
 		m.routerHWCacheMu.Lock()
 		if info != nil {
@@ -122,7 +123,7 @@ func (m *Manager) startRouterHWProbeLocked() {
 		m.routerHWInFlight = false
 		close(done)
 		m.routerHWCacheMu.Unlock()
-	}()
+	})
 }
 
 // fetchRouterHardwareInfo collects live hardware telemetry, CPU load, memory, and interface status.

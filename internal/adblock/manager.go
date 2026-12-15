@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"log"
 	"math"
 	"net/http"
@@ -106,24 +107,24 @@ type Stats struct {
 
 // Manager manages adblock metrics and real-time intercepted domain records.
 type Manager struct {
-	mu           sync.RWMutex
-	records      []BlockedRecord
-	maxRecords   int
-	blockedToday int
-	blockedTotal int
-	cachedRules  int
-	lastCheck    time.Time
-	mihomoAPI    string
-	queryCount   int
-	blockedCount int
-	startTime    time.Time
-	topBlocked   []TopBlockedItem
-	dataDir      string
-	filterConfig FilterConfig
-	stopCh         chan struct{}
-	stopOnce       sync.Once
-	lastStatsSave  time.Time
-	statsDirty     bool
+	mu            sync.RWMutex
+	records       []BlockedRecord
+	maxRecords    int
+	blockedToday  int
+	blockedTotal  int
+	cachedRules   int
+	lastCheck     time.Time
+	mihomoAPI     string
+	queryCount    int
+	blockedCount  int
+	startTime     time.Time
+	topBlocked    []TopBlockedItem
+	dataDir       string
+	filterConfig  FilterConfig
+	stopCh        chan struct{}
+	stopOnce      sync.Once
+	lastStatsSave time.Time
+	statsDirty    bool
 	// 🛡️ 战场三：极轻量无锁原子计数器 (0 内存开销、0 锁竞争；atomic.Uint64 保证 32 位 ARMv7 8 字节对齐)
 	catAds       atomic.Uint64
 	catPrivacy   atomic.Uint64
@@ -491,7 +492,7 @@ func (m *Manager) StartScheduler(onUpdate func(msg string)) {
 	}
 	stopCh := m.stopCh
 	m.mu.Unlock()
-	go func() {
+	netutil.SafeGo("StartScheduler_494", func() {
 		ticker := time.NewTicker(1 * time.Minute)
 		defer ticker.Stop()
 		for {
@@ -518,7 +519,7 @@ func (m *Manager) StartScheduler(onUpdate func(msg string)) {
 				}
 			}
 		}
-	}()
+	})
 }
 
 // Close stops the background scheduler goroutine idempotently and flushes throttled stats to disk.
@@ -669,7 +670,7 @@ func (m *Manager) GetStats(enabled bool, customRuleCount int) Stats {
 	// Refresh rule count if cached for over 60 seconds
 	if time.Since(m.lastCheck) > 60*time.Second {
 		m.lastCheck = time.Now()
-		go m.FetchLiveRuleCount()
+		netutil.SafeGo("GetStats_673", func() { m.FetchLiveRuleCount() })
 	}
 	now := time.Now()
 	liveQueries := m.queryCount

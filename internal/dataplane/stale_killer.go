@@ -3,6 +3,7 @@ package dataplane
 import (
 	"context"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"log"
 	"net/http"
 	"sync"
@@ -54,7 +55,8 @@ loop:
 			break loop
 		case sem <- struct{}{}:
 			wg.Add(1)
-			go func(connID string) {
+			netutil.SafeGo("deleteBatch_57", func() {
+				connID := id
 				defer func() {
 					<-sem
 					wg.Done()
@@ -71,7 +73,7 @@ loop:
 					}
 					killMu.Unlock()
 				}
-			}(id)
+			})
 		}
 	}
 	wg.Wait()

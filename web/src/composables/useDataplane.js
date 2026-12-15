@@ -9,7 +9,7 @@ export function useDataplane() {
     status: 'ok',
     state: 'healthy',
     healthy: true,
-    active_engine: 'sing-box',
+    active_engine: 'mihomo',
     clash_api: true,
     dns_service: true,
     fail_streak: 0,

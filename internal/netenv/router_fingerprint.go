@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"io"
 	"net/http"
 	"os"
@@ -311,12 +312,12 @@ func triggerFingerprintRefresh(gw string) {
 	fpRefreshMu.Lock()
 	if !fpRefreshing[gw] {
 		fpRefreshing[gw] = true
-		go func() {
+		netutil.SafeGo("triggerFingerprintRefresh_314", func() {
 			_ = DetectRouterFingerprint(gw, true)
 			fpRefreshMu.Lock()
 			delete(fpRefreshing, gw)
 			fpRefreshMu.Unlock()
-		}()
+		})
 	}
 	fpRefreshMu.Unlock()
 }

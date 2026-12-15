@@ -21,9 +21,9 @@ import (
 
 // DevicePolicy defines the routing strategy for a device.
 type DevicePolicy struct {
-	Mode      string `json:"mode"`                 // "rule" | "bypass" | "node" | "media"
-	BoundNode string `json:"bound_node"`           // specific node or proxy group
-	LastIP    string `json:"last_ip,omitempty"`    // last observed LAN IPv4 for MAC-keyed offline recovery
+	Mode      string `json:"mode"`              // "rule" | "bypass" | "node" | "media"
+	BoundNode string `json:"bound_node"`        // specific node or proxy group
+	LastIP    string `json:"last_ip,omitempty"` // last observed LAN IPv4 for MAC-keyed offline recovery
 }
 
 // Device represents an identified LAN endpoint.
@@ -38,8 +38,8 @@ type Device struct {
 	Online    bool   `json:"online"`
 	LastSeen  int64  `json:"last_seen"`
 	Mode      string `json:"mode"`       // "proxy" (走旁路加速) | "media" (🎬 影音NAS专属) | "direct" (主路由直连) | "rule" | "bypass" | "node"
-	IsProxied bool   `json:"is_proxied"`  // true: in cubex-clients or proxy active; false: direct
-	IsMedia   bool   `json:"is_media"`    // true: 🎬 影音/NAS专属模式 (海报刮削加速 + PT物理直通)
+	IsProxied bool   `json:"is_proxied"` // true: in cubex-clients or proxy active; false: direct
+	IsMedia   bool   `json:"is_media"`   // true: 🎬 影音/NAS专属模式 (海报刮削加速 + PT物理直通)
 	BoundNode string `json:"bound_node"` // specific node or proxy group when mode == "node"
 }
 
@@ -145,7 +145,9 @@ func (m *Manager) SetAlias(ip, mac, name string) error {
 	}
 	// Try to sync alias back to RouterOS DHCP / ARP comment if connected
 	if m.rosMgr != nil && mac != "" {
-		go func(targetMAC, aliasName string) {
+		netutil.SafeGo("SetAlias_148", func() {
+			targetMAC := mac
+			aliasName := name
 			// Find lease in RouterOS and patch comment
 			if data, err := m.rosMgr.QueryROS("/ip/dhcp-server/lease"); err == nil {
 				var leases []map[string]any
@@ -161,7 +163,7 @@ func (m *Manager) SetAlias(ip, mac, name string) error {
 					}
 				}
 			}
-		}(mac, name)
+		})
 	}
 	return nil
 }

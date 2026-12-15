@@ -264,7 +264,7 @@ const props = defineProps({
   },
   activeEngine: {
     type: String,
-    default: 'singbox'
+    default: 'mihomo'
   },
   isSwitchingEngine: {
     type: Boolean,

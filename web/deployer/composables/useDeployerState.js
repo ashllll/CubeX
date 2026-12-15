@@ -101,7 +101,7 @@ export function useDeployerState() {
     password: '',
     install_dir: '',
     listen_port: 2026,
-    preferred_engine: 'sing-box',
+    preferred_engine: 'mihomo',
     enable_host_link: true,
     enable_ipv6: true,
     isolated_subnet: '',

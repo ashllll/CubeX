@@ -190,26 +190,26 @@ type SwitchResult struct {
 type LogFunc func(level, module, msg string)
 
 type Manager struct {
-	switchMu sync.Mutex
-	mu sync.RWMutex
-	cbMu sync.RWMutex
-	ir *schema.ConfigIR
-	lastKnownGoodIR *schema.ConfigIR
-	workDir string
-	activeEngine schema.EngineType
-	currentProc *os.Process
-	corePID     atomic.Int64
-	logPipes    [2]*os.File
-	procDone chan struct{}
-	clashAPI string
-	httpClient *http.Client
-	lastResult *SwitchResult
-	statusCh chan schema.EngineType
-	stopping bool
-	crashCount int
-	logCallback LogFunc
-	dryRunCache     sync.Map
-	dryRunCacheSize atomic.Int32
+	switchMu               sync.Mutex
+	mu                     sync.RWMutex
+	cbMu                   sync.RWMutex
+	ir                     *schema.ConfigIR
+	lastKnownGoodIR        *schema.ConfigIR
+	workDir                string
+	activeEngine           schema.EngineType
+	currentProc            *os.Process
+	corePID                atomic.Int64
+	logPipes               [2]*os.File
+	procDone               chan struct{}
+	clashAPI               string
+	httpClient             *http.Client
+	lastResult             *SwitchResult
+	statusCh               chan schema.EngineType
+	stopping               bool
+	crashCount             int
+	logCallback            LogFunc
+	dryRunCache            sync.Map
+	dryRunCacheSize        atomic.Int32
 	precompiledConfig      map[schema.EngineType][]byte
 	precompiledMu          sync.RWMutex
 	irVersion              atomic.Uint64
@@ -222,28 +222,28 @@ type Manager struct {
 	bootedAt               time.Time
 	stopCh                 chan struct{}
 	stopOnce               sync.Once
-	faultMu             sync.Mutex
-	circuitBroken       bool
-	circuitBrokenReason string
-	circuitBrokenAt     time.Time
-	circuitHoldLogAt    map[string]time.Time
-	failoverHistory     []time.Time
-	failoverWindow      time.Duration
-	failoverMaxFailures int
-	lastCoreError       string
-	recentStderr        []string
-	switchHook          func(schema.EngineType) (*SwitchResult, error)
-	onAllCoresDown      func(reason string)
-	onUpstreamStall     func(active schema.EngineType, detail string)
-	onCoreLogLine       func(eng schema.EngineType, rawLine string)
-	diagLogOnce sync.Once
-	diagLogger  *boundedDiagLogger
-	lifecycleMu        sync.RWMutex
-	lifecycleState     CoreLifecycleState
-	lifecycleDetail    string
-	lifecycleUpdatedAt time.Time
-	lifecycleSeq       uint64
-	lifecycleHistory   []CoreLifecycleState
+	faultMu                sync.Mutex
+	circuitBroken          bool
+	circuitBrokenReason    string
+	circuitBrokenAt        time.Time
+	circuitHoldLogAt       map[string]time.Time
+	failoverHistory        []time.Time
+	failoverWindow         time.Duration
+	failoverMaxFailures    int
+	lastCoreError          string
+	recentStderr           []string
+	switchHook             func(schema.EngineType) (*SwitchResult, error)
+	onAllCoresDown         func(reason string)
+	onUpstreamStall        func(active schema.EngineType, detail string)
+	onCoreLogLine          func(eng schema.EngineType, rawLine string)
+	diagLogOnce            sync.Once
+	diagLogger             *boundedDiagLogger
+	lifecycleMu            sync.RWMutex
+	lifecycleState         CoreLifecycleState
+	lifecycleDetail        string
+	lifecycleUpdatedAt     time.Time
+	lifecycleSeq           uint64
+	lifecycleHistory       []CoreLifecycleState
 	// v10.0.9 Make-Before-Break 双槽零断流与前置分派状态
 	mbbMu          sync.Mutex
 	frontDisp      *FrontDispatcher
@@ -319,12 +319,18 @@ func NewManager(workDir string, initialIR *schema.ConfigIR) *Manager {
 func newManagerWithIR(workDir string, initialIR, bootLKG *schema.ConfigIR) *Manager {
 	apiAddr := config.ResolveClashAPIBase(initialIR.Network.ClashAPIPort)
 	now := time.Now()
+	activeEngine := schema.NormalizeEngineType(initialIR.Meta.ActiveEngine)
+	if activeEngine != schema.EngineSingbox {
+		activeEngine = schema.EngineMihomo
+	}
+	clonedIR := initialIR.Clone()
+	clonedIR.Meta.ActiveEngine = activeEngine
 	mgr := &Manager{
-		ir: initialIR.Clone(),
+		ir:              clonedIR,
 		lastKnownGoodIR: bootLKG,
-		workDir: workDir,
-		activeEngine: initialIR.Meta.ActiveEngine,
-		clashAPI: apiAddr,
+		workDir:         workDir,
+		activeEngine:    activeEngine,
+		clashAPI:        apiAddr,
 		httpClient: &http.Client{
 			Timeout: 2 * time.Second,
 			Transport: &http.Transport{
@@ -1744,7 +1750,7 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		} else if m.lastKnownGoodIR != nil && m.lastKnownGoodIR.Meta.ActiveEngine != "" {
 			target = schema.NormalizeEngineType(m.lastKnownGoodIR.Meta.ActiveEngine)
 		} else {
-			target = schema.EngineSingbox
+			target = schema.EngineMihomo
 		}
 	}
 	switchEpoch := m.switchSeq.Add(1)
@@ -1755,8 +1761,8 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 	fromEngine := m.activeEngine
 	res := &SwitchResult{
 		FromEngine: fromEngine,
-		ToEngine: target,
-		Timestamp: startTime,
+		ToEngine:   target,
+		Timestamp:  startTime,
 	}
 	var notifyFailure func()
 	defer func() {
@@ -2268,9 +2274,9 @@ func (m *Manager) StartSupervisor() {
 					}
 					m.log("WARN", "SUPERVISOR", fmt.Sprintf("🚨 核心 %s (PID %d) 异常退出或无响应 (故障计数: %d)", active, pid, count))
 					log.Printf("🚨 [Supervisor] Detected active engine %s (PID %d) unhealthy/crashed! (Crash count: %d)", active, pid, count)
-					standby := schema.EngineSingbox
-					if active == schema.EngineSingbox {
-						standby = schema.EngineMihomo
+					standby := schema.EngineMihomo
+					if active == schema.EngineMihomo {
+						standby = schema.EngineSingbox
 					}
 					m.runSupervisorFailover(active, standby, count)
 				} else {
@@ -2545,9 +2551,9 @@ func (m *Manager) StartEndToEndWatchdog() {
 							continue
 						}
 						failCount = 0
-						standby := schema.EngineSingbox
-						if active == schema.EngineSingbox {
-							standby = schema.EngineMihomo
+						standby := schema.EngineMihomo
+						if active == schema.EngineMihomo {
+							standby = schema.EngineSingbox
 						}
 						m.log("WARN", "SUPERVISOR", fmt.Sprintf("🚨 核心 %s 链路连续异常，触发容灾热切换 ➔ %s...", active, standby))
 						if res, err := m.SwitchEngine(standby); err == nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"net"
 	"strings"
 	"sync"
@@ -37,9 +38,9 @@ type Status struct {
 // Responder is a zero-dependency, ultra-lightweight mDNS responder (<150KB RAM, 1 goroutine)
 // that answers A queries for cubex.local with the dynamically detected valid LAN IPv4.
 type Responder struct {
-	hostname string
-	webPort  int
-	ipFunc   func() string
+	hostname     string
+	webPort      int
+	ipFunc       func() string
 	mu           sync.RWMutex
 	running      bool
 	fallbackNote string
@@ -175,7 +176,7 @@ func (r *Responder) Start(parentCtx context.Context, goRunner func(name string, 
 	if goRunner != nil {
 		goRunner("CubeXmDNSResponder", run)
 	} else {
-		go run()
+		netutil.SafeGo("Start_178", func() { run() })
 	}
 }
 

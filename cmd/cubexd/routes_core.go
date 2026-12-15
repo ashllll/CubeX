@@ -311,7 +311,7 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 			if s.engMgr != nil {
 				return string(s.engMgr.GetActiveEngine())
 			}
-			return "singbox"
+			return "mihomo"
 		},
 		func() []byte {
 			if s.engMgr != nil {

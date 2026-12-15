@@ -112,7 +112,7 @@ func (c *Copilot) loadConfig() {
 func (c *Copilot) saveConfigLocked() error {
 	_ = os.MkdirAll(filepath.Dir(c.configFile), 0755)
 	data, _ := json.MarshalIndent(c.config, "", "  ")
-	if err := os.WriteFile(c.configFile, data, 0644); err != nil {
+	if err := config.WriteFileAtomic(c.configFile, data, 0644); err != nil {
 		log.Printf("[AI] Failed to save config: %v", err)
 		return err
 	}

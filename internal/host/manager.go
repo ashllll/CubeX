@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"net"
 	"net/http"
 	"os"
@@ -283,18 +284,18 @@ const (
 func (m *Manager) localHostFallbackInfo() *HostInfo {
 	local := m.DetectLocalHostInfo()
 	return &HostInfo{
-		PlatformID:     local.PlatformID,
-		OSName:         local.OSName,
-		KernelVersion:  local.KernelVersion,
-		Arch:           local.Arch,
-		HostName:       local.HostName,
-		CPUCores:       local.CPUCores,
-		CPULoad:        local.CPULoad,
-		MemoryUsed:     local.MemoryUsed,
-		MemoryTotal:    local.MemoryTotal,
-		IsContainer:    local.IsContainer,
-		ContainerType:  local.ContainerType,
-		IPForward:      local.IPForward,
+		PlatformID:    local.PlatformID,
+		OSName:        local.OSName,
+		KernelVersion: local.KernelVersion,
+		Arch:          local.Arch,
+		HostName:      local.HostName,
+		CPUCores:      local.CPUCores,
+		CPULoad:       local.CPULoad,
+		MemoryUsed:    local.MemoryUsed,
+		MemoryTotal:   local.MemoryTotal,
+		IsContainer:   local.IsContainer,
+		ContainerType: local.ContainerType,
+		IPForward:     local.IPForward,
 	}
 }
 
@@ -350,7 +351,7 @@ func (m *Manager) startHostProbeLocked() {
 	done := make(chan struct{})
 	m.probeDone = done
 	m.probeInFlight = true
-	go func() {
+	netutil.SafeGo("startHostProbeLocked_353", func() {
 		info, err := m.ProbeHost()
 		m.probeCacheMu.Lock()
 		if info != nil {
@@ -361,7 +362,7 @@ func (m *Manager) startHostProbeLocked() {
 		m.probeInFlight = false
 		close(done)
 		m.probeCacheMu.Unlock()
-	}()
+	})
 }
 
 func (m *Manager) invalidateHostProbeCache() {
@@ -984,11 +985,14 @@ func (m *Manager) RunCommand(cfg HostConfig, cmdStr string) (string, error) {
 	return out, nil
 }
 
-func runSSHSessionWithTimeout(session interface{ Run(string) error; Close() error }, cmdStr string, timeout time.Duration) error {
+func runSSHSessionWithTimeout(session interface {
+	Run(string) error
+	Close() error
+}, cmdStr string, timeout time.Duration) error {
 	done := make(chan error, 1)
-	go func() {
+	netutil.SafeGo("runSSHSessionWithTimeout_989", func() {
 		done <- session.Run(cmdStr)
-	}()
+	})
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
@@ -2684,7 +2688,7 @@ func (m *Manager) writeLocalDockerDaemonJSON(mirrorURL string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(daemonPath, out, 0644); err != nil {
+	if err := config.WriteFileAtomic(daemonPath, out, 0644); err != nil {
 		return err
 	}
 	_ = exec.Command("systemctl", "daemon-reload").Run()

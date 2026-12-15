@@ -2,6 +2,7 @@ package ros
 
 import (
 	"context"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 
 	"archive/tar"
 
@@ -69,60 +70,60 @@ type binaryVersionCacheEntry struct {
 }
 
 type Manager struct {
-	isUpdatingGeo bool
+	isUpdatingGeo  bool
 	geoStatusCache *GeoDataStatus
-	geoCacheTime time.Time
-	rootDir string
-	binDir string
-	dataDir string
-	metaFile string
-	mu        sync.RWMutex
-	upgradeMu sync.Mutex
-	routingMu sync.Mutex
-	config ROSConfig
-	configFile string
+	geoCacheTime   time.Time
+	rootDir        string
+	binDir         string
+	dataDir        string
+	metaFile       string
+	mu             sync.RWMutex
+	upgradeMu      sync.Mutex
+	routingMu      sync.Mutex
+	config         ROSConfig
+	configFile     string
 	// URLOptimizer optionally rewrites download URLs through custom mirror
-	URLOptimizer func(rawURL string) string
-	urlOptMu     sync.RWMutex
-	mixedPortProvider func() int
-	mixedPortMu       sync.RWMutex
-	lastConnected bool
-	lastConnectedAt time.Time
-	lastVersion string
-	lastFreeHddSpace int64
-	lastTotalHddSpace int64
-	cachedLatestMihomo string
-	cachedLatestSingbox string
-	cachedLatestPanel string
-	cachedLatestGeoVer string
-	cachedLatestGeoRules int
-	cachedVerTime time.Time
-	lastContainerMem float64
-	lastContainerMemAt time.Time
-	httpClient   *http.Client
-	httpClientMu sync.Mutex
-	stopCh       chan struct{}
-	stopOnce     sync.Once
-	verCacheMu         sync.RWMutex
-	singboxVerCache    binaryVersionCacheEntry
-	mihomoVerCache     binaryVersionCacheEntry
-	localVerExecHook   func(binPath string, args ...string) ([]byte, error)
-	latestMihomoVerFn  func() (string, error)
-	latestSingboxVerFn func() (string, error)
+	URLOptimizer           func(rawURL string) string
+	urlOptMu               sync.RWMutex
+	mixedPortProvider      func() int
+	mixedPortMu            sync.RWMutex
+	lastConnected          bool
+	lastConnectedAt        time.Time
+	lastVersion            string
+	lastFreeHddSpace       int64
+	lastTotalHddSpace      int64
+	cachedLatestMihomo     string
+	cachedLatestSingbox    string
+	cachedLatestPanel      string
+	cachedLatestGeoVer     string
+	cachedLatestGeoRules   int
+	cachedVerTime          time.Time
+	lastContainerMem       float64
+	lastContainerMemAt     time.Time
+	httpClient             *http.Client
+	httpClientMu           sync.Mutex
+	stopCh                 chan struct{}
+	stopOnce               sync.Once
+	verCacheMu             sync.RWMutex
+	singboxVerCache        binaryVersionCacheEntry
+	mihomoVerCache         binaryVersionCacheEntry
+	localVerExecHook       func(binPath string, args ...string) ([]byte, error)
+	latestMihomoVerFn      func() (string, error)
+	latestSingboxVerFn     func() (string, error)
 	precheckCfgMu          sync.RWMutex
 	precheckConfigProvider func(coreKind string) ([]byte, error)
-	lastGeoResult *GeoUpdateResult
-	lastGeoError  string
+	lastGeoResult          *GeoUpdateResult
+	lastGeoError           string
 	// Read-path async caches: router hangs must never block dashboard/status handlers.
-	connCacheMu     sync.Mutex
-	connCheckedAt   time.Time
-	connRefreshing  bool
-	routerHWCacheMu sync.Mutex
-	routerHWInfo    *RouterHardwareInfo
-	routerHWErr     error
-	routerHWAt      time.Time
+	connCacheMu      sync.Mutex
+	connCheckedAt    time.Time
+	connRefreshing   bool
+	routerHWCacheMu  sync.Mutex
+	routerHWInfo     *RouterHardwareInfo
+	routerHWErr      error
+	routerHWAt       time.Time
 	routerHWInFlight bool
-	routerHWDone    chan struct{}
+	routerHWDone     chan struct{}
 }
 
 // SetPrecheckConfigProvider 注入实时 IR 配置渲染回调，确保在线热更前可基于真实业务配置对新二进制执行静态预检
@@ -143,7 +144,7 @@ func (m *Manager) getHTTPClient() *http.Client {
 	defer m.httpClientMu.Unlock()
 	if m.httpClient == nil {
 		dialer := &net.Dialer{
-			Timeout: 10 * time.Second,
+			Timeout:   10 * time.Second,
 			KeepAlive: 30 * time.Second,
 			Resolver: &net.Resolver{
 				PreferGo: true,
@@ -161,16 +162,16 @@ func (m *Manager) getHTTPClient() *http.Client {
 			},
 		}
 		tr := &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: dialer.DialContext,
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-			MaxIdleConns: 10,
+			Proxy:               http.ProxyFromEnvironment,
+			DialContext:         dialer.DialContext,
+			TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
+			MaxIdleConns:        10,
 			MaxIdleConnsPerHost: 5,
-			IdleConnTimeout: 30 * time.Second,
+			IdleConnTimeout:     30 * time.Second,
 		}
 		m.httpClient = &http.Client{
 			Transport: tr,
-			Timeout: 15 * time.Second,
+			Timeout:   15 * time.Second,
 		}
 	}
 	return m.httpClient
@@ -179,9 +180,9 @@ func (m *Manager) getHTTPClient() *http.Client {
 // ROSConfig stores the RouterOS connection settings.
 
 type ROSConfig struct {
-	Host string `json:"host"`
-	Port string `json:"port"`
-	User string `json:"user"`
+	Host     string `json:"host"`
+	Port     string `json:"port"`
+	User     string `json:"user"`
 	Password string `json:"password"`
 }
 
@@ -209,7 +210,7 @@ func NewManager(rootDir string) *Manager {
 		m.config.Host = defaultHost
 	}
 	// Launch background worker for periodic non-blocking version checks
-	go m.startAsyncVersionWorker()
+	netutil.SafeGo("NewManager_213", func() { m.startAsyncVersionWorker() })
 	return m
 }
 
@@ -294,22 +295,22 @@ func (m *Manager) refreshVersionsAsync() {
 	var latestGeoRules int
 	var latestGeoVer string
 	wg.Add(4)
-	go func() {
+	netutil.SafeGo("refreshVersionsAsync_297", func() {
 		defer wg.Done()
 		latestMihomo, _ = m.fetchLatestMihomoVersion()
-	}()
-	go func() {
+	})
+	netutil.SafeGo("refreshVersionsAsync_301", func() {
 		defer wg.Done()
 		latestPanel, _ = m.fetchLatestPanelVersion()
-	}()
-	go func() {
+	})
+	netutil.SafeGo("refreshVersionsAsync_305", func() {
 		defer wg.Done()
 		latestSingbox, _ = m.fetchLatestSingboxVersion()
-	}()
-	go func() {
+	})
+	netutil.SafeGo("refreshVersionsAsync_309", func() {
 		defer wg.Done()
 		latestGeoRules, latestGeoVer = m.fetch217HeidaiMeta()
-	}()
+	})
 	wg.Wait()
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -374,27 +375,27 @@ func (m *Manager) GetOverview() map[string]any {
 		effectiveLatestGeo = geoVer
 	}
 	result := map[string]any{
-		"ros_connected": rosConnected,
-		"ros_version": rosVersion,
-		"ros_free_hdd_mb": freeHdd / (1024 * 1024),
-		"ros_total_hdd_mb": totalHdd / (1024 * 1024),
-		"ros_hdd_warning": freeHdd > 0 && (freeHdd < 200*1024*1024),
-		"mihomo_curr_version": mihomoVer,
-		"mihomo_latest_version": latestMihomo,
-		"mihomo_update_avail": mihomoUpdateAvail,
-		"singbox_curr_version": singboxVer,
+		"ros_connected":          rosConnected,
+		"ros_version":            rosVersion,
+		"ros_free_hdd_mb":        freeHdd / (1024 * 1024),
+		"ros_total_hdd_mb":       totalHdd / (1024 * 1024),
+		"ros_hdd_warning":        freeHdd > 0 && (freeHdd < 200*1024*1024),
+		"mihomo_curr_version":    mihomoVer,
+		"mihomo_latest_version":  latestMihomo,
+		"mihomo_update_avail":    mihomoUpdateAvail,
+		"singbox_curr_version":   singboxVer,
 		"singbox_latest_version": latestSingbox,
-		"singbox_update_avail": singboxUpdateAvail,
-		"panel_curr_version": panelVer,
-		"panel_latest_version": latestPanel,
-		"panel_update_avail": panelUpdateAvail,
-		"geodata_update_avail": geoUpdateAvail,
+		"singbox_update_avail":   singboxUpdateAvail,
+		"panel_curr_version":     panelVer,
+		"panel_latest_version":   latestPanel,
+		"panel_update_avail":     panelUpdateAvail,
+		"geodata_update_avail":   geoUpdateAvail,
 		"geodata_latest_version": effectiveLatestGeo,
-		"update_available": mihomoUpdateAvail || singboxUpdateAvail || panelUpdateAvail || geoUpdateAvail,
-		"arch": runtime.GOARCH,
+		"update_available":       mihomoUpdateAvail || singboxUpdateAvail || panelUpdateAvail || geoUpdateAvail,
+		"arch":                   runtime.GOARCH,
 		"geodata": map[string]any{
-			"geoip_date": snap.GeoIPDate,
-			"geosite_date": snap.GeoSiteDate,
+			"geoip_date":    snap.GeoIPDate,
+			"geosite_date":  snap.GeoSiteDate,
 			"adblock_rules": snap.RuleCount,
 		},
 	}
@@ -536,10 +537,10 @@ func (m *Manager) UpgradePanel(force bool, restartFn func() error) (string, erro
 	m.updateLocalMetaVersion(latestTag)
 	// If restart function is provided, call it
 	if restartFn != nil {
-		go func() {
+		netutil.SafeGo("UpgradePanel_539", func() {
 			time.Sleep(400 * time.Millisecond)
 			_ = restartFn()
-		}()
+		})
 	}
 	log.Printf("[Upgrade] CubeX panel successfully upgraded to %s", latestTag)
 	return latestTag, nil
@@ -871,14 +872,14 @@ func (m *Manager) UpgradeSingboxCore(restartFn func() error) (string, error) {
 
 type ROSFirmwareCheckResult struct {
 	InstalledVersion string `json:"installed_version"`
-	LatestVersion string `json:"latest_version"`
-	Channel string `json:"channel"`
-	Status string `json:"status"`
-	HasUpdate bool `json:"has_update"`
-	UpToDate bool `json:"up_to_date"`
-	CheckFailed bool `json:"check_failed"`
-	ErrorMessage string `json:"error_message,omitempty"`
-	Message string `json:"message"`
+	LatestVersion    string `json:"latest_version"`
+	Channel          string `json:"channel"`
+	Status           string `json:"status"`
+	HasUpdate        bool   `json:"has_update"`
+	UpToDate         bool   `json:"up_to_date"`
+	CheckFailed      bool   `json:"check_failed"`
+	ErrorMessage     string `json:"error_message,omitempty"`
+	Message          string `json:"message"`
 }
 
 func isROSUpdateStatusError(status string) bool {
@@ -1254,7 +1255,7 @@ func (m *Manager) updateLocalMetaVersion(newVer string) {
 		"mihomo " + mhVer,
 	}
 	out, _ := json.MarshalIndent(meta, "", "  ")
-	_ = os.WriteFile(m.metaFile, out, 0644)
+	_ = config.WriteFileAtomic(m.metaFile, out, 0644)
 }
 
 func normalizeVersion(v string) string {
@@ -1741,13 +1742,13 @@ func (m *Manager) checkROSConnectionCached() (bool, string) {
 		return conn, ver
 	}
 	// Fast probe missed (slow or offline router): finish a full probe off the request path.
-	go func() {
+	netutil.SafeGo("checkROSConnectionCached_1744", func() {
 		_, _ = m.checkROSConnection()
 		m.connCacheMu.Lock()
 		m.connCheckedAt = time.Now()
 		m.connRefreshing = false
 		m.connCacheMu.Unlock()
-	}()
+	})
 	m.connCacheMu.Unlock()
 	return false, ""
 }
@@ -1927,10 +1928,10 @@ func (m *Manager) downloadFileContext(ctx context.Context, rawURL, destPath stri
 	minSize := int64(100)
 	if isBinaryPackage {
 		timeout = 300 * time.Second // 5 minutes for large binaries (45MB - 120MB)
-		minSize = 5 * 1024 * 1024 // at least 5 MB
+		minSize = 5 * 1024 * 1024   // at least 5 MB
 	} else if isLargeDatabase {
 		timeout = 180 * time.Second // 3 minutes for databases
-		minSize = 1000000 // at least 1 MB
+		minSize = 1000000           // at least 1 MB
 	}
 	// Helper to stream write and validate without buffering entire file in memory
 	streamDownload := func(client *http.Client, reqURL string) error {
@@ -2386,9 +2387,9 @@ func (m *Manager) GetConfig() map[string]string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return map[string]string{
-		"host": m.config.Host,
-		"port": m.config.Port,
-		"user": m.config.User,
+		"host":     m.config.Host,
+		"port":     m.config.Port,
+		"user":     m.config.User,
 		"password": m.config.Password,
 	}
 }
@@ -2827,65 +2828,65 @@ func (m *Manager) GetOutboundIP() string {
 // ──────────────────────────────────────────────
 
 type GeoRuleFile struct {
-	Name string `json:"name"`
-	Filename string `json:"filename"`
-	SizeBytes int64 `json:"size_bytes"`
-	SizeStr string `json:"size_str"`
-	Category string `json:"category"`
-	UpdatedAt string `json:"updated_at"`
+	Name        string `json:"name"`
+	Filename    string `json:"filename"`
+	SizeBytes   int64  `json:"size_bytes"`
+	SizeStr     string `json:"size_str"`
+	Category    string `json:"category"`
+	UpdatedAt   string `json:"updated_at"`
 	Description string `json:"description"`
-	Status string `json:"status"`
-	Engine string `json:"engine"` // "Mihomo" | "sing-box" | "双核通用"
-	Group string `json:"group"` // 对应策略组
+	Status      string `json:"status"`
+	Engine      string `json:"engine"` // "Mihomo" | "sing-box" | "双核通用"
+	Group       string `json:"group"`  // 对应策略组
 }
 
 type GeoDataStatus struct {
-	TotalRules int `json:"total_rules"`
-	Version string `json:"version"`
-	LatestVersion string `json:"latest_version"`
-	HasUpdate bool `json:"has_update"`
-	LastUpdated string `json:"last_updated"`
-	GeoIPSize int64 `json:"geoip_size"`
-	GeoIPSizeStr string `json:"geoip_size_str"`
-	GeoIPUpdated string `json:"geoip_updated"`
-	GeoSiteSize int64 `json:"geosite_size"`
-	GeoSiteSizeStr string `json:"geosite_size_str"`
-	GeoSiteUpdated string `json:"geosite_updated"`
-	RulesCount int `json:"rules_count"`
-	FilesCount int `json:"files_count"`
-	Files []GeoRuleFile `json:"files"`
-	RecentLogs []string `json:"recent_logs"`
-	IsUpdating bool `json:"is_updating"`
-	LastError string `json:"last_error,omitempty"`
-	LastSuccess bool `json:"last_success"`
-	LastResult *GeoUpdateResult `json:"last_result,omitempty"`
+	TotalRules     int              `json:"total_rules"`
+	Version        string           `json:"version"`
+	LatestVersion  string           `json:"latest_version"`
+	HasUpdate      bool             `json:"has_update"`
+	LastUpdated    string           `json:"last_updated"`
+	GeoIPSize      int64            `json:"geoip_size"`
+	GeoIPSizeStr   string           `json:"geoip_size_str"`
+	GeoIPUpdated   string           `json:"geoip_updated"`
+	GeoSiteSize    int64            `json:"geosite_size"`
+	GeoSiteSizeStr string           `json:"geosite_size_str"`
+	GeoSiteUpdated string           `json:"geosite_updated"`
+	RulesCount     int              `json:"rules_count"`
+	FilesCount     int              `json:"files_count"`
+	Files          []GeoRuleFile    `json:"files"`
+	RecentLogs     []string         `json:"recent_logs"`
+	IsUpdating     bool             `json:"is_updating"`
+	LastError      string           `json:"last_error,omitempty"`
+	LastSuccess    bool             `json:"last_success"`
+	LastResult     *GeoUpdateResult `json:"last_result,omitempty"`
 }
 
 type GeoUpdateResult struct {
-	Success bool `json:"success"`
-	TotalRules int `json:"total_rules"`
-	Version string `json:"version"`
-	FilesUpdated int `json:"files_updated"`
-	Logs []string `json:"logs"`
-	UpdatedAt string `json:"updated_at"`
-	Files []GeoRuleFile `json:"files"`
+	Success      bool          `json:"success"`
+	TotalRules   int           `json:"total_rules"`
+	Version      string        `json:"version"`
+	FilesUpdated int           `json:"files_updated"`
+	Logs         []string      `json:"logs"`
+	UpdatedAt    string        `json:"updated_at"`
+	Files        []GeoRuleFile `json:"files"`
 }
 
 type RulesMeta struct {
-	TotalRules int `json:"total_rules"`
-	Version string `json:"version"`
-	UpdatedAt string `json:"updated_at"`
+	TotalRules int      `json:"total_rules"`
+	Version    string   `json:"version"`
+	UpdatedAt  string   `json:"updated_at"`
 	RecentLogs []string `json:"recent_logs"`
 }
 
 type ruleItemDef struct {
-	Name string
-	Filename string
-	URL string
-	Category string
+	Name        string
+	Filename    string
+	URL         string
+	Category    string
 	Description string
-	Engine string
-	Group string
+	Engine      string
+	Group       string
 }
 
 type compactRuleSpec struct {
@@ -2899,111 +2900,111 @@ var allGeoRuleDefs = func() []ruleItemDef {
 	cats := [...]string{"基础数据库", "广告与恶意追踪拦截", "基础路由分流", "应用专线分流", "常用生态与自定义扩展"}
 	grps := [...]string{"双核基础IP库", "双核基础域名库", "🛑 全网广告拦截", "🎯 国内流量", "🌐 国外流量", "Telegram", "AI", "Gemini & Antigravity", "YouTube", "Google", "Apple 服务", "Microsoft", "GitHub & Docker", "Twitter (X)", "Netflix & 流媒体", "Spotify", "Steam 游戏"}
 	specs := [...]compactRuleSpec{
-	{6, 0, 0, 0, 0, "Mihomo 高性能 GeoIP 数据库 (geoip.metadb)", "geoip.metadb", "", "全球 IP 归属地高精度数据库 (MaxMind 格式，Mihomo 专享)"},
-	{6, 0, 0, 0, 1, "官方全量 GeoSite 域名分类库 (geosite.dat)", "geosite.dat", "", "全量分类域名数据库，包含国内外各大服务与 CDN 顶级标识"},
-	{6, 0, 2, 0, 0, "官方全量 GeoIP 数据库 (GeoIP.dat)", "GeoIP.dat", "", "全量全球 IP 数据库 (MaxMind MMDB 兼容格式)"},
-	{7, 2, 0, 1, 2, "217heidai Mihomo 专享去广告规则 (ads_domain.mrs)", "adblockmihomo.mrs", "rules/ads_domain.mrs", "Mihomo 专用 MRS 格式 217heidai 全网去广告与恶意追踪过滤"},
-	{7, 1, 1, 1, 2, "217heidai sing-box 专享去广告规则 (adblocksingbox.srs)", "adblocksingbox.srs", "", "sing-box 1.14+ 专用 SRS 格式 217heidai 全网去广告过滤"},
-	{0, 1, 0, 1, 2, "局域网与私网保留规则集 (privacy_domain.mrs)", "privacy_domain.mrs", "", "局域网保留 IP、本地私有子网、mDNS 及路由管理网段直连直出"},
-	{1, 1, 1, 1, 2, "局域网反追踪规则集 (privacy.srs)", "privacy.srs", "", "sing-box 专用反指纹嗅探与本地隐私保护二进制规则"},
-	{0, 1, 0, 2, 3, "国内直连域名规则集 (cn_domain.mrs)", "cn_domain.mrs", "", "中国大陆各大互联网公司、政企官网、银行及云服务器直连"},
-	{1, 1, 1, 2, 3, "国内直连域名规则集 (cn_domain.srs)", "cn_domain.srs", "", "中国大陆各大互联网公司、政企官网直连 (sing-box 专享)"},
-	{4, 1, 0, 2, 3, "国内 IP 分流规则集 (cn_ip.mrs)", "cn_ip.mrs", "", "中国电信/联通/移动/广电真实公网 IP 地址段零延迟物理直连"},
-	{5, 1, 1, 2, 3, "国内 IP 分流规则集 (cn_ip.srs)", "cn_ip.srs", "", "中国电信/联通/移动/广电真实公网 IP 地址段物理直连 (sing-box 专享)"},
-	{0, 1, 0, 2, 4, "国外加速域名规则集 (cn_not_domain.mrs)", "cn_not_domain.mrs", "", "非国内境外网站与全球互联网节点加速分流"},
-	{1, 1, 1, 2, 4, "国外加速域名规则集 (cn_not_domain.srs)", "cn_not_domain.srs", "", "非国内境外网站与全球互联网节点加速分流 (sing-box 专享)"},
-	{0, 1, 0, 2, 4, "GFW 拦截域名规则集 (gfw_domain.mrs)", "gfw_domain.mrs", "", "GFW 精准匹配走代理出站，确保敏感受限网站秒级穿透"},
-	{1, 1, 1, 2, 4, "GFW 拦截域名规则集 (gfw.srs)", "gfw.srs", "", "GFW 精准匹配走代理出站 (sing-box 专享)"},
-	{4, 1, 0, 2, 5, "Telegram 全球专有 IP 段 (telegram_ip.mrs)", "telegram_ip.mrs", "", "Telegram 官方 DC1~DC5 全球数据中心专有网段秒级路由"},
-	{5, 1, 1, 2, 5, "Telegram 全球专有 IP 段 (telegram_ip.srs)", "telegram_ip.srs", "", "Telegram 官方 DC1~DC5 全球数据中心专有网段 (sing-box 专享)"},
-	{0, 1, 0, 3, 6, "OpenAI / ChatGPT (openai.mrs)", "openai.mrs", "", "ChatGPT、Codex、Sora 及 OpenAI 官方 API 智能分流"},
-	{1, 1, 1, 3, 6, "OpenAI / ChatGPT (openai.srs)", "openai.srs", "", "ChatGPT、Codex、Sora 及 OpenAI 官方 API 智能分流 (sing-box 专享)"},
-	{2, 1, 0, 3, 7, "Google Gemini (google-gemini.mrs)", "google-gemini.mrs", "", "Google Gemini 对话界面、多模态与核心大模型分流"},
-	{3, 1, 1, 3, 7, "Google Gemini (google-gemini.srs)", "google-gemini.srs", "", "Google Gemini 对话界面、多模态与核心大模型分流 (sing-box 专享)"},
-	{2, 1, 0, 3, 7, "Google DeepMind & Antigravity (google-deepmind.mrs)", "google-deepmind.mrs", "", "Antigravity、AI Studio、MakerSuite 与 DeepMind API 极速专线"},
-	{3, 1, 1, 3, 7, "Google DeepMind & Antigravity (google-deepmind.srs)", "google-deepmind.srs", "", "Antigravity、AI Studio、MakerSuite 与 DeepMind API 极速专线 (sing-box 专享)"},
-	{0, 1, 0, 3, 8, "YouTube 视频流 (youtube.mrs)", "youtube.mrs", "", "YouTube 官方主站、Googlevideo 4K/8K 视频分流"},
-	{1, 1, 1, 3, 8, "YouTube 视频流 (youtube.srs)", "youtube.srs", "", "YouTube 官方主站、Googlevideo 4K/8K 视频分流 (sing-box 专享)"},
-	{0, 1, 0, 3, 9, "Google 核心服务 (google.mrs)", "google.mrs", "", "Google 搜索、Gmail、Play 商店及全球基础设施分流"},
-	{1, 1, 1, 3, 9, "Google 核心服务 (google.srs)", "google.srs", "", "Google 搜索、Gmail、Play 商店及全球基础设施分流 (sing-box 专享)"},
-	{0, 1, 0, 3, 10, "Apple 官方服务 (apple.mrs)", "apple.mrs", "", "Apple 固件更新、iCloud 同步与 App Store 官方分流"},
-	{1, 1, 1, 3, 10, "Apple 官方服务 (apple.srs)", "apple.srs", "", "Apple 固件更新、iCloud 同步与 App Store 官方分流 (sing-box 专享)"},
-	{0, 1, 0, 3, 11, "Microsoft 微软 (microsoft.mrs)", "microsoft.mrs", "", "Windows Update、Office 365 及 Azure 云服务分流"},
-	{1, 1, 1, 3, 11, "Microsoft 微软 (microsoft.srs)", "microsoft.srs", "", "Windows Update、Office 365 及 Azure 云服务分流 (sing-box 专享)"},
-	{0, 1, 0, 3, 11, "OneDrive 云盘 (onedrive.mrs)", "onedrive.mrs", "", "微软 OneDrive 个人与企业版大文件极速同步分流"},
-	{1, 1, 1, 3, 11, "OneDrive 云盘 (onedrive.srs)", "onedrive.srs", "", "微软 OneDrive 个人与企业版大文件极速同步分流 (sing-box 专享)"},
-	{0, 1, 0, 3, 12, "GitHub 开发协同 (github.mrs)", "github.mrs", "", "GitHub 代码托管、Git Clone、Releases 极速加速"},
-	{1, 1, 1, 3, 12, "GitHub 开发协同 (github.srs)", "github.srs", "", "GitHub 代码托管、Git Clone、Releases 极速加速 (sing-box 专享)"},
-	{0, 1, 0, 3, 5, "Telegram 官方域名 (telegram.mrs)", "telegram.mrs", "", "Telegram 官方网页端、API 节点及文件直连分流"},
-	{1, 1, 1, 3, 5, "Telegram 官方域名 (telegram.srs)", "telegram.srs", "", "Telegram 官方网页端、API 节点及文件直连分流 (sing-box 专享)"},
-	{0, 1, 0, 3, 13, "Twitter / X (twitter.mrs)", "twitter.mrs", "", "Twitter 社交平台、X 媒体流及 Twimg 资源加速分流"},
-	{1, 1, 1, 3, 13, "Twitter / X (twitter.srs)", "twitter.srs", "", "Twitter 社交平台、X 媒体流及 Twimg 资源加速分流 (sing-box 专享)"},
-	{0, 1, 0, 3, 14, "Netflix 流媒体 (netflix.mrs)", "netflix.mrs", "", "奈飞全球原生流媒体与 CDN 节点定向解锁分流"},
-	{1, 1, 1, 3, 14, "Netflix 流媒体 (netflix.srs)", "netflix.srs", "", "奈飞全球原生流媒体与 CDN 节点定向解锁分流 (sing-box 专享)"},
-	{0, 1, 0, 3, 14, "Disney+ 流媒体 (disney.mrs)", "disney.mrs", "", "迪士尼 Disney+、Star+ 全球专线加速分流"},
-	{1, 1, 1, 3, 14, "Disney+ 流媒体 (disney.srs)", "disney.srs", "", "迪士尼 Disney+、Star+ 全球专线加速分流 (sing-box 专享)"},
-	{0, 1, 0, 3, 15, "Spotify 音乐 (spotify.mrs)", "spotify.mrs", "", "Spotify 高品质流媒体音乐与歌曲数据加载分流"},
-	{1, 1, 1, 3, 15, "Spotify 音乐 (spotify.srs)", "spotify.srs", "", "Spotify 高品质流媒体音乐与歌曲数据加载分流 (sing-box 专享)"},
-	{0, 1, 0, 3, 16, "Steam 游戏平台 (steam.mrs)", "steam.mrs", "", "Steam 商店、社区讨论区及游戏下载 CDN 分流"},
-	{1, 1, 1, 3, 16, "Steam 游戏平台 (steam.srs)", "steam.srs", "", "Steam 商店、社区讨论区及游戏下载 CDN 分流 (sing-box 专享)"},
-	{0, 1, 0, 3, 16, "Epic Games (epicgames.mrs)", "epicgames.mrs", "", "Epic 游戏平台、虚幻引擎商城领取代连"},
-	{1, 1, 1, 3, 16, "Epic Games (epicgames.srs)", "epicgames.srs", "", "Epic 游戏平台、虚幻引擎商城领取代连 (sing-box 专享)"},
-	{0, 1, 0, 4, 3, "腾讯生态 / 微信 / QQ (tencent.mrs)", "tencent.mrs", "", "微信、QQ、腾讯会议、腾讯视频及腾讯云直连分流"},
-	{1, 1, 1, 4, 3, "腾讯生态 / 微信 / QQ (tencent.srs)", "tencent.srs", "", "微信、QQ、腾讯会议、腾讯视频及腾讯云直连分流 (sing-box 专享)"},
-	{0, 1, 0, 4, 3, "阿里生态 / 淘宝 / 支付宝 (alibaba.mrs)", "alibaba.mrs", "", "淘宝、天猫、支付宝、阿里云及高德地图服务直连"},
-	{1, 1, 1, 4, 3, "阿里生态 / 淘宝 / 支付宝 (alibaba.srs)", "alibaba.srs", "", "淘宝、天猫、支付宝、阿里云及高德地图服务直连 (sing-box 专享)"},
-	{0, 1, 0, 4, 3, "百度服务 / 百度网盘 (baidu.mrs)", "baidu.mrs", "", "百度搜索、百度网盘下载加速与百度智能云直连"},
-	{1, 1, 1, 4, 3, "百度服务 / 百度网盘 (baidu.srs)", "baidu.srs", "", "百度搜索、百度网盘下载加速与百度智能云直连 (sing-box 专享)"},
-	{0, 1, 0, 4, 3, "字节跳动 / 抖音 / 飞书 (bytedance.mrs)", "bytedance.mrs", "", "抖音、今日头条、飞书协作及火山引擎加速分流"},
-	{1, 1, 1, 4, 3, "字节跳动 / 抖音 / 飞书 (bytedance.srs)", "bytedance.srs", "", "抖音、今日头条、飞书协作及火山引擎加速分流 (sing-box 专享)"},
-	{0, 1, 0, 4, 3, "网易云音乐 / 网易游戏 (netease.mrs)", "netease.mrs", "", "网易云音乐无损音频、有道词典与网易游戏直连"},
-	{1, 1, 1, 4, 3, "网易云音乐 / 网易游戏 (netease.srs)", "netease.srs", "", "网易云音乐无损音频、有道词典与网易游戏直连 (sing-box 专享)"},
-	{0, 1, 0, 4, 3, "Bilibili 哔哩哔哩 (bilibili.mrs)", "bilibili.mrs", "", "哔哩哔哩视频流与海外番剧解锁分流"},
-	{1, 1, 1, 4, 3, "Bilibili 哔哩哔哩 (bilibili.srs)", "bilibili.srs", "", "哔哩哔哩视频流与海外番剧解锁分流 (sing-box 专享)"},
-	{0, 1, 0, 4, 4, "Discord 语音与社群 (discord.mrs)", "discord.mrs", "", "Discord 极客社群、语音频道与 Bot 机器人高速分流"},
-	{1, 1, 1, 4, 4, "Discord 语音与社群 (discord.srs)", "discord.srs", "", "Discord 极客社群、语音频道与 Bot 机器人高速分流 (sing-box 专享)"},
-	{0, 1, 0, 4, 5, "WhatsApp 通讯 (whatsapp.mrs)", "whatsapp.mrs", "", "WhatsApp 即时文字、高清语音与视频通话专线"},
-	{1, 1, 1, 4, 5, "WhatsApp 通讯 (whatsapp.srs)", "whatsapp.srs", "", "WhatsApp 即时文字、高清语音与视频通话专线 (sing-box 专享)"},
-	{0, 1, 0, 4, 5, "LINE 通讯服务 (line.mrs)", "line.mrs", "", "LINE 亚洲流行即时通讯与表情包加载专线"},
-	{1, 1, 1, 4, 5, "LINE 通讯服务 (line.srs)", "line.srs", "", "LINE 亚洲流行即时通讯与表情包加载专线 (sing-box 专享)"},
-	{0, 1, 0, 4, 5, "Signal 加密通讯 (signal.mrs)", "signal.mrs", "", "Signal 端到端强加密隐私通讯低延迟专线"},
-	{1, 1, 1, 4, 5, "Signal 加密通讯 (signal.srs)", "signal.srs", "", "Signal 端到端强加密隐私通讯低延迟专线 (sing-box 专享)"},
-	{0, 1, 0, 4, 14, "Amazon Prime Video (primevideo.mrs)", "primevideo.mrs", "", "亚马逊 Prime Video 原生流媒体与 4K 超清影视专线"},
-	{1, 1, 1, 4, 14, "Amazon Prime Video (primevideo.srs)", "primevideo.srs", "", "亚马逊 Prime Video 原生流媒体与 4K 超清影视专线 (sing-box 专享)"},
-	{0, 1, 0, 4, 14, "HBO Max / Max (hbo.mrs)", "hbo.mrs", "", "HBO Max 原创美剧与华纳影视极速解锁分流"},
-	{1, 1, 1, 4, 14, "HBO Max / Max (hbo.srs)", "hbo.srs", "", "HBO Max 原创美剧与华纳影视极速解锁分流 (sing-box 专享)"},
-	{0, 1, 0, 4, 14, "Twitch 游戏直播 (twitch.mrs)", "twitch.mrs", "", "Twitch 全球游戏电竞赛事与互动直播流畅分流"},
-	{1, 1, 1, 4, 14, "Twitch 游戏直播 (twitch.srs)", "twitch.srs", "", "Twitch 全球游戏电竞赛事与互动直播流畅分流 (sing-box 专享)"},
-	{0, 1, 0, 4, 14, "巴哈姆特动画疯 (bahamut.mrs)", "bahamut.mrs", "", "巴哈姆特动画疯台湾地区独占番剧解锁分流"},
-	{1, 1, 1, 4, 14, "巴哈姆特动画疯 (bahamut.srs)", "bahamut.srs", "", "巴哈姆特动画疯台湾地区独占番剧解锁分流 (sing-box 专享)"},
-	{0, 1, 0, 4, 16, "PlayStation / PSN (playstation.mrs)", "playstation.mrs", "", "索尼 PS4/PS5 商店下载、联机对战与 PSN 会员专线"},
-	{1, 1, 1, 4, 16, "PlayStation / PSN (playstation.srs)", "playstation.srs", "", "索尼 PS4/PS5 商店下载、联机对战与 PSN 会员专线 (sing-box 专享)"},
-	{0, 1, 0, 4, 16, "Nintendo 任天堂 (nintendo.mrs)", "nintendo.mrs", "", "任天堂 Switch eShop 商店下载与 NSO 联机专线"},
-	{1, 1, 1, 4, 16, "Nintendo 任天堂 (nintendo.srs)", "nintendo.srs", "", "任天堂 Switch eShop 商店下载与 NSO 联机专线 (sing-box 专享)"},
-	{0, 1, 0, 4, 16, "EA 艺电平台 (ea.mrs)", "ea.mrs", "", "EA App / Origin 战地、Apex 英雄联机专线"},
-	{1, 1, 1, 4, 16, "EA 艺电平台 (ea.srs)", "ea.srs", "", "EA App / Origin 战地、Apex 英雄联机专线 (sing-box 专享)"},
-	{0, 1, 0, 4, 16, "暴雪战网 / Battle.net (blizzard.mrs)", "blizzard.mrs", "", "暴雪战网国服/外服魔兽、暗黑4、守望先锋专线"},
-	{1, 1, 1, 4, 16, "暴雪战网 / Battle.net (blizzard.srs)", "blizzard.srs", "", "暴雪战网国服/外服魔兽、暗黑4、守望先锋专线 (sing-box 专享)"},
-	{0, 1, 0, 4, 4, "币安 Binance (binance.mrs)", "binance.mrs", "", "全球最大加密货币交易所 Web/App 与 API 毫秒交易专线"},
-	{1, 1, 1, 4, 4, "币安 Binance (binance.srs)", "binance.srs", "", "全球最大加密货币交易所 Web/App 与 API 毫秒交易专线 (sing-box 专享)"},
-	{0, 1, 0, 4, 4, "欧易 OKX (okx.mrs)", "okx.mrs", "", "OKX 欧易交易平台与 Web3 钱包极速连接专线"},
-	{1, 1, 1, 4, 4, "欧易 OKX (okx.srs)", "okx.srs", "", "OKX 欧易交易平台与 Web3 钱包极速连接专线 (sing-box 专享)"},
-	{0, 1, 0, 4, 4, "PayPal 贝宝 (paypal.mrs)", "paypal.mrs", "", "PayPal 全球跨境支付与电商结账安全直通"},
-	{1, 1, 1, 4, 4, "PayPal 贝宝 (paypal.srs)", "paypal.srs", "", "PayPal 全球跨境支付与电商结账安全直通 (sing-box 专享)"},
-	{0, 1, 0, 4, 12, "GitLab 源码托管 (gitlab.mrs)", "gitlab.mrs", "", "GitLab 企业与个人自建/官方代码仓库极速同步"},
-	{1, 1, 1, 4, 12, "GitLab 源码托管 (gitlab.srs)", "gitlab.srs", "", "GitLab 企业与个人自建/官方代码仓库极速同步 (sing-box 专享)"},
-	{0, 1, 0, 4, 11, "Notion 笔记协作 (notion.mrs)", "notion.mrs", "", "Notion 全球云端知识库与协作看板低延迟分流"},
-	{1, 1, 1, 4, 11, "Notion 笔记协作 (notion.srs)", "notion.srs", "", "Notion 全球云端知识库与协作看板低延迟分流 (sing-box 专享)"},
-	{0, 1, 0, 4, 11, "Zoom 视频会议 (zoom.mrs)", "zoom.mrs", "", "Zoom 全球音视频跨国会议与屏幕共享分流"},
-	{1, 1, 1, 4, 11, "Zoom 视频会议 (zoom.srs)", "zoom.srs", "", "Zoom 全球音视频跨国会议与屏幕共享分流 (sing-box 专享)"},
-	{0, 1, 0, 4, 4, "Amazon / AWS 云服务 (amazon.mrs)", "amazon.mrs", "", "AWS 云控制台、S3 存储桶与亚马逊全球电商专线"},
-	{1, 1, 1, 4, 4, "Amazon / AWS 云服务 (amazon.srs)", "amazon.srs", "", "AWS 云控制台、S3 存储桶与亚马逊全球电商专线 (sing-box 专享)"},
-	{0, 1, 0, 4, 4, "Speedtest 测速节点 (speedtest.mrs)", "speedtest.mrs", "", "Ookla Speedtest 全球网络测速服务器分流"},
-	{1, 1, 1, 4, 4, "Speedtest 测速节点 (speedtest.srs)", "speedtest.srs", "", "Ookla Speedtest 全球网络测速服务器分流 (sing-box 专享)"},
-	{0, 1, 0, 4, 4, "TikTok 国际版 (tiktok.mrs)", "tiktok.mrs", "", "字节跳动 TikTok 全球短视频与电商专线"},
-	{1, 1, 1, 4, 4, "TikTok 国际版 (tiktok.srs)", "tiktok.srs", "", "字节跳动 TikTok 全球短视频与电商专线 (sing-box 专享)"},
-	{0, 1, 0, 4, 4, "Reddit 极客社区 (reddit.mrs)", "reddit.mrs", "", "Reddit 极客社区讨论区与媒体流高速加载"},
-	{1, 1, 1, 4, 4, "Reddit 极客社区 (reddit.srs)", "reddit.srs", "", "Reddit 极客社区讨论区与媒体流高速加载 (sing-box 专享)"},
+		{6, 0, 0, 0, 0, "Mihomo 高性能 GeoIP 数据库 (geoip.metadb)", "geoip.metadb", "", "全球 IP 归属地高精度数据库 (MaxMind 格式，Mihomo 专享)"},
+		{6, 0, 0, 0, 1, "官方全量 GeoSite 域名分类库 (geosite.dat)", "geosite.dat", "", "全量分类域名数据库，包含国内外各大服务与 CDN 顶级标识"},
+		{6, 0, 2, 0, 0, "官方全量 GeoIP 数据库 (GeoIP.dat)", "GeoIP.dat", "", "全量全球 IP 数据库 (MaxMind MMDB 兼容格式)"},
+		{7, 2, 0, 1, 2, "217heidai Mihomo 专享去广告规则 (ads_domain.mrs)", "adblockmihomo.mrs", "rules/ads_domain.mrs", "Mihomo 专用 MRS 格式 217heidai 全网去广告与恶意追踪过滤"},
+		{7, 1, 1, 1, 2, "217heidai sing-box 专享去广告规则 (adblocksingbox.srs)", "adblocksingbox.srs", "", "sing-box 1.14+ 专用 SRS 格式 217heidai 全网去广告过滤"},
+		{0, 1, 0, 1, 2, "局域网与私网保留规则集 (privacy_domain.mrs)", "privacy_domain.mrs", "", "局域网保留 IP、本地私有子网、mDNS 及路由管理网段直连直出"},
+		{1, 1, 1, 1, 2, "局域网反追踪规则集 (privacy.srs)", "privacy.srs", "", "sing-box 专用反指纹嗅探与本地隐私保护二进制规则"},
+		{0, 1, 0, 2, 3, "国内直连域名规则集 (cn_domain.mrs)", "cn_domain.mrs", "", "中国大陆各大互联网公司、政企官网、银行及云服务器直连"},
+		{1, 1, 1, 2, 3, "国内直连域名规则集 (cn_domain.srs)", "cn_domain.srs", "", "中国大陆各大互联网公司、政企官网直连 (sing-box 专享)"},
+		{4, 1, 0, 2, 3, "国内 IP 分流规则集 (cn_ip.mrs)", "cn_ip.mrs", "", "中国电信/联通/移动/广电真实公网 IP 地址段零延迟物理直连"},
+		{5, 1, 1, 2, 3, "国内 IP 分流规则集 (cn_ip.srs)", "cn_ip.srs", "", "中国电信/联通/移动/广电真实公网 IP 地址段物理直连 (sing-box 专享)"},
+		{0, 1, 0, 2, 4, "国外加速域名规则集 (cn_not_domain.mrs)", "cn_not_domain.mrs", "", "非国内境外网站与全球互联网节点加速分流"},
+		{1, 1, 1, 2, 4, "国外加速域名规则集 (cn_not_domain.srs)", "cn_not_domain.srs", "", "非国内境外网站与全球互联网节点加速分流 (sing-box 专享)"},
+		{0, 1, 0, 2, 4, "GFW 拦截域名规则集 (gfw_domain.mrs)", "gfw_domain.mrs", "", "GFW 精准匹配走代理出站，确保敏感受限网站秒级穿透"},
+		{1, 1, 1, 2, 4, "GFW 拦截域名规则集 (gfw.srs)", "gfw.srs", "", "GFW 精准匹配走代理出站 (sing-box 专享)"},
+		{4, 1, 0, 2, 5, "Telegram 全球专有 IP 段 (telegram_ip.mrs)", "telegram_ip.mrs", "", "Telegram 官方 DC1~DC5 全球数据中心专有网段秒级路由"},
+		{5, 1, 1, 2, 5, "Telegram 全球专有 IP 段 (telegram_ip.srs)", "telegram_ip.srs", "", "Telegram 官方 DC1~DC5 全球数据中心专有网段 (sing-box 专享)"},
+		{0, 1, 0, 3, 6, "OpenAI / ChatGPT (openai.mrs)", "openai.mrs", "", "ChatGPT、Codex、Sora 及 OpenAI 官方 API 智能分流"},
+		{1, 1, 1, 3, 6, "OpenAI / ChatGPT (openai.srs)", "openai.srs", "", "ChatGPT、Codex、Sora 及 OpenAI 官方 API 智能分流 (sing-box 专享)"},
+		{2, 1, 0, 3, 7, "Google Gemini (google-gemini.mrs)", "google-gemini.mrs", "", "Google Gemini 对话界面、多模态与核心大模型分流"},
+		{3, 1, 1, 3, 7, "Google Gemini (google-gemini.srs)", "google-gemini.srs", "", "Google Gemini 对话界面、多模态与核心大模型分流 (sing-box 专享)"},
+		{2, 1, 0, 3, 7, "Google DeepMind & Antigravity (google-deepmind.mrs)", "google-deepmind.mrs", "", "Antigravity、AI Studio、MakerSuite 与 DeepMind API 极速专线"},
+		{3, 1, 1, 3, 7, "Google DeepMind & Antigravity (google-deepmind.srs)", "google-deepmind.srs", "", "Antigravity、AI Studio、MakerSuite 与 DeepMind API 极速专线 (sing-box 专享)"},
+		{0, 1, 0, 3, 8, "YouTube 视频流 (youtube.mrs)", "youtube.mrs", "", "YouTube 官方主站、Googlevideo 4K/8K 视频分流"},
+		{1, 1, 1, 3, 8, "YouTube 视频流 (youtube.srs)", "youtube.srs", "", "YouTube 官方主站、Googlevideo 4K/8K 视频分流 (sing-box 专享)"},
+		{0, 1, 0, 3, 9, "Google 核心服务 (google.mrs)", "google.mrs", "", "Google 搜索、Gmail、Play 商店及全球基础设施分流"},
+		{1, 1, 1, 3, 9, "Google 核心服务 (google.srs)", "google.srs", "", "Google 搜索、Gmail、Play 商店及全球基础设施分流 (sing-box 专享)"},
+		{0, 1, 0, 3, 10, "Apple 官方服务 (apple.mrs)", "apple.mrs", "", "Apple 固件更新、iCloud 同步与 App Store 官方分流"},
+		{1, 1, 1, 3, 10, "Apple 官方服务 (apple.srs)", "apple.srs", "", "Apple 固件更新、iCloud 同步与 App Store 官方分流 (sing-box 专享)"},
+		{0, 1, 0, 3, 11, "Microsoft 微软 (microsoft.mrs)", "microsoft.mrs", "", "Windows Update、Office 365 及 Azure 云服务分流"},
+		{1, 1, 1, 3, 11, "Microsoft 微软 (microsoft.srs)", "microsoft.srs", "", "Windows Update、Office 365 及 Azure 云服务分流 (sing-box 专享)"},
+		{0, 1, 0, 3, 11, "OneDrive 云盘 (onedrive.mrs)", "onedrive.mrs", "", "微软 OneDrive 个人与企业版大文件极速同步分流"},
+		{1, 1, 1, 3, 11, "OneDrive 云盘 (onedrive.srs)", "onedrive.srs", "", "微软 OneDrive 个人与企业版大文件极速同步分流 (sing-box 专享)"},
+		{0, 1, 0, 3, 12, "GitHub 开发协同 (github.mrs)", "github.mrs", "", "GitHub 代码托管、Git Clone、Releases 极速加速"},
+		{1, 1, 1, 3, 12, "GitHub 开发协同 (github.srs)", "github.srs", "", "GitHub 代码托管、Git Clone、Releases 极速加速 (sing-box 专享)"},
+		{0, 1, 0, 3, 5, "Telegram 官方域名 (telegram.mrs)", "telegram.mrs", "", "Telegram 官方网页端、API 节点及文件直连分流"},
+		{1, 1, 1, 3, 5, "Telegram 官方域名 (telegram.srs)", "telegram.srs", "", "Telegram 官方网页端、API 节点及文件直连分流 (sing-box 专享)"},
+		{0, 1, 0, 3, 13, "Twitter / X (twitter.mrs)", "twitter.mrs", "", "Twitter 社交平台、X 媒体流及 Twimg 资源加速分流"},
+		{1, 1, 1, 3, 13, "Twitter / X (twitter.srs)", "twitter.srs", "", "Twitter 社交平台、X 媒体流及 Twimg 资源加速分流 (sing-box 专享)"},
+		{0, 1, 0, 3, 14, "Netflix 流媒体 (netflix.mrs)", "netflix.mrs", "", "奈飞全球原生流媒体与 CDN 节点定向解锁分流"},
+		{1, 1, 1, 3, 14, "Netflix 流媒体 (netflix.srs)", "netflix.srs", "", "奈飞全球原生流媒体与 CDN 节点定向解锁分流 (sing-box 专享)"},
+		{0, 1, 0, 3, 14, "Disney+ 流媒体 (disney.mrs)", "disney.mrs", "", "迪士尼 Disney+、Star+ 全球专线加速分流"},
+		{1, 1, 1, 3, 14, "Disney+ 流媒体 (disney.srs)", "disney.srs", "", "迪士尼 Disney+、Star+ 全球专线加速分流 (sing-box 专享)"},
+		{0, 1, 0, 3, 15, "Spotify 音乐 (spotify.mrs)", "spotify.mrs", "", "Spotify 高品质流媒体音乐与歌曲数据加载分流"},
+		{1, 1, 1, 3, 15, "Spotify 音乐 (spotify.srs)", "spotify.srs", "", "Spotify 高品质流媒体音乐与歌曲数据加载分流 (sing-box 专享)"},
+		{0, 1, 0, 3, 16, "Steam 游戏平台 (steam.mrs)", "steam.mrs", "", "Steam 商店、社区讨论区及游戏下载 CDN 分流"},
+		{1, 1, 1, 3, 16, "Steam 游戏平台 (steam.srs)", "steam.srs", "", "Steam 商店、社区讨论区及游戏下载 CDN 分流 (sing-box 专享)"},
+		{0, 1, 0, 3, 16, "Epic Games (epicgames.mrs)", "epicgames.mrs", "", "Epic 游戏平台、虚幻引擎商城领取代连"},
+		{1, 1, 1, 3, 16, "Epic Games (epicgames.srs)", "epicgames.srs", "", "Epic 游戏平台、虚幻引擎商城领取代连 (sing-box 专享)"},
+		{0, 1, 0, 4, 3, "腾讯生态 / 微信 / QQ (tencent.mrs)", "tencent.mrs", "", "微信、QQ、腾讯会议、腾讯视频及腾讯云直连分流"},
+		{1, 1, 1, 4, 3, "腾讯生态 / 微信 / QQ (tencent.srs)", "tencent.srs", "", "微信、QQ、腾讯会议、腾讯视频及腾讯云直连分流 (sing-box 专享)"},
+		{0, 1, 0, 4, 3, "阿里生态 / 淘宝 / 支付宝 (alibaba.mrs)", "alibaba.mrs", "", "淘宝、天猫、支付宝、阿里云及高德地图服务直连"},
+		{1, 1, 1, 4, 3, "阿里生态 / 淘宝 / 支付宝 (alibaba.srs)", "alibaba.srs", "", "淘宝、天猫、支付宝、阿里云及高德地图服务直连 (sing-box 专享)"},
+		{0, 1, 0, 4, 3, "百度服务 / 百度网盘 (baidu.mrs)", "baidu.mrs", "", "百度搜索、百度网盘下载加速与百度智能云直连"},
+		{1, 1, 1, 4, 3, "百度服务 / 百度网盘 (baidu.srs)", "baidu.srs", "", "百度搜索、百度网盘下载加速与百度智能云直连 (sing-box 专享)"},
+		{0, 1, 0, 4, 3, "字节跳动 / 抖音 / 飞书 (bytedance.mrs)", "bytedance.mrs", "", "抖音、今日头条、飞书协作及火山引擎加速分流"},
+		{1, 1, 1, 4, 3, "字节跳动 / 抖音 / 飞书 (bytedance.srs)", "bytedance.srs", "", "抖音、今日头条、飞书协作及火山引擎加速分流 (sing-box 专享)"},
+		{0, 1, 0, 4, 3, "网易云音乐 / 网易游戏 (netease.mrs)", "netease.mrs", "", "网易云音乐无损音频、有道词典与网易游戏直连"},
+		{1, 1, 1, 4, 3, "网易云音乐 / 网易游戏 (netease.srs)", "netease.srs", "", "网易云音乐无损音频、有道词典与网易游戏直连 (sing-box 专享)"},
+		{0, 1, 0, 4, 3, "Bilibili 哔哩哔哩 (bilibili.mrs)", "bilibili.mrs", "", "哔哩哔哩视频流与海外番剧解锁分流"},
+		{1, 1, 1, 4, 3, "Bilibili 哔哩哔哩 (bilibili.srs)", "bilibili.srs", "", "哔哩哔哩视频流与海外番剧解锁分流 (sing-box 专享)"},
+		{0, 1, 0, 4, 4, "Discord 语音与社群 (discord.mrs)", "discord.mrs", "", "Discord 极客社群、语音频道与 Bot 机器人高速分流"},
+		{1, 1, 1, 4, 4, "Discord 语音与社群 (discord.srs)", "discord.srs", "", "Discord 极客社群、语音频道与 Bot 机器人高速分流 (sing-box 专享)"},
+		{0, 1, 0, 4, 5, "WhatsApp 通讯 (whatsapp.mrs)", "whatsapp.mrs", "", "WhatsApp 即时文字、高清语音与视频通话专线"},
+		{1, 1, 1, 4, 5, "WhatsApp 通讯 (whatsapp.srs)", "whatsapp.srs", "", "WhatsApp 即时文字、高清语音与视频通话专线 (sing-box 专享)"},
+		{0, 1, 0, 4, 5, "LINE 通讯服务 (line.mrs)", "line.mrs", "", "LINE 亚洲流行即时通讯与表情包加载专线"},
+		{1, 1, 1, 4, 5, "LINE 通讯服务 (line.srs)", "line.srs", "", "LINE 亚洲流行即时通讯与表情包加载专线 (sing-box 专享)"},
+		{0, 1, 0, 4, 5, "Signal 加密通讯 (signal.mrs)", "signal.mrs", "", "Signal 端到端强加密隐私通讯低延迟专线"},
+		{1, 1, 1, 4, 5, "Signal 加密通讯 (signal.srs)", "signal.srs", "", "Signal 端到端强加密隐私通讯低延迟专线 (sing-box 专享)"},
+		{0, 1, 0, 4, 14, "Amazon Prime Video (primevideo.mrs)", "primevideo.mrs", "", "亚马逊 Prime Video 原生流媒体与 4K 超清影视专线"},
+		{1, 1, 1, 4, 14, "Amazon Prime Video (primevideo.srs)", "primevideo.srs", "", "亚马逊 Prime Video 原生流媒体与 4K 超清影视专线 (sing-box 专享)"},
+		{0, 1, 0, 4, 14, "HBO Max / Max (hbo.mrs)", "hbo.mrs", "", "HBO Max 原创美剧与华纳影视极速解锁分流"},
+		{1, 1, 1, 4, 14, "HBO Max / Max (hbo.srs)", "hbo.srs", "", "HBO Max 原创美剧与华纳影视极速解锁分流 (sing-box 专享)"},
+		{0, 1, 0, 4, 14, "Twitch 游戏直播 (twitch.mrs)", "twitch.mrs", "", "Twitch 全球游戏电竞赛事与互动直播流畅分流"},
+		{1, 1, 1, 4, 14, "Twitch 游戏直播 (twitch.srs)", "twitch.srs", "", "Twitch 全球游戏电竞赛事与互动直播流畅分流 (sing-box 专享)"},
+		{0, 1, 0, 4, 14, "巴哈姆特动画疯 (bahamut.mrs)", "bahamut.mrs", "", "巴哈姆特动画疯台湾地区独占番剧解锁分流"},
+		{1, 1, 1, 4, 14, "巴哈姆特动画疯 (bahamut.srs)", "bahamut.srs", "", "巴哈姆特动画疯台湾地区独占番剧解锁分流 (sing-box 专享)"},
+		{0, 1, 0, 4, 16, "PlayStation / PSN (playstation.mrs)", "playstation.mrs", "", "索尼 PS4/PS5 商店下载、联机对战与 PSN 会员专线"},
+		{1, 1, 1, 4, 16, "PlayStation / PSN (playstation.srs)", "playstation.srs", "", "索尼 PS4/PS5 商店下载、联机对战与 PSN 会员专线 (sing-box 专享)"},
+		{0, 1, 0, 4, 16, "Nintendo 任天堂 (nintendo.mrs)", "nintendo.mrs", "", "任天堂 Switch eShop 商店下载与 NSO 联机专线"},
+		{1, 1, 1, 4, 16, "Nintendo 任天堂 (nintendo.srs)", "nintendo.srs", "", "任天堂 Switch eShop 商店下载与 NSO 联机专线 (sing-box 专享)"},
+		{0, 1, 0, 4, 16, "EA 艺电平台 (ea.mrs)", "ea.mrs", "", "EA App / Origin 战地、Apex 英雄联机专线"},
+		{1, 1, 1, 4, 16, "EA 艺电平台 (ea.srs)", "ea.srs", "", "EA App / Origin 战地、Apex 英雄联机专线 (sing-box 专享)"},
+		{0, 1, 0, 4, 16, "暴雪战网 / Battle.net (blizzard.mrs)", "blizzard.mrs", "", "暴雪战网国服/外服魔兽、暗黑4、守望先锋专线"},
+		{1, 1, 1, 4, 16, "暴雪战网 / Battle.net (blizzard.srs)", "blizzard.srs", "", "暴雪战网国服/外服魔兽、暗黑4、守望先锋专线 (sing-box 专享)"},
+		{0, 1, 0, 4, 4, "币安 Binance (binance.mrs)", "binance.mrs", "", "全球最大加密货币交易所 Web/App 与 API 毫秒交易专线"},
+		{1, 1, 1, 4, 4, "币安 Binance (binance.srs)", "binance.srs", "", "全球最大加密货币交易所 Web/App 与 API 毫秒交易专线 (sing-box 专享)"},
+		{0, 1, 0, 4, 4, "欧易 OKX (okx.mrs)", "okx.mrs", "", "OKX 欧易交易平台与 Web3 钱包极速连接专线"},
+		{1, 1, 1, 4, 4, "欧易 OKX (okx.srs)", "okx.srs", "", "OKX 欧易交易平台与 Web3 钱包极速连接专线 (sing-box 专享)"},
+		{0, 1, 0, 4, 4, "PayPal 贝宝 (paypal.mrs)", "paypal.mrs", "", "PayPal 全球跨境支付与电商结账安全直通"},
+		{1, 1, 1, 4, 4, "PayPal 贝宝 (paypal.srs)", "paypal.srs", "", "PayPal 全球跨境支付与电商结账安全直通 (sing-box 专享)"},
+		{0, 1, 0, 4, 12, "GitLab 源码托管 (gitlab.mrs)", "gitlab.mrs", "", "GitLab 企业与个人自建/官方代码仓库极速同步"},
+		{1, 1, 1, 4, 12, "GitLab 源码托管 (gitlab.srs)", "gitlab.srs", "", "GitLab 企业与个人自建/官方代码仓库极速同步 (sing-box 专享)"},
+		{0, 1, 0, 4, 11, "Notion 笔记协作 (notion.mrs)", "notion.mrs", "", "Notion 全球云端知识库与协作看板低延迟分流"},
+		{1, 1, 1, 4, 11, "Notion 笔记协作 (notion.srs)", "notion.srs", "", "Notion 全球云端知识库与协作看板低延迟分流 (sing-box 专享)"},
+		{0, 1, 0, 4, 11, "Zoom 视频会议 (zoom.mrs)", "zoom.mrs", "", "Zoom 全球音视频跨国会议与屏幕共享分流"},
+		{1, 1, 1, 4, 11, "Zoom 视频会议 (zoom.srs)", "zoom.srs", "", "Zoom 全球音视频跨国会议与屏幕共享分流 (sing-box 专享)"},
+		{0, 1, 0, 4, 4, "Amazon / AWS 云服务 (amazon.mrs)", "amazon.mrs", "", "AWS 云控制台、S3 存储桶与亚马逊全球电商专线"},
+		{1, 1, 1, 4, 4, "Amazon / AWS 云服务 (amazon.srs)", "amazon.srs", "", "AWS 云控制台、S3 存储桶与亚马逊全球电商专线 (sing-box 专享)"},
+		{0, 1, 0, 4, 4, "Speedtest 测速节点 (speedtest.mrs)", "speedtest.mrs", "", "Ookla Speedtest 全球网络测速服务器分流"},
+		{1, 1, 1, 4, 4, "Speedtest 测速节点 (speedtest.srs)", "speedtest.srs", "", "Ookla Speedtest 全球网络测速服务器分流 (sing-box 专享)"},
+		{0, 1, 0, 4, 4, "TikTok 国际版 (tiktok.mrs)", "tiktok.mrs", "", "字节跳动 TikTok 全球短视频与电商专线"},
+		{1, 1, 1, 4, 4, "TikTok 国际版 (tiktok.srs)", "tiktok.srs", "", "字节跳动 TikTok 全球短视频与电商专线 (sing-box 专享)"},
+		{0, 1, 0, 4, 4, "Reddit 极客社区 (reddit.mrs)", "reddit.mrs", "", "Reddit 极客社区讨论区与媒体流高速加载"},
+		{1, 1, 1, 4, 4, "Reddit 极客社区 (reddit.srs)", "reddit.srs", "", "Reddit 极客社区讨论区与媒体流高速加载 (sing-box 专享)"},
 	}
 	out := make([]ruleItemDef, len(specs))
 	for i, s := range specs {
@@ -3352,14 +3353,14 @@ func (m *Manager) StartGeoDataUpdateAsync(reloadCoreFn func() error, onComplete 
 	if !m.claimGeoUpdateSlot() {
 		return false, true
 	}
-	go func() {
+	netutil.SafeGo("StartGeoDataUpdateAsync_3355", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 		defer cancel()
 		res, err := m.executeGeoDataUpdateLocked(ctx, reloadCoreFn)
 		if onComplete != nil {
 			onComplete(res, err)
 		}
-	}()
+	})
 	return true, false
 }
 
@@ -3386,8 +3387,8 @@ func (m *Manager) executeGeoDataUpdateLocked(ctx context.Context, reloadCoreFn f
 	}()
 	res := &GeoUpdateResult{
 		Success: false,
-		Logs: make([]string, 0),
-		Files: make([]GeoRuleFile, 0),
+		Logs:    make([]string, 0),
+		Files:   make([]GeoRuleFile, 0),
 	}
 	etcDir := m.resolveEtcDir()
 	rulesDir := filepath.Join(etcDir, "rules")
@@ -3399,13 +3400,13 @@ func (m *Manager) executeGeoDataUpdateLocked(ctx context.Context, reloadCoreFn f
 	res.Logs = append(res.Logs, fmt.Sprintf("📡 连线 217heidai 权威规则源成功 (版本: %s, 规则总计: %d 条)", ruleVer, totalRules))
 	// Step 2: Download queue
 	type downloadJob struct {
-		def ruleItemDef
+		def  ruleItemDef
 		dest string
 	}
 	jobs := make(chan downloadJob, len(allGeoRuleDefs))
 	for _, def := range allGeoRuleDefs {
 		jobs <- downloadJob{
-			def: def,
+			def:  def,
 			dest: filepath.Join(etcDir, def.Filename),
 		}
 	}
@@ -3416,7 +3417,7 @@ func (m *Manager) executeGeoDataUpdateLocked(ctx context.Context, reloadCoreFn f
 	workerCount := 5
 	for w := 0; w < workerCount; w++ {
 		wg.Add(1)
-		go func() {
+		netutil.SafeGo("executeGeoDataUpdateLocked_3419", func() {
 			defer wg.Done()
 			for job := range jobs {
 				if ctx.Err() != nil {
@@ -3445,7 +3446,7 @@ func (m *Manager) executeGeoDataUpdateLocked(ctx context.Context, reloadCoreFn f
 				res.Logs = append(res.Logs, fmt.Sprintf("✅ %s (%s) 已同步", job.def.Name, sizeStr))
 				mu.Unlock()
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	nowStr := time.Now().Format("2006-01-02 15:04:05")
@@ -3463,7 +3464,7 @@ func (m *Manager) executeGeoDataUpdateLocked(ctx context.Context, reloadCoreFn f
 			RecentLogs: res.Logs,
 		}
 		if metaBytes, err := json.MarshalIndent(meta, "", "  "); err == nil {
-			_ = os.WriteFile(filepath.Join(etcDir, "rules_meta.json"), metaBytes, 0644)
+			_ = config.WriteFileAtomic(filepath.Join(etcDir, "rules_meta.json"), metaBytes, 0644)
 		}
 		res.Success = true
 		if reloadCoreFn != nil {

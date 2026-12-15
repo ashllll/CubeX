@@ -219,7 +219,7 @@ func (s *Server) handleHostHotRestart(w http.ResponseWriter, r *http.Request) {
 	}
 	activeEng := s.engMgr.GetActiveEngine()
 	if activeEng == "" {
-		activeEng = schema.EngineSingbox
+		activeEng = schema.EngineMihomo
 	}
 	res, err := s.engMgr.SwitchEngine(activeEng)
 	var purged int
@@ -285,11 +285,7 @@ func (s *Server) handleEngineSwitch(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	target := schema.NormalizeEngineType(schema.EngineType(req.Engine))
 	if target == "" {
-		if s.engMgr.GetActiveEngine() == schema.EngineMihomo {
-			target = schema.EngineSingbox
-		} else {
-			target = schema.EngineMihomo
-		}
+		target = schema.EngineMihomo
 	}
 	var result *engine.SwitchResult
 	var err error

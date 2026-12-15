@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"net/netip"
 	"os/exec"
 	"strings"
@@ -64,7 +65,7 @@ func (c *FailOpenController) TriggerFailOpen(ctx context.Context, reason string,
 	c.lastSwitchAt = time.Now().UnixMilli()
 	c.lastError = ""
 	if c.onStateChange != nil {
-		go c.onStateChange(FailOpenActive, reason)
+		netutil.SafeGo("TriggerFailOpen_67", func() { c.onStateChange(FailOpenActive, reason) })
 	}
 	return nil
 }
@@ -93,7 +94,7 @@ func (c *FailOpenController) RestoreNormal(ctx context.Context, reason string) e
 	}
 	c.lastError = ""
 	if c.onStateChange != nil && wasActive {
-		go c.onStateChange(FailOpenDisabled, reason)
+		netutil.SafeGo("RestoreNormal_96", func() { c.onStateChange(FailOpenDisabled, reason) })
 	}
 	return nil
 }

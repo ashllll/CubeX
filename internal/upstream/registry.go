@@ -3,6 +3,7 @@ package upstream
 import (
 	"context"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"sort"
 	"sync"
 	"time"
@@ -74,7 +75,8 @@ func (r *Registry) ProbeAll(ctx context.Context, perProviderTimeout time.Duratio
 	var wg sync.WaitGroup
 	for _, prov := range list {
 		wg.Add(1)
-		go func(p UpstreamProvider) {
+		netutil.SafeGo("ProbeAll_77", func() {
+			p := prov
 			defer wg.Done()
 			select {
 			case r.probeSem <- struct{}{}:
@@ -99,7 +101,7 @@ func (r *Registry) ProbeAll(ctx context.Context, perProviderTimeout time.Duratio
 				}
 				report.Dimensions[p.Dimension()] = append(report.Dimensions[p.Dimension()], status)
 			}
-		}(prov)
+		})
 	}
 	wg.Wait()
 	// Sort deterministic output for UI and test assertions
