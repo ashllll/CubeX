@@ -72,7 +72,7 @@ func cloneRouterHardwareInfo(src *RouterHardwareInfo) *RouterHardwareInfo {
 
 // GetRouterHardwareInfo serves cached hardware telemetry and refreshes in background so a hung
 // router never stalls read handlers.
-func (m *Manager) GetRouterHardwareInfo() (*RouterHardwareInfo, error) {
+func (m *deviceRuntime) GetRouterHardwareInfo() (*RouterHardwareInfo, error) {
 	m.routerHWCacheMu.Lock()
 	if m.routerHWInfo != nil {
 		info := cloneRouterHardwareInfo(m.routerHWInfo)
@@ -108,7 +108,7 @@ func (m *Manager) GetRouterHardwareInfo() (*RouterHardwareInfo, error) {
 	return newRouterHardwareFallback(), nil
 }
 
-func (m *Manager) startRouterHWProbeLocked() {
+func (m *deviceRuntime) startRouterHWProbeLocked() {
 	done := make(chan struct{})
 	m.routerHWDone = done
 	m.routerHWInFlight = true
@@ -127,20 +127,18 @@ func (m *Manager) startRouterHWProbeLocked() {
 }
 
 // fetchRouterHardwareInfo collects live hardware telemetry, CPU load, memory, and interface status.
-func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
+func (m *deviceRuntime) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 	info := &RouterHardwareInfo{
 		Connected:   false,
 		Interfaces:  make([]InterfaceStatus, 0),
 		LastUpdated: time.Now().Unix(),
 	}
-	m.mu.RLock()
-	host := m.config.Host
-	m.mu.RUnlock()
+	host := m.configSnapshot().Host
 	if host == "" {
 		return info, nil
 	}
 	// 1. Fetch /system/resource
-	resData, err := m.QueryROS("/system/resource")
+	resData, err := m.rest.Get("/system/resource", 1024)
 	if err != nil {
 		return info, err
 	}
@@ -194,7 +192,7 @@ func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 		info.Arch = info.Architecture
 	}
 	// 2. Fetch /system/health (Optional on CHR/VM)
-	if hData, err := m.QueryROS("/system/health"); err == nil {
+	if hData, err := m.rest.Get("/system/health", 1024); err == nil {
 		var hMap map[string]any
 		if json.Unmarshal(hData, &hMap) == nil {
 			if t, ok := hMap["temperature"].(string); ok {
@@ -208,7 +206,7 @@ func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 		}
 	}
 	// 3. Fetch /ip/address to identify LAN and WAN IP
-	if addrData, err := m.QueryROS("/ip/address"); err == nil {
+	if addrData, err := m.rest.Get("/ip/address", 1024); err == nil {
 		var addrs []map[string]any
 		if json.Unmarshal(addrData, &addrs) == nil {
 			for _, a := range addrs {
@@ -248,7 +246,7 @@ func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 		info.LANInterface = "bridge1"
 	}
 	// 4. Fetch /interface/ethernet for port status matrix
-	if ethData, err := m.QueryROS("/interface/ethernet"); err == nil {
+	if ethData, err := m.rest.Get("/interface/ethernet", 1024); err == nil {
 		var ethList []map[string]any
 		if json.Unmarshal(ethData, &ethList) == nil {
 			for _, eth := range ethList {
@@ -285,9 +283,7 @@ func (m *Manager) fetchRouterHardwareInfo() (*RouterHardwareInfo, error) {
 
 // EnsureDevicePolicyMangleRule ensures the RouterOS prerouting mangle rule for per-device policy routing exists.
 func (m *Manager) EnsureDevicePolicyMangleRule() error {
-	m.mu.RLock()
-	host := m.config.Host
-	m.mu.RUnlock()
+	host := m.device.configSnapshot().Host
 	if host == "" {
 		return fmt.Errorf("RouterOS not configured")
 	}
@@ -435,9 +431,7 @@ func (m *Manager) EnsureClientDNSRedirectRule() error {
 
 // GetProxiedClients returns all IP addresses currently present in cubex-clients address list.
 func (m *Manager) GetProxiedClients() ([]string, error) {
-	m.mu.RLock()
-	host := m.config.Host
-	m.mu.RUnlock()
+	host := m.device.configSnapshot().Host
 	if host == "" {
 		return nil, fmt.Errorf("RouterOS not configured")
 	}
@@ -469,9 +463,7 @@ func (m *Manager) SetClientProxy(ip string, enable bool, comment string) error {
 	if ip == "" || parsedIP == nil || parsedIP.IsLoopback() {
 		return fmt.Errorf("invalid IP: %s", ip)
 	}
-	m.mu.RLock()
-	host := m.config.Host
-	m.mu.RUnlock()
+	host := m.device.configSnapshot().Host
 	if host == "" {
 		return fmt.Errorf("RouterOS not configured")
 	}

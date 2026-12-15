@@ -61,7 +61,7 @@ type ApplyResult struct {
 
 // InspectRouting checks whether RouterOS firewall, policy routing, mangle, and DNS redirect are correctly configured.
 func (m *Manager) InspectRouting() (*InspectionReport, error) {
-	rosConnected, rosVersion := m.checkROSConnection()
+	rosConnected, rosVersion := m.device.checkROSConnection()
 	rosCfg := m.GetConfig()
 	cubexIP := m.GetOutboundIP()
 	report := &InspectionReport{
@@ -1333,9 +1333,10 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 						}
 					}
 					// 2. 若未匹配到接口且 m.config.Host 处于同一子网内，使用 m.config.Host
-					if subnetRouterIP == "" && m.config.Host != "" {
-						if hIP := net.ParseIP(m.config.Host); hIP != nil && dhcpSubnet.Contains(hIP) {
-							subnetRouterIP = m.config.Host
+					host := m.device.configSnapshot().Host
+					if subnetRouterIP == "" && host != "" {
+						if hIP := net.ParseIP(host); hIP != nil && dhcpSubnet.Contains(hIP) {
+							subnetRouterIP = host
 						}
 					}
 					// 3. 兜底：若仍未匹配，取子网首地址 (例如 192.168.88.1)
@@ -1574,7 +1575,7 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 		}
 	}
 	// 6c. Inject Netwatch HA Auto-Failover Probe (v10.1.1 端到端合成 DNS 哨兵 + ROS v7.4+ 原生 http-get 探测，v7.1-7.3 自动兼容回退)
-	_, rosVer := m.checkROSConnection()
+	_, rosVer := m.device.checkROSConnection()
 	wantHTTPGet := SupportsNetwatchHTTPGet(rosVer)
 	hasValidNetwatch := false
 	var nwList []map[string]any
@@ -1824,9 +1825,7 @@ func (m *Manager) CleanRoutingRules() (*ApplyResult, error) {
 func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 	m.routingMu.Lock()
 	defer m.routingMu.Unlock()
-	m.mu.RLock()
-	rosHost := strings.TrimSpace(m.config.Host)
-	m.mu.RUnlock()
+	rosHost := strings.TrimSpace(m.device.configSnapshot().Host)
 	if rosHost == "" {
 		return nil, fmt.Errorf("RouterOS 主路由未配置，无法执行旁路策略撤回")
 	}
@@ -3126,10 +3125,9 @@ func escapeROSQuotedString(s string) string {
 // ensuring the entire household has uninterrupted native internet while CubeX is in maintenance.
 // If maintenance is false: it prepares for hot reload (the 2.2s anti-flapping Netwatch absorbs restart).
 func (m *Manager) GracefulDrain(ctx context.Context, maintenance bool) error {
-	m.mu.RLock()
-	host := strings.TrimSpace(m.config.Host)
-	password := m.config.Password
-	m.mu.RUnlock()
+	cfg := m.device.configSnapshot()
+	host := strings.TrimSpace(cfg.Host)
+	password := cfg.Password
 	if host == "" || password == "" {
 		return nil
 	}
@@ -3185,10 +3183,9 @@ func (m *Manager) GracefulDrain(ctx context.Context, maintenance bool) error {
 
 // NotifyEngineReady restores the Fake-IP backtrack routes and sets RouterOS DNS back to CubeX IP.
 func (m *Manager) NotifyEngineReady(ctx context.Context) error {
-	m.mu.RLock()
-	host := strings.TrimSpace(m.config.Host)
-	password := m.config.Password
-	m.mu.RUnlock()
+	cfg := m.device.configSnapshot()
+	host := strings.TrimSpace(cfg.Host)
+	password := cfg.Password
 	if host == "" || password == "" {
 		return nil
 	}

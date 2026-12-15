@@ -21,11 +21,11 @@ func TestGetConfigNonBlockingDuringUpgrade(t *testing.T) {
 	})
 
 	// Acquire upgradeMu to simulate an in-progress upgrade download
-	mgr.upgradeMu.Lock()
+	mgr.device.upgradeMu.Lock()
 	upgradeFinished := make(chan struct{})
 	go func() {
 		time.Sleep(200 * time.Millisecond)
-		mgr.upgradeMu.Unlock()
+		mgr.device.upgradeMu.Unlock()
 		close(upgradeFinished)
 	}()
 
@@ -69,12 +69,12 @@ func TestResolveMixedProxyURL_NonDefaultPort(t *testing.T) {
 	mgr := NewManager(tmpDir)
 	defer mgr.Close()
 
-	if got := mgr.resolveMixedProxyURL(); got != "http://127.0.0.1:17892" {
+	if got := mgr.device.resolveMixedProxyURL(); got != "http://127.0.0.1:17892" {
 		t.Fatalf("resolveMixedProxyURL from disk IR = %q, want http://127.0.0.1:17892", got)
 	}
 
 	mgr.SetMixedPortProvider(func() int { return 17891 })
-	if got := mgr.resolveMixedProxyURL(); got != "http://127.0.0.1:17891" {
+	if got := mgr.device.resolveMixedProxyURL(); got != "http://127.0.0.1:17891" {
 		t.Fatalf("resolveMixedProxyURL from provider = %q, want http://127.0.0.1:17891", got)
 	}
 }
@@ -101,7 +101,7 @@ func TestDownloadFile_CustomAndLoopbackSkipsGitHubMirrors(t *testing.T) {
 	mgr.SetMixedPortProvider(func() int { return 1 })
 	dest := filepath.Join(t.TempDir(), "cubexd.new")
 	start := time.Now()
-	if err := mgr.downloadFile(ts.URL+"/download/v9.996/cubexd-linux-amd64", dest); err != nil {
+	if err := mgr.device.downloadFile(ts.URL+"/download/v9.996/cubexd-linux-amd64", dest); err != nil {
 		t.Fatalf("downloadFile failed: %v", err)
 	}
 	if time.Since(start) > 5*time.Second {
