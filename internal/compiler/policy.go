@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
@@ -28,8 +29,13 @@ type CompilerPolicy struct {
 	HealthSentinelIPv4 string
 }
 
+// PolicyOptions carries host/environment inputs that affect engine-neutral decisions.
+type PolicyOptions struct {
+	HasCNDomainMRS bool
+}
+
 // CompilePolicy computes the engine-neutral policy inputs from IR and transient compile options.
-func CompilePolicy(ir *schema.ConfigIR, slot *SlotCompileOptions) (*CompilerPolicy, error) {
+func CompilePolicy(ir *schema.ConfigIR, slot *SlotCompileOptions, opts PolicyOptions) (*CompilerPolicy, error) {
 	if ir == nil {
 		return nil, fmt.Errorf("config IR is nil")
 	}
@@ -70,6 +76,15 @@ func CompilePolicy(ir *schema.ConfigIR, slot *SlotCompileOptions) (*CompilerPoli
 	if slot != nil {
 		slotOptions = *slot
 	}
+	rewrites := make([]schema.DNSRewriteRule, 0, len(prepared.DNSRewrites))
+	if prepared.DNSRewriteEnabled {
+		for _, rw := range prepared.DNSRewrites {
+			if !rw.Enabled || rw.Domain == "" || rw.Target == "" {
+				continue
+			}
+			rewrites = append(rewrites, rw)
+		}
+	}
 	return &CompilerPolicy{
 		IR:                 prepared,
 		DirectPassthrough:  direct,
@@ -79,11 +94,11 @@ func CompilePolicy(ir *schema.ConfigIR, slot *SlotCompileOptions) (*CompilerPoli
 		Portable:           portable,
 		SlotEnabled:        slotEnabled,
 		Slot:               slotOptions,
-		DNSPolicy:          ResolveDomainDNSPolicy(prepared, false),
+		DNSPolicy:          ResolveDomainDNSPolicy(prepared, opts.HasCNDomainMRS),
 		DNSRewriteEnabled:  prepared.DNSRewriteEnabled,
 		MihomoFakeIPRange:  ResolveCoreFakeIPRange(prepared.DNS.FakeIPRange, schema.EngineMihomo),
 		SingboxFakeIPRange: ResolveCoreFakeIPRange(prepared.DNS.FakeIPRange, schema.EngineSingbox),
-		DNSRewrites:        append([]schema.DNSRewriteRule(nil), prepared.DNSRewrites...),
+		DNSRewrites:        rewrites,
 		MediaKeywords:      keywords,
 		MediaSuffixes:      suffixes,
 		HealthSentinelHost: CubexHealthSentinelHost,
@@ -104,4 +119,124 @@ func selectForeignGroup(groups []schema.StrategyGroup) string {
 		}
 	}
 	return ""
+}
+
+// RuleTargetKind identifies the engine-neutral destination of a normalized rule.
+type RuleTargetKind string
+
+const (
+	RuleTargetGroup  RuleTargetKind = "group"
+	RuleTargetDirect RuleTargetKind = "direct"
+	RuleTargetReject RuleTargetKind = "reject"
+)
+
+// RuleTarget is the resolved rule destination before engine-specific rendering.
+type RuleTarget struct {
+	Kind  RuleTargetKind
+	Group string
+}
+
+// NormalizedRule is a sanitized rule with a canonical type, value and resolved target.
+type NormalizedRule struct {
+	Type   string
+	Value  string
+	Target RuleTarget
+}
+
+func normalizeRuleType(raw string) (string, bool) {
+	switch strings.ReplaceAll(strings.ToLower(strings.TrimSpace(raw)), "-", "_") {
+	case "domain":
+		return "domain", true
+	case "domain_suffix":
+		return "domain_suffix", true
+	case "domain_keyword":
+		return "domain_keyword", true
+	case "geosite":
+		return "geosite", true
+	case "geoip":
+		return "geoip", true
+	case "ip_cidr":
+		return "ip_cidr", true
+	case "src_ip_cidr":
+		return "src_ip_cidr", true
+	case "rule_set":
+		return "rule_set", true
+	case "match", "final":
+		return "match", true
+	}
+	return "", false
+}
+
+// NormalizeRules resolves generic rule types, values and targets against the engine's valid target set.
+func (p *CompilerPolicy) NormalizeRules(validTargets map[string]bool) []NormalizedRule {
+	if p == nil || p.IR == nil {
+		return nil
+	}
+	disabledGroups := make(map[string]bool, len(p.IR.Groups))
+	for _, g := range p.IR.Groups {
+		if g.Disabled {
+			disabledGroups[g.Name] = true
+		}
+	}
+	out := make([]NormalizedRule, 0, len(p.IR.Rules))
+	for _, r := range p.IR.Rules {
+		rType, ok := normalizeRuleType(r.Type)
+		if !ok {
+			continue
+		}
+		val := strings.TrimSpace(r.Value)
+		switch rType {
+		case "geosite", "rule_set":
+			val = strings.ToLower(NormalizeGeoRuleValue(val))
+			if !IsSafeGeoRuleName(val) {
+				continue
+			}
+		case "geoip":
+			val = strings.ToUpper(val)
+		}
+		out = append(out, NormalizedRule{
+			Type:   rType,
+			Value:  val,
+			Target: resolveRuleTarget(r.Target, disabledGroups, validTargets),
+		})
+	}
+	return out
+}
+
+func resolveRuleTarget(target string, disabledGroups, validTargets map[string]bool) RuleTarget {
+	if disabledGroups[target] {
+		return RuleTarget{Kind: RuleTargetDirect}
+	}
+	trimmed := strings.TrimSpace(target)
+	upper := strings.ToUpper(trimmed)
+	if upper == "DIRECT" {
+		return RuleTarget{Kind: RuleTargetDirect}
+	}
+	if upper == "REJECT" || upper == "BLOCK" {
+		return RuleTarget{Kind: RuleTargetReject}
+	}
+	if validTargets[trimmed] {
+		return RuleTarget{Kind: RuleTargetGroup, Group: trimmed}
+	}
+	if strings.Contains(trimmed, "拦截") || strings.Contains(upper, "REJECT") || strings.Contains(upper, "BLOCK") {
+		return RuleTarget{Kind: RuleTargetReject}
+	}
+	if strings.Contains(trimmed, "直连") || strings.Contains(upper, "DIRECT") {
+		return RuleTarget{Kind: RuleTargetDirect}
+	}
+	if validTargets["🌐 国外流量"] {
+		return RuleTarget{Kind: RuleTargetGroup, Group: "🌐 国外流量"}
+	}
+	if validTargets["🐟 漏网之鱼"] {
+		return RuleTarget{Kind: RuleTargetGroup, Group: "🐟 漏网之鱼"}
+	}
+	return RuleTarget{Kind: RuleTargetDirect}
+}
+
+// OverrideProxyTarget resolves the ForceProxyDomains destination without engine-specific fallback syntax.
+func (p *CompilerPolicy) OverrideProxyTarget(validTargets map[string]bool) RuleTarget {
+	if p == nil || !p.HasProxyPath || p.ForeignGroup == "" || !validTargets[p.ForeignGroup] {
+		return RuleTarget{Kind: RuleTargetDirect}
+	}
+	return RuleTarget{Kind: RuleTargetGroup, Group: p.ForeignGroup}
 }
