@@ -13,7 +13,7 @@ import (
 
 func TestV1022_UpgradeCoreLivePrecheckAndDeprecatedRejection(t *testing.T) {
 	mgr := newIsolatedTestROSManager(t)
-	writeMockCoreBinary(t, mgr.binDir, "sing-box", "v1.14.7", 0)
+	writeMockCoreBinary(t, mgr.device.binDir, "sing-box", "v1.14.7", 0)
 
 	newBinPayload := buildMockBinaryPayload(t, "v1.14.8", 128)
 	tarGzBytes := packTarGzSingleBinary(t, "sing-box", newBinPayload)
@@ -24,7 +24,7 @@ func TestV1022_UpgradeCoreLivePrecheckAndDeprecatedRejection(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	mgr.latestSingboxVerFn = func() (string, error) { return "v1.14.8", nil }
+	mgr.device.latestSingboxVerFn = func() (string, error) { return "v1.14.8", nil }
 	mgr.SetURLOptimizer(func(_ string) string { return srv.URL + "/sing-box.tar.gz" })
 
 	// 1. Live IR precheck provider rejects invalid live config BEFORE replacing old binary even if etc/config.json doesn't exist yet!

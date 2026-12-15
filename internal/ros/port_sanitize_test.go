@@ -104,7 +104,7 @@ func TestVersionComparison_V991AndHotUpgrade(t *testing.T) {
 	tmpDir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(tmpDir, "meta.json"), []byte(`{"version":"v9.9.9"}`), 0644)
 	mgr := NewManager(tmpDir)
-	if got := mgr.getEffectiveLocalPanelVersion(); got != "v9.9.9" {
+	if got := mgr.device.getEffectiveLocalPanelVersion(); got != "v9.9.9" {
 		t.Fatalf("expected effective local version v9.9.9 from meta.json, got %q", got)
 	}
 	if allow, _ := ShouldAllowPanelUpgrade("v9.91", gotVersion(mgr), false); !allow {
@@ -113,7 +113,7 @@ func TestVersionComparison_V991AndHotUpgrade(t *testing.T) {
 }
 
 func gotVersion(m *Manager) string {
-	return m.getEffectiveLocalPanelVersion()
+	return m.device.getEffectiveLocalPanelVersion()
 }
 
 func TestUpgradePanel_CrossSegmentV999ToV991(t *testing.T) {
@@ -138,9 +138,9 @@ func TestUpgradePanel_CrossSegmentV999ToV991(t *testing.T) {
 
 	mgr := NewManager(tmpDir)
 	defer mgr.Close()
-	mgr.mu.Lock()
-	mgr.cachedLatestPanel = "v9.91"
-	mgr.mu.Unlock()
+	mgr.device.mu.Lock()
+	mgr.device.cachedLatestPanel = "v9.91"
+	mgr.device.mu.Unlock()
 	mgr.SetURLOptimizer(func(rawURL string) string {
 		if idx := strings.Index(rawURL, "/releases/download/"); idx >= 0 {
 			return ts.URL + rawURL[idx:]
@@ -149,26 +149,26 @@ func TestUpgradePanel_CrossSegmentV999ToV991(t *testing.T) {
 	})
 
 	// Simulate check + download path using ShouldAllowPanelUpgrade
-	curr := mgr.getEffectiveLocalPanelVersion()
+	curr := mgr.device.getEffectiveLocalPanelVersion()
 	if allow, reason := ShouldAllowPanelUpgrade("v9.91", curr, false); !allow {
 		t.Fatalf("expected v9.9.9 -> v9.91 upgrade allowed, got allow=%v reason=%s", allow, reason)
 	}
 
 	destPath := filepath.Join(binDir, "cubexd.new")
-	dlURL := mgr.optimizeURL(fmt.Sprintf("https://github.com/zyeyefyass/CubeX/releases/download/%s/cubexd-linux-amd64", "v9.91"))
-	if err := mgr.downloadFile(dlURL, destPath); err != nil {
+	dlURL := mgr.device.optimizeURL(fmt.Sprintf("https://github.com/zyeyefyass/CubeX/releases/download/%s/cubexd-linux-amd64", "v9.91"))
+	if err := mgr.device.downloadFile(dlURL, destPath); err != nil {
 		t.Fatalf("downloadFile failed: %v", err)
 	}
 	gotBytes, err := os.ReadFile(destPath)
 	if err != nil || len(gotBytes) != 5*1024*1024+64 || !strings.HasPrefix(string(gotBytes), "MOCK-CUBEXD-V991-BINARY") {
 		t.Fatalf("unexpected downloaded content len=%d err=%v", len(gotBytes), err)
 	}
-	mgr.updateLocalMetaVersion("v9.91")
-	if after := mgr.getEffectiveLocalPanelVersion(); after != "v9.91" {
+	mgr.device.updateLocalMetaVersion("v9.91")
+	if after := mgr.device.getEffectiveLocalPanelVersion(); after != "v9.91" {
 		t.Fatalf("expected meta version updated to v9.91, got %q", after)
 	}
 	// Re-checking v9.91 -> v9.91 without force must cleanly report already_latest
-	if allow, reason := ShouldAllowPanelUpgrade("v9.91", mgr.getEffectiveLocalPanelVersion(), false); allow || reason != "already_latest" {
+	if allow, reason := ShouldAllowPanelUpgrade("v9.91", mgr.device.getEffectiveLocalPanelVersion(), false); allow || reason != "already_latest" {
 		t.Fatalf("expected v9.91 -> v9.91 blocked as already_latest, got allow=%v reason=%s", allow, reason)
 	}
 }

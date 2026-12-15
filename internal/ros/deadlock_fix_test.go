@@ -61,7 +61,7 @@ func TestROSManagerNoDeadlockAndNoRace(t *testing.T) {
 					}
 					_ = mgr.IsConnected()
 					_, _ = mgr.GetFullPlatformInfo()
-					_ = mgr.optimizeURL(fmt.Sprintf("https://example.com/%d/%d", idx, j))
+					_ = mgr.device.optimizeURL(fmt.Sprintf("https://example.com/%d/%d", idx, j))
 					_ = mgr.GetConfig()
 				}
 			}(i)

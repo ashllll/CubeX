@@ -198,7 +198,7 @@ func packTarGzSingleBinary(t *testing.T, entryName string, raw []byte) []byte {
 func newIsolatedTestROSManager(t *testing.T) *Manager {
 	t.Helper()
 	rootDir := t.TempDir()
-	m := &Manager{
+	d := &deviceRuntime{
 		rootDir:    rootDir,
 		binDir:     filepath.Join(rootDir, "bin"),
 		dataDir:    filepath.Join(rootDir, "data"),
@@ -206,6 +206,9 @@ func newIsolatedTestROSManager(t *testing.T) *Manager {
 		configFile: filepath.Join(rootDir, "data", "ros-config.json"),
 		stopCh:     make(chan struct{}),
 	}
+	rest := newRESTTransport(d.configSnapshot, nil)
+	d.rest = rest
+	m := &Manager{device: d, rest: rest}
 	t.Cleanup(func() { m.Close() })
 	return m
 }
@@ -214,12 +217,10 @@ func TestLocalCoreVersionCache_ModTimeSizeAndWindowsExeCompat(t *testing.T) {
 	mgr := newIsolatedTestROSManager(t)
 
 	var execCalls atomic.Int32
-	mgr.localVerExecHook = func(binPath string, args ...string) ([]byte, error) {
+	mgr.device.localVerExecHook = func(binPath string, args ...string) ([]byte, error) {
 		execCalls.Add(1)
-		ctxMgr := &Manager{}
-		_ = ctxMgr
 		// Delegate to real mock binary execution so Windows .exe resolution and CLI flags are tested end-to-end
-		mgrReal := &Manager{}
+		mgrReal := &deviceRuntime{}
 		return mgrReal.execLocalVersionCmd(binPath, args...)
 	}
 
@@ -235,8 +236,8 @@ func TestLocalCoreVersionCache_ModTimeSizeAndWindowsExeCompat(t *testing.T) {
 	}
 
 	// 2. Stage initial binaries (.exe on Windows): first call executes once, repeated calls hit (ModTime, Size) cache
-	sbPath := writeMockCoreBinary(t, mgr.binDir, "sing-box", "v1.14.6", 0)
-	mhPath := writeMockCoreBinary(t, mgr.binDir, "mihomo", "v1.19.33", 0)
+	sbPath := writeMockCoreBinary(t, mgr.device.binDir, "sing-box", "v1.14.6", 0)
+	mhPath := writeMockCoreBinary(t, mgr.device.binDir, "mihomo", "v1.19.33", 0)
 
 	for i := 0; i < 10; i++ {
 		if got := mgr.GetLocalSingboxVersion(); got != "v1.14.6" {
@@ -252,8 +253,8 @@ func TestLocalCoreVersionCache_ModTimeSizeAndWindowsExeCompat(t *testing.T) {
 
 	// 3. Replace binaries on disk (new Size & ModTime): cache must auto-invalidate and re-read once
 	future := time.Now().Add(2 * time.Second)
-	writeMockCoreBinary(t, mgr.binDir, "sing-box", "v1.14.7", 64)
-	writeMockCoreBinary(t, mgr.binDir, "mihomo", "v1.19.34", 64)
+	writeMockCoreBinary(t, mgr.device.binDir, "sing-box", "v1.14.7", 64)
+	writeMockCoreBinary(t, mgr.device.binDir, "mihomo", "v1.19.34", 64)
 	_ = os.Chtimes(sbPath, future, future)
 	_ = os.Chtimes(mhPath, future, future)
 
@@ -272,9 +273,9 @@ func TestLocalCoreVersionCache_ModTimeSizeAndWindowsExeCompat(t *testing.T) {
 
 func TestUpgradeSingboxCore_PrecheckAndRestartRollback(t *testing.T) {
 	mgr := newIsolatedTestROSManager(t)
-	writeMockCoreBinary(t, mgr.binDir, "sing-box", "v1.14.6", 0)
+	writeMockCoreBinary(t, mgr.device.binDir, "sing-box", "v1.14.6", 0)
 
-	etcDir := filepath.Join(mgr.rootDir, "etc")
+	etcDir := filepath.Join(mgr.device.rootDir, "etc")
 	if err := os.MkdirAll(etcDir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +290,7 @@ func TestUpgradeSingboxCore_PrecheckAndRestartRollback(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	mgr.latestSingboxVerFn = func() (string, error) { return "v1.14.7", nil }
+	mgr.device.latestSingboxVerFn = func() (string, error) { return "v1.14.7", nil }
 	mgr.SetURLOptimizer(func(_ string) string { return srv.URL + "/sing-box.tar.gz" })
 
 	// Case A: Existing etc/config.json fails new binary `check -c <cfg> -D <etcDir>` -> must block BEFORE replacing old binary!
@@ -344,7 +345,7 @@ func TestUpgradeSingboxCore_PrecheckAndRestartRollback(t *testing.T) {
 	if got := mgr.GetLocalSingboxVersion(); got != "v1.14.7" {
 		t.Fatalf("expected upgraded local sing-box version v1.14.7, got %q", got)
 	}
-	_, _, bakPath := mgr.coreUpgradePaths("sing-box")
+	_, _, bakPath := mgr.device.coreUpgradePaths("sing-box")
 	if _, statErr := os.Stat(bakPath); !os.IsNotExist(statErr) {
 		t.Fatalf("expected backup %s cleaned up after successful upgrade", bakPath)
 	}
@@ -352,9 +353,9 @@ func TestUpgradeSingboxCore_PrecheckAndRestartRollback(t *testing.T) {
 
 func TestUpgradeMihomoCore_PrecheckAndRestartRollback(t *testing.T) {
 	mgr := newIsolatedTestROSManager(t)
-	writeMockCoreBinary(t, mgr.binDir, "mihomo", "v1.19.34", 0)
+	writeMockCoreBinary(t, mgr.device.binDir, "mihomo", "v1.19.34", 0)
 
-	etcDir := filepath.Join(mgr.rootDir, "etc")
+	etcDir := filepath.Join(mgr.device.rootDir, "etc")
 	if err := os.MkdirAll(etcDir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +370,7 @@ func TestUpgradeMihomoCore_PrecheckAndRestartRollback(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	mgr.latestMihomoVerFn = func() (string, error) { return "v1.19.35", nil }
+	mgr.device.latestMihomoVerFn = func() (string, error) { return "v1.19.35", nil }
 	mgr.SetURLOptimizer(func(_ string) string { return srv.URL + "/mihomo.gz" })
 
 	// Case A: Invalid config.yaml rejected by `<tmpPath> -t -d <etcDir> -f <cfg>` before touching old binary
@@ -437,13 +438,13 @@ func TestGeoOverviewAndStatus_DynamicFilesAndZeroFakeDefaults(t *testing.T) {
 		t.Fatalf("unexpected non-empty defaults in GetGeoDataStatus: %+v", stEmpty)
 	}
 
-	rulesCnt, rulesVer := mgr.fetch217HeidaiMeta()
+	rulesCnt, rulesVer := mgr.device.fetch217HeidaiMeta()
 	if rulesCnt != 0 || rulesVer != "--" {
 		t.Fatalf("expected offline fetch217HeidaiMeta fallback (0, '--'), got (%d, %q)", rulesCnt, rulesVer)
 	}
 
 	// 2. Real files in etc/ + etc/rules/ + etc/rules_meta.json: must dynamically reflect real mtimes and rule counts
-	etcDir := filepath.Join(mgr.rootDir, "etc")
+	etcDir := filepath.Join(mgr.device.rootDir, "etc")
 	rulesDir := filepath.Join(etcDir, "rules")
 	if err := os.MkdirAll(rulesDir, 0755); err != nil {
 		t.Fatal(err)

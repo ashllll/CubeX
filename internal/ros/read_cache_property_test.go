@@ -94,7 +94,7 @@ func TestPropertyBoundedProbeRespectsBudget(t *testing.T) {
 	check := func(seed uint16) bool {
 		budget := time.Duration(10+int(seed%40)) * time.Millisecond
 		start := time.Now()
-		conn, ver := mgr.probeROSConnection(budget, false, budget)
+		conn, ver := mgr.device.probeROSConnection(budget, false, budget)
 		elapsed := time.Since(start)
 		return !conn && ver == "" && elapsed <= budget+300*time.Millisecond
 	}
