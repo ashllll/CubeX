@@ -207,21 +207,14 @@ func resolveRuleTarget(target string, disabledGroups, validTargets map[string]bo
 	if disabledGroups[target] {
 		return RuleTarget{Kind: RuleTargetDirect}
 	}
-	trimmed := strings.TrimSpace(target)
-	upper := strings.ToUpper(trimmed)
-	if upper == "DIRECT" {
-		return RuleTarget{Kind: RuleTargetDirect}
+	if validTargets[target] {
+		return RuleTarget{Kind: RuleTargetGroup, Group: target}
 	}
-	if upper == "REJECT" || upper == "BLOCK" {
+	upper := strings.ToUpper(target)
+	if strings.Contains(target, "拦截") || strings.Contains(upper, "REJECT") || strings.Contains(upper, "BLOCK") {
 		return RuleTarget{Kind: RuleTargetReject}
 	}
-	if validTargets[trimmed] {
-		return RuleTarget{Kind: RuleTargetGroup, Group: trimmed}
-	}
-	if strings.Contains(trimmed, "拦截") || strings.Contains(upper, "REJECT") || strings.Contains(upper, "BLOCK") {
-		return RuleTarget{Kind: RuleTargetReject}
-	}
-	if strings.Contains(trimmed, "直连") || strings.Contains(upper, "DIRECT") {
+	if strings.Contains(target, "直连") || strings.Contains(upper, "DIRECT") {
 		return RuleTarget{Kind: RuleTargetDirect}
 	}
 	if validTargets["🌐 国外流量"] {
