@@ -15,6 +15,7 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/diagnostics"
 	"github.com/zyeyefyass/CubeX/internal/dnsrewrite"
 	"github.com/zyeyefyass/CubeX/internal/engine"
+	"github.com/zyeyefyass/CubeX/internal/failover"
 	"github.com/zyeyefyass/CubeX/internal/host"
 	"github.com/zyeyefyass/CubeX/internal/mcp"
 	"github.com/zyeyefyass/CubeX/internal/mdns"
@@ -227,10 +228,40 @@ func NewServer(dir string, corePID int) (*Server, error) {
 	if cfgIR != nil {
 		clashSecret = cfgIR.Network.ClashSecret
 	}
-	srv.wanHealer = dataplane.NewWANHealer(clashAPIAddr, clashSecret, func(reason string) {
-		srv.logBuffer.Add("INFO", "WAN_HEALER", fmt.Sprintf("WAN重拨与连接自愈: 已瞬时冲刷陈旧连接池 (原因: %s)", reason))
-		telemetry.GetGlobalFlightRecorder().Record(telemetry.CatWANIPChange, "INFO", fmt.Sprintf("宽带重新拨号或公网状态变化（%s），已自动清理旧连接", reason), 0)
+	managedEWMA := make([]string, 0, len(schema.StandardRegions))
+	for _, reg := range schema.StandardRegions {
+		if reg.FallName != "" {
+			managedEWMA = append(managedEWMA, reg.FallName)
+		}
+	}
+	failoverRuntime := failover.New(failover.Config{
+		Core: engMgr, EWMA: srv.ewmaMgr, ClashAPIBase: clashAPIAddr, ClashAPISecret: clashSecret,
+		ManagedGroups: managedEWMA, LocalConnectivityCheck: func() bool {
+			return probeWANConnectivity("223.5.5.5:53", 300*time.Millisecond)
+		},
+		FallbackGroups: func() []string {
+			if engMgr.GetActiveEngine() != schema.EngineSingbox {
+				return nil
+			}
+			ir := engMgr.GetIR()
+			var names []string
+			if ir != nil {
+				for _, g := range ir.Groups {
+					if !g.Disabled && strings.EqualFold(g.Type, "fallback") {
+						names = append(names, g.Name)
+					}
+				}
+			}
+			return names
+		},
+		Log: srv.logBuffer, Telemetry: telemetry.GetGlobalFlightRecorder(),
 	})
+	srv.wanHealer = failoverRuntime.WANHealer
+	srv.staleFlowKiller = failoverRuntime.StaleFlowKiller
+	srv.circuitBreaker = failoverRuntime.CircuitBreaker
+	srv.ewmaSched = failoverRuntime.EWMAScheduler
+	srv.switchHistory = failoverRuntime.SwitchHistory
+	srv.failOpenCtrl = failoverRuntime.FailOpenCtrl
 	srv.userOverrideMgr = compiler.NewUserOverrideManager(dir)
 	if !inherited && cfgIR != nil {
 		uSpec := srv.userOverrideMgr.GetSpec()
@@ -247,138 +278,9 @@ func NewServer(dir string, corePID int) (*Server, error) {
 		log.Printf("[KernelTuner] UDP Buffer: %v, Conntrack: %v, BBR: %v",
 			tuneReport.UDPBuffersOptimized, tuneReport.ConntrackOptimized, tuneReport.BBRDetected)
 	}
-	srv.staleFlowKiller = dataplane.NewStaleFlowKiller(clashAPIAddr, clashSecret)
-	srv.circuitBreaker = probe.NewPassiveCircuitBreaker(5, 5*time.Minute, func(nodeName, reason string) {
-		cooldown := srv.circuitBreaker.CurrentBackoff(nodeName)
-		var nextNode string
-		if srv.ewmaSched != nil {
-			_, nextNode = srv.ewmaSched.PenalizeAndRotateNode(nodeName, reason, cooldown)
-		}
-		if nextNode != "" {
-			msg := fmt.Sprintf("线路 [%s] 连续握手失败（%s），已 1 秒自动切至 [%s] 并冷却 %ds", nodeName, reason, nextNode, int(cooldown.Seconds()))
-			srv.logBuffer.Add("WARN", "AutoPilot", msg)
-			telemetry.GetGlobalFlightRecorder().Record(telemetry.CatEWMARoute, "WARN", msg, 0)
-		} else if srv.circuitBreaker.IsInStormCooldown() {
-			msg := fmt.Sprintf("多条线路连续握手异常（%s），已启动 30 秒防震荡冷静期保护", reason)
-			srv.logBuffer.Add("WARN", "AutoPilot", msg)
-			telemetry.GetGlobalFlightRecorder().Record(telemetry.CatEWMARoute, "WARN", msg, 0)
-		} else {
-			msg := fmt.Sprintf("线路 [%s] 连续握手失败（%s），已隔离冷却 %ds", nodeName, reason, int(cooldown.Seconds()))
-			srv.logBuffer.Add("WARN", "AutoPilot", msg)
-			telemetry.GetGlobalFlightRecorder().Record(telemetry.CatEWMARoute, "WARN", msg, 0)
-		}
-		if srv.staleFlowKiller != nil {
-			killed, kErr := srv.staleFlowKiller.KillNodeConnections(context.Background(), nodeName)
-			if kErr != nil {
-				log.Printf("⚠️ [StaleKiller] 被动熔断清理旧节点 [%s] 连接失败: %v", nodeName, kErr)
-				srv.logBuffer.Add("WARN", "StaleKiller", fmt.Sprintf("被动熔断清理旧节点 [%s] 连接失败: %v", nodeName, kErr))
-			} else if killed > 0 {
-				srv.logBuffer.Add("INFO", "StaleKiller", fmt.Sprintf("被动熔断精准清道夫: 已立即斩断旧节点 [%s] 僵尸会话 %d 条 (0误伤其它节点与直连)", nodeName, killed))
-			}
-		}
-	}, func(nodeName string) {
-		msg := fmt.Sprintf("线路 [%s] 试探恢复正常，已解除冷却隔离", nodeName)
-		srv.logBuffer.Add("INFO", "AutoPilot", msg)
-		telemetry.GetGlobalFlightRecorder().Record(telemetry.CatEWMARoute, "INFO", msg, 0)
-	})
-	// A gateway UDP Dial only checks local socket setup, not WAN reachability.
-	srv.circuitBreaker.SetLocalConnectivityCheck(func() bool {
-		return probeWANConnectivity("223.5.5.5:53", 300*time.Millisecond)
-	})
-	engMgr.SetCoreLogObserver(func(eng schema.EngineType, rawLine string) {
-		if node, target, errKind, ok := probe.ParseCoreHandshakeFailure(string(eng), rawLine); ok {
-			if srv.circuitBreaker != nil {
-				srv.circuitBreaker.RecordHandshakeFailure(node, target, errKind)
-			}
-			return
-		}
-		if detail, ok := probe.IsUpstreamDNSJitter(rawLine); ok {
-			telemetry.GetGlobalFlightRecorder().Record(telemetry.EventCategory("DNS_JITTER"), "WARN", detail, 0)
-		}
-	})
-	managedEWMA := make([]string, 0, len(schema.StandardRegions))
-	for _, reg := range schema.StandardRegions {
-		if reg.FallName != "" {
-			managedEWMA = append(managedEWMA, reg.FallName)
-		}
-	}
-	srv.ewmaSched = probe.NewEWMAScheduler(probe.SchedulerConfig{
-		ClashAPIBase:   clashAPIAddr,
-		ClashAPISecret: clashSecret,
-		TickInterval:   15 * time.Second,
-		MaxConcurrency: 4,
-		ManagedGroups:  managedEWMA,
-		FallbackGroups: func() []string {
-			if engMgr.GetActiveEngine() != schema.EngineSingbox {
-				return nil
-			}
-			ir := engMgr.GetIR()
-			var names []string
-			if ir != nil {
-				for _, g := range ir.Groups {
-					if !g.Disabled && strings.EqualFold(g.Type, "fallback") {
-						names = append(names, g.Name)
-					}
-				}
-			}
-			return names
-		},
-		ReadinessCheck: engMgr.IsCoreReady,
-		StartupGrace:   30 * time.Second,
-	}, srv.ewmaMgr, func(ev probe.SwitchEvent) {
-		if srv.switchHistory != nil {
-			srv.switchHistory.Record(ev)
-		}
-		plainReason := probe.FormatPlainSwitchReason(ev.Reason, ev.Emergency, ev)
-		srv.logBuffer.Add("INFO", "EWMA", fmt.Sprintf("微秒闭环选路: 组 [%s] 节点自适应切换: %s -> %s (原因: %s, 紧急: %v)", ev.Group, ev.FromNode, ev.ToNode, plainReason, ev.Emergency))
-		// Other groups may still use this fallback member.
-		if ev.PriorityFallback {
-			return
-		}
-		if srv.staleFlowKiller != nil && ev.FromNode != "" {
-			killed, kErr := srv.staleFlowKiller.KillNodeConnections(context.Background(), ev.FromNode)
-			if kErr != nil {
-				log.Printf("⚠️ [StaleKiller] 节点漂移清理旧节点 [%s] 连接失败: %v", ev.FromNode, kErr)
-				srv.logBuffer.Add("WARN", "StaleKiller", fmt.Sprintf("节点漂移清理旧节点 [%s] 连接失败: %v", ev.FromNode, kErr))
-			} else if killed > 0 {
-				srv.logBuffer.Add("INFO", "StaleKiller", fmt.Sprintf("节点漂移精准清道夫: 清理旧节点 [%s] 僵尸会话 %d 条 (0误伤其它节点与直连)", ev.FromNode, killed))
-			}
-		} else if ev.Emergency && srv.wanHealer != nil {
-			if fErr := srv.wanHealer.FlushStaleConnections(context.Background(), fmt.Sprintf("EWMA紧急熔断切换 [%s]", ev.Group)); fErr != nil {
-				log.Printf("⚠️ [WAN_HEALER] EWMA紧急熔断冲刷陈旧连接失败: %v", fErr)
-				srv.logBuffer.Add("WARN", "WAN_HEALER", fmt.Sprintf("EWMA紧急熔断冲刷陈旧连接失败: %v", fErr))
-			}
-		}
-	})
-	srv.ewmaSched.SetCircuitBreaker(srv.circuitBreaker)
 	srv.coordinator = NewRuntimeCoordinator(srv.engMgr, srv.rosMgr, srv.ewmaSched)
 	srv.upstreamReg = upstream.NewRegistry(4, 30*time.Second)
 	srv.registerDefaultUpstreamProviders()
-	srv.failOpenCtrl = dataplane.NewFailOpenController(func(state dataplane.FailOpenState, reason string) {
-		if state == dataplane.FailOpenActive {
-			srv.logBuffer.Add("WARN", "FAIL_OPEN", fmt.Sprintf("已启用 IPv4 标记旁路: %s（DNS 与缓存 Fake-IP 的可用性未保证）", reason))
-		} else {
-			srv.logBuffer.Add("INFO", "FAIL_OPEN", fmt.Sprintf("✅ 代理引擎恢复健康，已切回正常加速: %s", reason))
-		}
-	})
-	engMgr.SetFaultCallbacks(
-		func(reason string) {
-			if srv.failOpenCtrl != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer cancel()
-				fakeIPRange := ""
-				if currentIR := srv.engMgr.GetIR(); currentIR != nil {
-					fakeIPRange = currentIR.DNS.FakeIPRange
-				}
-				if err := srv.failOpenCtrl.TriggerFailOpen(ctx, reason, fakeIPRange); err != nil {
-					srv.logBuffer.Add("ERROR", "FAIL_OPEN", fmt.Sprintf("故障旁路未启用: %v", err))
-				}
-			}
-		},
-		func(active schema.EngineType, detail string) {
-			srv.logBuffer.Add("WARN", "WATCHDOG", fmt.Sprintf("⚠️ 引擎 %s 上游节点链路异常（内核与国内直连正常），交由 EWMA/熔断调度处理: %s", active, detail))
-		},
-	)
 	return srv, nil
 }
 
