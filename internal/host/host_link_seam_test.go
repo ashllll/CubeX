@@ -26,6 +26,7 @@ type seamFakeAdapter struct {
 	rollbackErr  error
 	escapeLogs   []string
 	escapeErr    error
+	lastApplyReq HostLinkRequest
 }
 
 func (a *seamFakeAdapter) Platform() string { return a.platform }
@@ -47,6 +48,7 @@ func (a *seamFakeAdapter) Probe(_ context.Context, req HostLinkRequest, deps Hos
 }
 func (a *seamFakeAdapter) Apply(_ context.Context, req HostLinkRequest, deps HostLinkDeps) (*FirewallResult, error) {
 	a.record("apply")
+	a.lastApplyReq = req
 	if a.applyErr != nil {
 		return nil, a.applyErr
 	}
@@ -210,6 +212,9 @@ func TestHostLinkSeamAutoSetupAndLocalBaselineIsolation(t *testing.T) {
 	}
 	if got := strings.Join(calls, ","); got != "ikuai:probe,ikuai:apply" {
 		t.Fatalf("unexpected auto setup calls: %s", got)
+	}
+	if ik.lastApplyReq.Mode != "permissive" || !ik.lastApplyReq.EnablePenetration {
+		t.Fatalf("auto setup must request permissive mode with penetration enabled: %+v", ik.lastApplyReq)
 	}
 
 	// RouterOS hook fallback when no host adapter applies.

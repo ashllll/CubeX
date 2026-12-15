@@ -219,3 +219,10 @@ func TestRuntimeNewWiresComposition(t *testing.T) {
 		t.Fatalf("runtime has nil components: %+v", runtime)
 	}
 }
+
+func TestRuntimeNewWithoutCoreDoesNotPanic(t *testing.T) {
+	runtime := New(Config{})
+	if runtime.WANHealer == nil || runtime.StaleFlowKiller == nil || runtime.CircuitBreaker == nil || runtime.EWMAScheduler == nil || runtime.SwitchHistory == nil || runtime.FailOpenCtrl == nil {
+		t.Fatalf("runtime has nil components: %+v", runtime)
+	}
+}

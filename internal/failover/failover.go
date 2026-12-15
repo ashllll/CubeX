@@ -234,11 +234,15 @@ func New(cfg Config) *Runtime {
 	breaker.SetLocalConnectivityCheck(cfg.LocalConnectivityCheck)
 	r.CircuitBreaker = breaker
 	managed := append([]string(nil), cfg.ManagedGroups...)
+	var readiness func() bool
+	if cfg.Core != nil {
+		readiness = cfg.Core.IsCoreReady
+	}
 	r.EWMAScheduler = probe.NewEWMAScheduler(probe.SchedulerConfig{
 		ClashAPIBase: cfg.ClashAPIBase, ClashAPISecret: cfg.ClashAPISecret,
 		TickInterval: 15 * time.Second, MaxConcurrency: 4, ManagedGroups: managed,
 		FallbackGroups: cfg.FallbackGroups,
-		ReadinessCheck: cfg.Core.IsCoreReady, StartupGrace: 30 * time.Second,
+		ReadinessCheck: readiness, StartupGrace: 30 * time.Second,
 	}, cfg.EWMA, handlers.onSwitch)
 	handlers.adapters.Scheduler = r.EWMAScheduler
 	r.EWMAScheduler.SetCircuitBreaker(breaker)

@@ -720,6 +720,8 @@ func (h *HostLink) InspectLinkage(ctx context.Context, req HostLinkRequest) (str
 func (h *HostLink) AutoSetup(ctx context.Context, req HostLinkRequest) (*HostSetupResult, error) {
 	cfg := req.Config
 	cached := h.cachedOrReq(req)
+	req.Mode = "permissive"
+	req.EnablePenetration = true
 	isIKuai := (cached != nil && cached.PlatformID == "ikuai") || cfg.PlatformType == "ikuai"
 	if isIKuai {
 		req.Config = cfg
