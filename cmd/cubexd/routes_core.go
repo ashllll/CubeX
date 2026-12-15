@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/zyeyefyass/CubeX/internal/backup"
-	"github.com/zyeyefyass/CubeX/internal/compiler"
 	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/diagnostics"
 	"github.com/zyeyefyass/CubeX/internal/host"
@@ -884,19 +883,6 @@ func (s *Server) handleUIState(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 }
 
-func normalizeTunStack(raw string) (string, error) {
-	tunNorm := strings.ToLower(strings.TrimSpace(raw))
-	if tunNorm == "" {
-		return "mixed", nil
-	}
-	switch tunNorm {
-	case "system", "gvisor", "mixed":
-		return tunNorm, nil
-	default:
-		return "", fmt.Errorf("TUN 协议栈填写有误，仅支持 system、gvisor 或 mixed")
-	}
-}
-
 func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		ver := s.engMgr.IRVersion()
@@ -910,7 +896,6 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 		}
 		s.configIRCacheMu.Unlock()
 		ir := s.engMgr.GetIR()
-		schema.SyncAllStrategyGroups(ir)
 		data, err := json.Marshal(ir)
 		if err != nil {
 			sendJSONError(w, http.StatusInternalServerError, err.Error())
@@ -944,11 +929,6 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 		if patchReq.Network != nil && strings.TrimSpace(patchReq.Network.TunStack) != "" {
 			rawStack = patchReq.Network.TunStack
 		}
-		tunNorm, err := normalizeTunStack(rawStack)
-		if err != nil {
-			sendJSONError(w, http.StatusBadRequest, err.Error())
-			return
-		}
 		s.subSyncMu.Lock()
 		curIR := s.engMgr.GetIR()
 		if curIR == nil {
@@ -956,19 +936,22 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 			sendJSONError(w, http.StatusInternalServerError, "系统配置尚未初始化")
 			return
 		}
-		curIR.Network.TunStack = tunNorm
+		curIR.Network.TunStack = rawStack
 		curIR.UpdatedAt = time.Now()
-		err = s.engMgr.UpdateIRWithErr(curIR)
+		err := s.applyConfigIR(curIR)
 		s.subSyncMu.Unlock()
 		if err != nil {
+			if msg, ok := configValidationMessage(err); ok {
+				sendJSONError(w, http.StatusBadRequest, msg)
+				return
+			}
 			sendJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		s.syncKernelFastPath(curIR)
 		sendJSON(w, map[string]any{
 			"ok":         true,
 			"status":     "saved",
-			"tun_stack":  tunNorm,
+			"tun_stack":  curIR.Network.TunStack,
 			"updated_at": curIR.UpdatedAt,
 		})
 		return
@@ -980,43 +963,18 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 			sendJSONError(w, http.StatusBadRequest, "配置 JSON 解析失败: "+err.Error())
 			return
 		}
-		if newIR.Network.MixedPort < 1 || newIR.Network.MixedPort > 65535 ||
-			newIR.Network.DNSPort < 1 || newIR.Network.DNSPort > 65535 ||
-			newIR.Network.ClashAPIPort < 1 || newIR.Network.ClashAPIPort > 65535 {
-			sendJSONError(w, http.StatusBadRequest, "端口范围填写有误，请检查后重试")
-			return
-		}
-		newIR.Meta.ActiveEngine = schema.NormalizeEngineType(newIR.Meta.ActiveEngine)
-		if newIR.Meta.ActiveEngine != "" &&
-			newIR.Meta.ActiveEngine != schema.EngineMihomo &&
-			newIR.Meta.ActiveEngine != schema.EngineSingbox {
-			sendJSONError(w, http.StatusBadRequest, "内核类型填写有误，仅支持 sing-box 或 Mihomo")
-			return
-		}
-		tunNorm, err := normalizeTunStack(newIR.Network.TunStack)
-		if err != nil {
-			sendJSONError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		newIR.Network.TunStack = tunNorm
 		newIR.UpdatedAt = time.Now()
-		// 显式保存/切换 profile 时才把档位开关收敛进 quic_policy，避免启动时覆盖用户手选值
-		newIR.ApplyQUICPolicyFromActiveProfile()
 		s.subSyncMu.Lock()
-		if newIR.UserOverrides != nil && s.userOverrideMgr != nil {
-			_ = s.userOverrideMgr.UpdateSpec(compiler.UserOverrideSpec{
-				ForceDirectDomains: newIR.UserOverrides.ForceDirectDomains,
-				ForceProxyDomains:  newIR.UserOverrides.ForceProxyDomains,
-				ForceRejectDomains: newIR.UserOverrides.ForceRejectDomains,
-			})
-		}
-		err = s.engMgr.UpdateIRWithErr(&newIR)
+		err := s.applyConfigIR(&newIR)
 		s.subSyncMu.Unlock()
 		if err != nil {
+			if msg, ok := configValidationMessage(err); ok {
+				sendJSONError(w, http.StatusBadRequest, msg)
+				return
+			}
 			sendJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		s.syncKernelFastPath(&newIR)
 		sendJSON(w, map[string]any{"ok": true, "status": "saved", "updated_at": newIR.UpdatedAt})
 		return
 	}
@@ -1078,21 +1036,22 @@ func (s *Server) handleQUICDegradation(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	enabled = *req.Enabled
-	ir.ApplyQUICPolicyFromActiveProfile()
-	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
-		http.Error(w, "保存配置失败: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	s.syncKernelFastPath(ir)
-	active := s.engMgr.GetActiveEngine()
-	if active == "" {
+	if s.engMgr.GetActiveEngine() == "" {
+		if err := s.applyConfigIR(ir); err != nil {
+			http.Error(w, "保存配置失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 		sendJSON(w, payload("saved"))
 		return
 	}
-	if _, err := s.engMgr.SwitchEngine(active); err != nil {
-		resp := payload("saved_with_warning")
-		resp["warning"] = err.Error()
-		sendJSON(w, resp)
+	if _, err := s.applyConfigIRReload(ir); err != nil {
+		if reloadErr := configApplyReloadCause(err); reloadErr != nil {
+			resp := payload("saved_with_warning")
+			resp["warning"] = reloadErr.Error()
+			sendJSON(w, resp)
+			return
+		}
+		http.Error(w, "保存配置失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	sendJSON(w, payload("applied"))
@@ -1148,22 +1107,17 @@ func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	restoredIR.NormalizeDefaults()
-	schema.SyncAllStrategyGroups(restoredIR)
-	if err := s.engMgr.UpdateIRWithErr(restoredIR); err != nil {
+	if _, err := s.applyConfigIRReload(restoredIR); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
+		if reloadErr := configApplyReloadCause(err); reloadErr != nil {
+			sendJSON(w, map[string]any{"status": "error", "error": "已保存备份，内核加载失败，" + reloadErr.Error()})
+			return
+		}
 		sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
 		return
 	}
-	s.syncKernelFastPath(restoredIR)
 	if s.devMgr != nil {
 		s.devMgr.Reload()
-	}
-	if active := s.engMgr.GetActiveEngine(); active != "" {
-		if _, err := s.engMgr.SwitchEngine(active); err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			sendJSON(w, map[string]any{"status": "error", "error": "已保存备份，内核加载失败，" + err.Error()})
-			return
-		}
 	}
 	sendJSON(w, map[string]any{
 		"status":      "restored",
@@ -1354,7 +1308,7 @@ func (s *Server) handleUpgradeGeoData(w http.ResponseWriter, r *http.Request) {
 		if s.engMgr == nil {
 			return nil
 		}
-		_, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+		_, err := s.reloadActiveEngine()
 		return err
 	}
 	if r.URL.Query().Get("async") == "1" {

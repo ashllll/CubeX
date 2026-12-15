@@ -823,7 +823,7 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 				ForceProxyDomains:  cleanSpec.ForceProxyDomains,
 				ForceRejectDomains: cleanSpec.ForceRejectDomains,
 			}
-			if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			if err := s.applyConfigIR(ir); err != nil {
 				w.WriteHeader(http.StatusInternalServerError)
 				sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
 				return
@@ -838,7 +838,7 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 	}
 	overrideReloadTimer = time.AfterFunc(150*time.Millisecond, func() {
 		if s.engMgr != nil {
-			_, _ = s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+			_, _ = s.reloadActiveEngine()
 			runtime.GC()
 			debug.FreeOSMemory()
 		}

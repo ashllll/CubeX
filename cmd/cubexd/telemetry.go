@@ -1013,7 +1013,7 @@ func (s *Server) SetDeviceMode(ip, mode string) error {
 func (s *Server) TriggerSelfHeal() (string, error) {
 	ir := s.engMgr.GetIR()
 	result := security.AutoRemediateAll(ir)
-	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+	if err := s.applyConfigIR(ir); err != nil {
 		return "", err
 	}
 	cached := s.hostMgr.GetCachedHostInfo()
@@ -1030,7 +1030,7 @@ func (s *Server) TriggerSelfHeal() (string, error) {
 		}
 		result.RemediatedItems = append(result.RemediatedItems, "伴生宿主防火墙放行与回指路由已加固")
 	}
-	if _, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine()); err != nil {
+	if _, err := s.reloadActiveEngine(); err != nil {
 		return "", err
 	}
 	out := fmt.Sprintf("已成功完成 %d 项全链路自愈加固：\n", len(result.RemediatedItems))
