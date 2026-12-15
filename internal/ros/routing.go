@@ -60,7 +60,7 @@ type ApplyResult struct {
 }
 
 // InspectRouting checks whether RouterOS firewall, policy routing, mangle, and DNS redirect are correctly configured.
-func (m *Manager) InspectRouting() (*InspectionReport, error) {
+func (m *routingModule) InspectRouting() (*InspectionReport, error) {
 	rosConnected, rosVersion := m.device.checkROSConnection()
 	rosCfg := m.GetConfig()
 	cubexIP := m.GetOutboundIP()
@@ -812,16 +812,16 @@ func (m *Manager) InspectRouting() (*InspectionReport, error) {
 }
 
 // ApplyRouting automatically configures missing table, route, address-list, mangle, FastTrack, forward, and NAT rules on RouterOS.
-func (m *Manager) ApplyRouting(targetIP string) (*ApplyResult, error) {
-	m.routingMu.Lock()
-	defer m.routingMu.Unlock()
+func (m *routingModule) ApplyRouting(targetIP string) (*ApplyResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if _, err := m.QueryROS("/system/resource"); err != nil {
 		return nil, fmt.Errorf("无法连接或鉴权 RouterOS REST API: %w", err)
 	}
 	return m.applyRoutingLocked(targetIP)
 }
 
-func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
+func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 	if targetIP == "" || net.ParseIP(targetIP) == nil || net.ParseIP(targetIP).To4() == nil {
 		targetIP = m.GetOutboundIP()
 	}
@@ -1275,7 +1275,7 @@ func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
 			res.Actions = append(res.Actions, fmt.Sprintf("已在 Mangle 链首部注入网关 %s PCC 放行规则", targetIP))
 		}
 	}
-		// 5. Ensure RouterOS Native DNS & Subnet-Adaptive DHCP Architecture (网关与DNS留主路由 + 0秒逃生)
+	// 5. Ensure RouterOS Native DNS & Subnet-Adaptive DHCP Architecture (网关与DNS留主路由 + 0秒逃生)
 	// 5a. Set RouterOS DNS servers to targetIP with allow remote requests
 	_, _ = m.PostROS("/ip/dns/set", map[string]any{
 		"allow-remote-requests": "yes",
@@ -1768,7 +1768,7 @@ func isLegacyRoutingMangle(mg map[string]any, extraTableNames ...string) bool {
 }
 
 // CleanRoutingRules cleanly removes Mangle mark-routing and DNS dst-nat hijack rules from RouterOS.
-func (m *Manager) CleanRoutingRules() (*ApplyResult, error) {
+func (m *routingModule) CleanRoutingRules() (*ApplyResult, error) {
 	res := &ApplyResult{
 		Success: true,
 		Actions: make([]string, 0),
@@ -1822,9 +1822,9 @@ func (m *Manager) CleanRoutingRules() (*ApplyResult, error) {
 
 // RemoveBypass cleanly withdraws all CubeX routes, tables, routing rules, firewall/NAT/mangle rules,
 // address lists, IPv6 protections, Netwatch probes, and restores RouterOS DNS/DHCP to backupDNS.
-func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
-	m.routingMu.Lock()
-	defer m.routingMu.Unlock()
+func (m *routingModule) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	rosHost := strings.TrimSpace(m.device.configSnapshot().Host)
 	if rosHost == "" {
 		return nil, fmt.Errorf("RouterOS 主路由未配置，无法执行旁路策略撤回")
@@ -2110,7 +2110,7 @@ func (m *Manager) RemoveBypass(targetIP, backupDNS string) ([]string, error) {
 // purges conflicting Fake-IP routes, and fully reconfigures pristine subnet-wide gateway & DNS architecture.
 // PurgeConflictingFakeIPRoutes scans and removes any static routes for 198.18.0.0/15 or /16
 // that point to an invalid gateway other than targetIP (e.g. stale routes pointing to 10.0.0.2).
-func (m *Manager) PurgeConflictingFakeIPRoutes(targetIP string) int {
+func (m *routingModule) PurgeConflictingFakeIPRoutes(targetIP string) int {
 	if targetIP == "" || net.ParseIP(targetIP) == nil || net.ParseIP(targetIP).To4() == nil {
 		targetIP = m.GetOutboundIP()
 	}
@@ -2151,7 +2151,7 @@ func (m *Manager) PurgeConflictingFakeIPRoutes(targetIP string) int {
 
 // PurgeStaleFakeIPConnections scans and removes lingering Fake-IP (198.18.0.0/15) connections
 // from the RouterOS connection tracking table.
-func (m *Manager) PurgeStaleFakeIPConnections() int {
+func (m *routingModule) PurgeStaleFakeIPConnections() int {
 	if !m.IsConfigured() {
 		return 0
 	}
@@ -2179,9 +2179,9 @@ func (m *Manager) PurgeStaleFakeIPConnections() int {
 	return purged
 }
 
-func (m *Manager) CleanAndReapplyRouting(targetIP string) (*ApplyResult, error) {
-	m.routingMu.Lock()
-	defer m.routingMu.Unlock()
+func (m *routingModule) CleanAndReapplyRouting(targetIP string) (*ApplyResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if _, err := m.QueryROS("/system/resource"); err != nil {
 		return nil, fmt.Errorf("无法连接或鉴权 RouterOS REST API，已中止清理以防策略半残留: %w", err)
 	}
@@ -2287,7 +2287,7 @@ func (m *Manager) CleanAndReapplyRouting(targetIP string) (*ApplyResult, error) 
 }
 
 // GenerateWinBoxScript generates the manual WinBox Terminal command script.
-func (m *Manager) GenerateWinBoxScript(targetIP string) string {
+func (m *routingModule) GenerateWinBoxScript(targetIP string) string {
 	if targetIP == "" {
 		targetIP = m.GetOutboundIP()
 	}
@@ -2353,7 +2353,7 @@ func (m *Manager) GenerateWinBoxScript(targetIP string) string {
 }
 
 // CleanWinBoxScript returns clean-up commands to revert RouterOS to pure direct mode.
-func (m *Manager) CleanWinBoxScript() string {
+func (m *routingModule) CleanWinBoxScript() string {
 	return strings.TrimSpace(`
 # ── 清除 CubeX 策略路由、Mangle 标记、IPv6 防泄露规则与 Netwatch ──
 /tool/netwatch remove [find comment~"CubeX"]
@@ -2415,7 +2415,7 @@ func isCubexManagedIPv6DHCPClient(dc map[string]any) bool {
 	return comment == "CubeX IPv6-PD" || poolName == "CubeX-IPv6-Pool"
 }
 
-func (m *Manager) queryROSIPv6PoolSet() (map[string]bool, bool) {
+func (m *routingModule) queryROSIPv6PoolSet() (map[string]bool, bool) {
 	pools := make(map[string]bool)
 	data, err := m.QueryROS("/ipv6/pool")
 	if err != nil {
@@ -2451,7 +2451,7 @@ func isStaleCubexIPv6Address(a map[string]any, poolSet map[string]bool, poolQuer
 	return false
 }
 
-func (m *Manager) isROSIPv6GloballyDisabled() bool {
+func (m *routingModule) isROSIPv6GloballyDisabled() bool {
 	data, err := m.QueryROS("/ipv6/settings")
 	if err != nil {
 		return false
@@ -2489,7 +2489,7 @@ func isActiveGlobalIPv6Address(a map[string]any) bool {
 // When removeAll is false (reapply/hardening), only invalid/missing-pool addresses and non-bound DHCPv6 clients
 // are removed, preserving any healthy bound client so existing IPv6 connectivity is never interrupted.
 // When removeAll is true (RemoveBypass), all CubeX-managed entries are removed cleanly while leaving user-owned entries intact.
-func (m *Manager) cleanupLegacyCubexIPv6(removeAll bool) (removedAddrs, removedClients, keptBoundClients int) {
+func (m *routingModule) cleanupLegacyCubexIPv6(removeAll bool) (removedAddrs, removedClients, keptBoundClients int) {
 	poolSet, poolQueryOK := m.queryROSIPv6PoolSet()
 	if addrData, err := m.QueryROS("/ipv6/address"); err == nil {
 		var addrList []map[string]any
@@ -2537,7 +2537,7 @@ func (m *Manager) cleanupLegacyCubexIPv6(removeAll bool) (removedAddrs, removedC
 
 // SetupIPv6DualStack applies zero-intrusion IPv6 anti-DNS-leak hardening on RouterOS without altering
 // the router's own WAN DHCPv6-PD clients, IPv6 pools, LAN addresses, or global disable-ipv6 switch.
-func (m *Manager) SetupIPv6DualStack(_ string) (*ApplyResult, error) {
+func (m *routingModule) SetupIPv6DualStack(_ string) (*ApplyResult, error) {
 	res := &ApplyResult{
 		Success: true,
 		Actions: make([]string, 0),
@@ -2718,7 +2718,7 @@ func (m *Manager) SetupIPv6DualStack(_ string) (*ApplyResult, error) {
 }
 
 // SetContainerRegistryURL updates the container registry-url on RouterOS via REST API.
-func (m *Manager) SetContainerRegistryURL(mirrorURL string) error {
+func (m *routingModule) SetContainerRegistryURL(mirrorURL string) error {
 	mirrorURL = strings.TrimSpace(mirrorURL)
 	if mirrorURL == "" {
 		return fmt.Errorf("registry URL cannot be empty")
@@ -2730,7 +2730,7 @@ func (m *Manager) SetContainerRegistryURL(mirrorURL string) error {
 }
 
 // GetContainerRegistryURL retrieves the current container registry-url from RouterOS via REST API.
-func (m *Manager) GetContainerRegistryURL() (string, error) {
+func (m *routingModule) GetContainerRegistryURL() (string, error) {
 	data, err := m.GetROS("/container/config")
 	if err != nil {
 		return "", err
@@ -2751,7 +2751,7 @@ func (m *Manager) GetContainerRegistryURL() (string, error) {
 }
 
 // setROSDNSServers updates /ip/dns servers via PATCH with POST /ip/dns/set fallback for RouterOS v7 compatibility.
-func (m *Manager) setROSDNSServers(servers string) error {
+func (m *routingModule) setROSDNSServers(servers string) error {
 	payload := map[string]any{"servers": servers}
 	if err := m.PatchROS("/ip/dns", payload); err != nil {
 		if _, pErr := m.PostROS("/ip/dns/set", payload); pErr != nil {
@@ -2762,7 +2762,7 @@ func (m *Manager) setROSDNSServers(servers string) error {
 }
 
 // TriggerPreShutdownFailover immediately disables DNS hijack and Fake-IP route on RouterOS before CubeX shuts down.
-func (m *Manager) TriggerPreShutdownFailover() error {
+func (m *routingModule) TriggerPreShutdownFailover() error {
 	var firstErr error
 	recordErr := func(e error) {
 		if e != nil && firstErr == nil {
@@ -2819,7 +2819,7 @@ func (m *Manager) TriggerPreShutdownFailover() error {
 
 // RestoreRulesAfterBoot ensures that DNS hijack NAT rules and Fake-IP static route on RouterOS
 // are re-enabled (disabled: false) when CubeX starts up.
-func (m *Manager) RestoreRulesAfterBoot() error {
+func (m *routingModule) RestoreRulesAfterBoot() error {
 	if !m.IsConfigured() {
 		return nil
 	}
@@ -2875,7 +2875,7 @@ func (m *Manager) RestoreRulesAfterBoot() error {
 
 // EnsureFakeIPRoute verifies that the static route 198.18.0.0/15 pointing to targetIP exists on RouterOS.
 // If missing or inactive, it re-creates or re-enables it immediately and returns true (restored).
-func (m *Manager) EnsureFakeIPRoute(targetIP string) bool {
+func (m *routingModule) EnsureFakeIPRoute(targetIP string) bool {
 	if !m.IsConfigured() {
 		return false
 	}
@@ -2931,7 +2931,7 @@ func (m *Manager) EnsureFakeIPRoute(targetIP string) bool {
 }
 
 // AdaptHostMemoryWatermark dynamically configures Go runtime memory limit based on host RAM.
-func (m *Manager) AdaptHostMemoryWatermark() {
+func (m *routingModule) AdaptHostMemoryWatermark() {
 	data, err := m.QueryROS("/system/resource")
 	if err != nil {
 		return
@@ -2960,7 +2960,7 @@ func (m *Manager) AdaptHostMemoryWatermark() {
 // EnsureBridgeDAIProtection inspects RouterOS 7.25+ Bridge Dynamic ARP Inspection (DAI) and IP Source Guard.
 // It ensures veth-cubex port has trusted=true and trusted-arp=true,
 // completely preventing RouterOS 7.25 bridge from dropping Fake-IP and transparent proxy traffic.
-func (m *Manager) EnsureBridgeDAIProtection(targetIP string) (bool, string) {
+func (m *routingModule) EnsureBridgeDAIProtection(targetIP string) (bool, string) {
 	if targetIP == "" || net.ParseIP(targetIP) == nil || net.ParseIP(targetIP).To4() == nil {
 		targetIP = m.GetOutboundIP()
 	}
@@ -3124,7 +3124,7 @@ func escapeROSQuotedString(s string) string {
 // If maintenance is true: it disables the Fake-IP backtrack routes and points RouterOS DNS to fallback DNS,
 // ensuring the entire household has uninterrupted native internet while CubeX is in maintenance.
 // If maintenance is false: it prepares for hot reload (the 2.2s anti-flapping Netwatch absorbs restart).
-func (m *Manager) GracefulDrain(ctx context.Context, maintenance bool) error {
+func (m *routingModule) GracefulDrain(ctx context.Context, maintenance bool) error {
 	cfg := m.device.configSnapshot()
 	host := strings.TrimSpace(cfg.Host)
 	password := cfg.Password
@@ -3182,7 +3182,7 @@ func (m *Manager) GracefulDrain(ctx context.Context, maintenance bool) error {
 }
 
 // NotifyEngineReady restores the Fake-IP backtrack routes and sets RouterOS DNS back to CubeX IP.
-func (m *Manager) NotifyEngineReady(ctx context.Context) error {
+func (m *routingModule) NotifyEngineReady(ctx context.Context) error {
 	cfg := m.device.configSnapshot()
 	host := strings.TrimSpace(cfg.Host)
 	password := cfg.Password

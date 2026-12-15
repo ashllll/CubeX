@@ -1,17 +1,13 @@
 package ros
 
-import (
-	"sync"
+import "github.com/zyeyefyass/CubeX/internal/netutil"
 
-	"github.com/zyeyefyass/CubeX/internal/netutil"
-)
-
-// Manager is the RouterOS facade: routing methods live on Manager, while device
-// runtime state and operations are delegated to deviceRuntime.
+// Manager is the RouterOS facade: device runtime operations live on deviceRuntime
+// and routing lifecycle operations live on routingModule.
 type Manager struct {
-	routingMu sync.Mutex
-	rest      *restTransport
-	device    *deviceRuntime
+	rest    *restTransport
+	device  *deviceRuntime
+	routing *routingModule
 }
 
 // NewManager initialises the RouterOS device runtime and transport facade.
@@ -26,7 +22,7 @@ func NewManager(rootDir string) *Manager {
 	}
 	// Launch background worker for periodic non-blocking version checks
 	netutil.SafeGo("NewManager_213", func() { d.startAsyncVersionWorker() })
-	return &Manager{rest: rest, device: d}
+	return &Manager{rest: rest, device: d, routing: newRoutingModule(rest, d)}
 }
 
 // SetPrecheckConfigProvider injects the live IR renderer used before online core upgrades.
@@ -152,7 +148,7 @@ func (m *Manager) buildROSURL(apiPath string) (user, pass, reqURL string, err er
 
 // Raw RouterOS REST transport facade used by routing and hardware policy code.
 func (m *Manager) QueryROS(path string) ([]byte, error) { return m.rest.Get(path, 1024) }
-func (m *Manager) PatchROS(path string, body any) error  { return m.rest.Patch(path, body) }
+func (m *Manager) PatchROS(path string, body any) error { return m.rest.Patch(path, body) }
 func (m *Manager) PutROS(path string, body any) ([]byte, error) {
 	return m.rest.Put(path, body)
 }
