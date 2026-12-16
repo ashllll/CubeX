@@ -26,33 +26,16 @@ func NewOpenWrtController() OpenWrtController {
 	return &openwrtClientAdapter{}
 }
 
-func (a *openwrtClientAdapter) Probe(_ context.Context, cfg openwrt.Config) (*openwrt.SystemInfo, error) {
-	cli := openwrt.NewClient(cfg)
-	return cli.Probe()
+func (a *openwrtClientAdapter) Probe(ctx context.Context, cfg openwrt.Config) (*openwrt.SystemInfo, error) {
+	return host.ProbeOpenWrtDeployLink(ctx, cfg)
 }
 
-func (a *openwrtClientAdapter) ApplySymbiosis(_ context.Context, cfg openwrt.Config, cubexIP string, enableIPv6 bool) ([]string, error) {
-	cli := openwrt.NewClient(cfg)
-	var all []string
-	bypassLogs, err := cli.ApplyBypass(cubexIP)
-	all = append(all, bypassLogs...)
-	if err != nil {
-		return all, err
-	}
-	if fwLogs, fwErr := cli.ApplyFirewall(); fwErr == nil {
-		all = append(all, fwLogs...)
-	}
-	if enableIPv6 {
-		if v6Logs, v6Err := cli.ApplyIPv6Hardening(); v6Err == nil {
-			all = append(all, v6Logs...)
-		}
-	}
-	return all, nil
+func (a *openwrtClientAdapter) ApplySymbiosis(ctx context.Context, cfg openwrt.Config, cubexIP string, enableIPv6 bool) ([]string, error) {
+	return host.ApplyOpenWrtDeployLink(ctx, cfg, cubexIP, enableIPv6)
 }
 
-func (a *openwrtClientAdapter) RemoveSymbiosis(_ context.Context, cfg openwrt.Config, fallbackDNS string) ([]string, error) {
-	cli := openwrt.NewClient(cfg)
-	return cli.RemoveBypass(fallbackDNS)
+func (a *openwrtClientAdapter) RemoveSymbiosis(ctx context.Context, cfg openwrt.Config, fallbackDNS string) ([]string, error) {
+	return host.RemoveOpenWrtDeployLink(ctx, cfg, fallbackDNS)
 }
 
 // OpenWrtDriver 负责 OpenWrt / iStoreOS 底座的 UCI 静态回指、dnsmasq 0 环路与 firewall4 Flow Offloading 豁免编排

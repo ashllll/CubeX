@@ -49,6 +49,7 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"github.com/zyeyefyass/CubeX/internal/perf"
+	"github.com/zyeyefyass/CubeX/internal/probe"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
 
@@ -2784,19 +2785,9 @@ func groupHasUsableAlternative(proxies map[string]clashProxyEntry, candidate, cu
 }
 
 func selectCircuitBreakerFallback(proxies map[string]clashProxyEntry, candidates []string, currentDead string) string {
-	tiers := []func(string) bool{
-		func(c string) bool { return strings.Contains(c, "自动") },
-		func(c string) bool { return strings.Contains(c, "故转") || strings.Contains(c, "容灾") },
-		func(c string) bool { return c == "🌐 国外流量" },
-	}
-	for _, matchTier := range tiers {
-		for _, candidate := range candidates {
-			if matchTier(candidate) && groupHasUsableAlternative(proxies, candidate, currentDead) {
-				return candidate
-			}
-		}
-	}
-	return ""
+	return probe.SelectCircuitBreakerFallback(candidates, func(candidate string) bool {
+		return groupHasUsableAlternative(proxies, candidate, currentDead)
+	})
 }
 
 func (m *Manager) logCircuitHoldOnce(grpName, nodeName, msg string) {

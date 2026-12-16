@@ -382,12 +382,11 @@ func (s *Server) executeCommitConfirmRollback(tx CommitConfirmTx) error {
 	if len(tx.IRSnapshotJSON) > 0 && s.engMgr != nil {
 		var prevIR schema.ConfigIR
 		if err := json.Unmarshal(tx.IRSnapshotJSON, &prevIR); err == nil {
-			if uErr := s.engMgr.UpdateIRWithErr(&prevIR); uErr != nil {
+			if uErr := s.applyConfigIR(&prevIR); uErr != nil {
 				errs = append(errs, "IR还原失败: "+uErr.Error())
 			} else {
-				s.syncKernelFastPath(&prevIR)
 				if prevIR.Meta.ActiveEngine != "" {
-					if _, swErr := s.engMgr.SwitchEngine(prevIR.Meta.ActiveEngine); swErr != nil {
+					if _, swErr := s.reloadEngineTarget(prevIR.Meta.ActiveEngine); swErr != nil {
 						errs = append(errs, "引擎热还原提示: "+swErr.Error())
 					}
 				}

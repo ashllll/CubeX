@@ -734,7 +734,6 @@ func (s *Server) handleSystemBackupImport(w http.ResponseWriter, r *http.Request
 			return
 		}
 		restoredIR.NormalizeDefaults()
-		schema.SyncAllStrategyGroups(&restoredIR)
 		if err := s.UpdateIRAndReload(&restoredIR, 50*time.Millisecond); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			sendJSON(w, map[string]any{"ok": false, "error": "failed to persist restored IR: " + err.Error()})

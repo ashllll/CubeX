@@ -191,15 +191,8 @@ func (s *Server) handleReloadConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ir := s.engMgr.GetIR()
-	schema.SyncAllStrategyGroups(ir)
 	s.syncDevicePoliciesToIR(ir)
-	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
-		return
-	}
-	s.syncKernelFastPath(ir)
-	res, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine())
+	res, err := s.applyConfigIRReload(ir)
 	if err != nil {
 		sendJSON(w, map[string]any{"status": "error", "error": err.Error(), "result": res})
 		return
@@ -366,17 +359,18 @@ func (s *Server) handleEngineMode(w http.ResponseWriter, r *http.Request) {
 		ir.Meta.ProxyPaused = false
 		ir.Meta.PrePauseMode = ir.Meta.ProxyMode
 	}
-	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
-		http.Error(w, "failed to persist mode change: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	s.syncKernelFastPath(ir)
-	active := s.engMgr.GetActiveEngine()
-	if active != "" {
-		if _, err := s.engMgr.SwitchEngine(active); err != nil {
-			sendJSON(w, map[string]any{"status": "saved_with_warning", "mode": ir.Meta.ProxyMode, "proxy_paused": ir.Meta.ProxyPaused, "warning": err.Error()})
+	if s.engMgr.GetActiveEngine() == "" {
+		if err := s.applyConfigIR(ir); err != nil {
+			http.Error(w, "failed to persist mode change: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+	} else if _, err := s.applyConfigIRReload(ir); err != nil {
+		if reloadErr := configApplyReloadCause(err); reloadErr != nil {
+			sendJSON(w, map[string]any{"status": "saved_with_warning", "mode": ir.Meta.ProxyMode, "proxy_paused": ir.Meta.ProxyPaused, "warning": reloadErr.Error()})
+			return
+		}
+		http.Error(w, "failed to persist mode change: "+err.Error(), http.StatusInternalServerError)
+		return
 	}
 	cc := s.armCommitConfirm(r, req.ConfirmMode, "代理模式切换 ("+mode+")", "ir_only", "", prevIRJSON, req.TTLSeconds)
 	resp := map[string]any{"status": "ok", "mode": ir.Meta.ProxyMode, "proxy_paused": ir.Meta.ProxyPaused}
@@ -427,24 +421,25 @@ func (s *Server) handleEnginePause(w http.ResponseWriter, r *http.Request) {
 		ir.Meta.ProxyPaused = false
 		ir.Meta.ProxyMode = restoreMode
 	}
-	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
-		http.Error(w, "failed to persist pause state: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	s.syncKernelFastPath(ir)
-	active := s.engMgr.GetActiveEngine()
-	if active != "" {
-		if _, err := s.engMgr.SwitchEngine(active); err != nil {
+	if s.engMgr.GetActiveEngine() == "" {
+		if err := s.applyConfigIR(ir); err != nil {
+			http.Error(w, "failed to persist pause state: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+	} else if _, err := s.applyConfigIRReload(ir); err != nil {
+		if reloadErr := configApplyReloadCause(err); reloadErr != nil {
 			sendJSON(w, map[string]any{
 				"ok":             true,
 				"status":         "saved_with_warning",
 				"proxy_paused":   ir.Meta.ProxyPaused,
 				"proxy_mode":     ir.Meta.ProxyMode,
 				"pre_pause_mode": ir.Meta.PrePauseMode,
-				"warning":        err.Error(),
+				"warning":        reloadErr.Error(),
 			})
 			return
 		}
+		http.Error(w, "failed to persist pause state: "+err.Error(), http.StatusInternalServerError)
+		return
 	}
 	if s.logBuffer != nil {
 		if ir.Meta.ProxyPaused {

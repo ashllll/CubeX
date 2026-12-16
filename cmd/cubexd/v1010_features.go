@@ -64,10 +64,10 @@ func (s *Server) applyDevicePolicyAndReload(ip, mac, mode, boundNode string) (bo
 		ir := s.engMgr.GetIR()
 		if ir != nil {
 			s.syncDevicePoliciesToIR(ir)
-			if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+			if err := s.applyConfigIR(ir); err != nil {
 				return false, err
 			}
-			if _, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine()); err != nil {
+			if _, err := s.reloadActiveEngine(); err != nil {
 				reloadErr = err
 				log.Printf("⚠️ [DevicePolicy] 双核热重载失败 (ip=%s mode=%s): %v", ip, normMode, err)
 			} else {
@@ -583,14 +583,14 @@ func (s *Server) handleFamilyScenes(w http.ResponseWriter, r *http.Request) {
 		}
 		s.syncDevicePoliciesToIR(ir)
 	}
-	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+	if err := s.applyConfigIR(ir); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
 		return
 	}
 	reloaded := false
 	var reloadWarn string
-	if _, err := s.engMgr.SwitchEngine(s.engMgr.GetActiveEngine()); err != nil {
+	if _, err := s.reloadActiveEngine(); err != nil {
 		reloadWarn = err.Error()
 		log.Printf("⚠️ [FamilyScenes] 双核热重载警告: %v", err)
 	} else {
