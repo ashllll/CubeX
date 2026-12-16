@@ -34,7 +34,7 @@ func TestSubWriteEndpointsReportPersistenceFailure(t *testing.T) {
 		{"subscription-delete", (*Server).handleSubDelete, `{"id":"sub1"}`},
 		{"node-batch-add", (*Server).handleNodeBatchAdd, `{"items":[{"name":"Added","link":"socks5://192.0.2.2:1080"}]}`},
 		{"node-delete", (*Server).handleNodeDelete, `{"name":"N1"}`},
-		{"group-select", (*Server).handleGroupSelect, `{"group":"Custom","node":"DIRECT"}`},
+		{"group-select", (*Server).handleGroupSelect, `{"group":"🎯 国内流量","node":"DIRECT"}`},
 		{"minimal-groups", (*Server).handleMinimalGroupsToggle, `{"minimal_groups":true}`},
 		{"custom-group-add", (*Server).handleCustomGroupAdd, `{"name":"AddedGroup","proxies":["DIRECT"]}`},
 		{"custom-group-delete", (*Server).handleCustomGroupDelete, `{"name":"Custom"}`},

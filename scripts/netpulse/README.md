@@ -5,7 +5,7 @@
 ## 文件说明
 
 - `pulse.py`：只读网关探测（Linux 网络计数器、网关/公网 ICMP、DNS、CubeX 数据面、直连/代理 HTTPS、可选局域网模型接口）；通知发送到 stdout 或通过 `netdoctor.send_iphone` 走既有 ServerChan → Bark 单通道。
-- `netdoctor.py`：持久故障诊断与受限自动修复（复用同一通知通道与 `serverchan.key`）。
+- `netdoctor.py`：只读故障诊断与手机通知（复用同一通知通道与 `serverchan.key`）。
 - `user_inventory.py`：收集 systemd 用户实例失败单元快照。
 - `systemd/rp5-{netpulse.service,netdoctor.service,netdoctor-users.service,netdoctor.timer}`：Pi 生产单元模板；通用网关仍可使用 `cubex-netpulse.service`。
 - `test_pulse.py`、`test_monitor_sync.py`：离线单元/属性测试。
@@ -18,7 +18,7 @@
 
 ## 运行条件
 
-适用于双栈 Linux 网关，需要 Python 3.11 及以上版本、`/usr/bin/ping`、`/usr/bin/dig`、可读的 `/proc` 网络计数器和连接跟踪统计。服务用户需要能使用无特权 ICMP。脚本不会切换节点、重启服务或修改路由；`netdoctor.py` 受限修复仅在维护锁与严格复测条件下触发 Mihomo 自动组健康检测。
+适用于双栈 Linux 网关，需要 Python 3.11 及以上版本、`/usr/bin/ping`、`/usr/bin/dig`、可读的 `/proc` 网络计数器和连接跟踪统计。服务用户需要能使用无特权 ICMP。脚本不会切换节点、重启服务、修改路由或触发自动修复；`netdoctor.py` 只发送只读诊断通知。
 
 脚本按本机 CubeX API `127.0.0.1:2026`、混合代理 `127.0.0.1:7890` 和 `cubex-tun` 接口检查。DNS 哨兵 `health.cubex.local` 应返回 `127.0.20.26`，直连域名应返回公网地址，代理域名应返回 `198.18.0.0/15` 内的 Fake-IP。
 
