@@ -298,7 +298,9 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		}
 		SortNodeNamesByHealthAndQuality(concreteNodes, ir.Proxies)
 		overseasMembers := append([]string(nil), concreteNodes...)
-		overseasMembers = append(overseasMembers, "DIRECT")
+		if len(overseasMembers) == 0 {
+			overseasMembers = []string{"DIRECT"}
+		}
 		domesticGrp := StrategyGroup{
 			Name:     "🎯 国内流量",
 			Type:     "select",
@@ -310,47 +312,33 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		if eg, ok := existingMap["🎯 国内流量"]; ok && eg.Now != "" && containsString(domesticGrp.Proxies, eg.Now) {
 			domesticGrp.Now = eg.Now
 		}
-		overseasNow := "DIRECT"
-		for _, m := range overseasMembers {
-			if m != "DIRECT" {
-				overseasNow = m
-				break
-			}
-		}
-		if eg, ok := existingMap["🌐 国外流量"]; ok && eg.Now != "" && containsString(overseasMembers, eg.Now) && !(eg.Now == "DIRECT" && len(concreteNodes) > 0) {
-			overseasNow = eg.Now
-		}
 		overseasGrp := StrategyGroup{
 			Name:     "🌐 国外流量",
-			Type:     "select",
+			Type:     "urltest",
 			Proxies:  overseasMembers,
-			Now:      overseasNow,
+			URL:      "https://www.gstatic.com/generate_204",
+			Interval: 300,
+			Policy:   "auto",
 			Category: "business",
 			Icon:     "globe",
 		}
-		catchAllMembers := make([]string, 0, len(concreteNodes)+2)
-		catchAllMembers = append(catchAllMembers, "🌐 国外流量")
-		catchAllMembers = append(catchAllMembers, concreteNodes...)
-		catchAllMembers = append(catchAllMembers, "DIRECT")
-		catchAllNow := "🌐 国外流量"
-		if eg, ok := existingMap["🐟 漏网之鱼"]; ok && eg.Now != "" && containsString(catchAllMembers, eg.Now) && !(eg.Now == "DIRECT" && len(concreteNodes) > 0) {
-			catchAllNow = eg.Now
-		}
 		catchAllGrp := StrategyGroup{
 			Name:     "🐟 漏网之鱼",
-			Type:     "select",
-			Proxies:  catchAllMembers,
-			Now:      catchAllNow,
+			Type:     "urltest",
+			Proxies:  []string{"🌐 国外流量"},
+			URL:      "https://www.gstatic.com/generate_204",
+			Interval: 300,
+			Policy:   "auto",
 			Category: "business",
 			Icon:     "fish",
 		}
 		// Keep automatic routes across subscription updates without racing DIRECT against proxies.
-		if g := existingMap[overseasGrp.Name]; g.Type == "urltest" {
-			g.Proxies, g.Now = concreteNodes, ""
+		if g := existingMap[overseasGrp.Name]; g.Type == "urltest" || g.Type == "url-test" {
+			g.Type, g.Policy, g.Proxies, g.Now = "urltest", "auto", overseasMembers, ""
 			overseasGrp = g
 		}
-		if g := existingMap[catchAllGrp.Name]; g.Type == "urltest" {
-			g.Proxies, g.Now = []string{overseasGrp.Name}, ""
+		if g := existingMap[catchAllGrp.Name]; g.Type == "urltest" || g.Type == "url-test" {
+			g.Type, g.Policy, g.Proxies, g.Now = "urltest", "auto", []string{overseasGrp.Name}, ""
 			catchAllGrp = g
 		}
 		newGroups = append(newGroups, domesticGrp, overseasGrp, catchAllGrp)
@@ -491,7 +479,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 	}
 	SortNodeNamesByHealthAndQuality(concreteNodes, ir.Proxies)
 	allRegionalCandidateProxies = append(allRegionalCandidateProxies, concreteNodes...)
-	allRegionalCandidateProxies = append(allRegionalCandidateProxies, "DIRECT")
 	groupContainsHKOrMO := func(groupName string) bool {
 		members, ok := regionGroupMembers[groupName]
 		if !ok {
@@ -559,80 +546,31 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 				candidates = aiCandidates
 			}
 		}
-		hasNativeNodes := func(groupName string) bool {
-			if groupName == "" || groupName == "DIRECT" || groupName == "REJECT" || groupName == "block" {
-				return false
-			}
-			for _, reg := range StandardRegions {
-				if reg.AutoName == groupName || reg.FallName == groupName || reg.DisasterName == groupName {
-					return len(regionNodes[reg.ID]) > 0
-				}
-			}
-			return true
-		}
-		pickPreferredDefault := func(prefs []string) string {
-			// Pass 1: strictly choose preferred regional auto group that owns real native nodes
-			for _, pref := range prefs {
-				if containsString(candidates, pref) && hasNativeNodes(pref) {
-					return pref
-				}
-			}
-			// Pass 2: pick any candidate with real non-DIRECT nodes (covers custom/other/single nodes)
-			for _, c := range candidates {
-				if c == "DIRECT" || c == "REJECT" || c == "block" {
-					continue
-				}
-				if hasNativeNodes(c) {
-					return c
-				}
-			}
-			// Pass 3: only when zero real nodes exist anywhere, fall back to first preferred candidate
-			for _, pref := range prefs {
-				if containsString(candidates, pref) {
-					return pref
-				}
-			}
-			return candidates[0]
-		}
-		defaultNow := candidates[0]
-		if bg.Name == "Apple 服务" || bg.Name == "Microsoft" || bg.Name == "🎯 国内流量" {
-			defaultNow = "DIRECT"
-		} else if bg.Name == "AI" || bg.Name == "Gemini & Antigravity" {
-			// Prioritize low-latency Asia-Pacific AI-unlocked regions first (SG -> JP -> TW -> US -> CUSTOM -> OTHERS)
-			defaultNow = pickPreferredDefault([]string{"🇸🇬 新加坡自动", "🇯🇵 日本自动", "🇹🇼 台湾自动", "🇺🇸 美国自动", "🏠 自建自动", "🌐 其它自动"})
-		} else if bg.Name == "YouTube" || bg.Name == "Netflix & 流媒体" || bg.Name == "Google" {
-			defaultNow = pickPreferredDefault([]string{"🇯🇵 日本自动", "🇭🇰 香港自动", "🇸🇬 新加坡自动", "🇹🇼 台湾自动", "🇺🇸 美国自动", "🏠 自建自动", "🌐 其它自动"})
-		} else {
-			// All other foreign groups (🌐 国外流量, 🐟 漏网之鱼, Telegram, Twitter, GitHub, etc.)
-			defaultNow = pickPreferredDefault([]string{"🇭🇰 香港自动", "🇯🇵 日本自动", "🇸🇬 新加坡自动", "🇹🇼 台湾自动", "🇺🇸 美国自动", "🏠 自建自动", "🌐 其它自动"})
+		toDirect := bg.Name == "🎯 国内流量"
+		if toDirect {
+			candidates = append(candidates, "DIRECT")
 		}
 		bizGrp := StrategyGroup{
 			Name:     bg.Name,
-			Type:     "select",
+			Type:     "urltest",
 			Proxies:  candidates,
-			Now:      defaultNow,
+			URL:      "https://www.gstatic.com/generate_204",
+			Interval: 300,
+			Policy:   "auto",
 			Category: "business",
 			Icon:     bg.Icon,
 			IsCustom: false,
+		}
+		if toDirect {
+			bizGrp.Type, bizGrp.Now, bizGrp.URL, bizGrp.Interval, bizGrp.Policy = "select", "DIRECT", "", 0, ""
 		}
 		validCandidateMap := make(map[string]bool)
 		for _, c := range candidates {
 			validCandidateMap[c] = true
 		}
 		if eg, exists := existingMap[bg.Name]; exists {
-			if eg.Now != "" && containsString(candidates, eg.Now) && !isTagDisabled(eg.Now) && !IsInformationalOrInvalidNode(eg.Now) {
-				if eg.Now == "DIRECT" && bg.Name != "Apple 服务" && bg.Name != "Microsoft" && bg.Name != "🎯 国内流量" {
-					bizGrp.Now = defaultNow
-				} else if (bg.Name == "AI" || bg.Name == "Gemini & Antigravity") && (eg.Now == "🇭🇰 香港自动" || eg.Now == "🇭🇰 香港故转" || eg.Now == "🇭🇰 香港容灾") {
-					bizGrp.Now = defaultNow
-				} else if !hasNativeNodes(eg.Now) && bg.Name != "Apple 服务" && bg.Name != "Microsoft" && bg.Name != "🎯 国内流量" {
-					// Self-healing: if selected region has no native nodes, automatically adopt defaultNow (the region with healthy nodes)
-					bizGrp.Now = defaultNow
-				} else {
-					bizGrp.Now = eg.Now
-				}
-			} else {
-				bizGrp.Now = defaultNow
+			if toDirect && eg.Now != "" && containsString(candidates, eg.Now) && !isTagDisabled(eg.Now) && !IsInformationalOrInvalidNode(eg.Now) {
+				bizGrp.Now = eg.Now
 			}
 			if len(eg.Proxies) > 0 {
 				bizGrp.Proxies = mergeProxiesFiltered(validCandidateMap, candidates, eg.Proxies)
@@ -640,13 +578,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		} else if bg.Name == "AI" || bg.Name == "Gemini & Antigravity" {
 			for _, oldName := range []string{"OpenAI & AI", "OpenAI / Claude", "OpenAI", "ChatGPT"} {
 				if eg, ok := existingMap[oldName]; ok {
-					if eg.Now != "" && containsString(candidates, eg.Now) {
-						if eg.Now == "DIRECT" {
-							bizGrp.Now = defaultNow
-						} else {
-							bizGrp.Now = eg.Now
-						}
-					}
 					if len(eg.Proxies) > 0 {
 						bizGrp.Proxies = mergeProxiesUnique(candidates, eg.Proxies)
 					}
@@ -728,13 +659,17 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 	ir.Groups = newGroups
 }
 
-// normalizeURLTestGroups makes every URLTest group core-managed with minimum latency tolerance,
-// including legacy groups created before Policy was recorded by the UI.
+// normalizeURLTestGroups enforces minimum-latency automatic switching for every group except
+// the direct group, and keeps DIRECT from racing proxy nodes inside URLTest pools.
 func normalizeURLTestGroups(groups []StrategyGroup) {
 	for i := range groups {
 		g := &groups[i]
 		if g.Type == "url-test" {
 			g.Type = "urltest"
+		}
+		if g.Name != "🎯 国内流量" && g.Type == "select" {
+			g.Type = "urltest"
+			g.Policy = "auto"
 		}
 		if g.Type != "urltest" {
 			continue
@@ -742,6 +677,15 @@ func normalizeURLTestGroups(groups []StrategyGroup) {
 		g.Now = ""
 		if g.Policy == "" {
 			g.Policy = "auto"
+		}
+		proxies := make([]string, 0, len(g.Proxies))
+		for _, member := range g.Proxies {
+			if member != "DIRECT" {
+				proxies = append(proxies, member)
+			}
+		}
+		if len(proxies) > 0 {
+			g.Proxies = proxies
 		}
 	}
 }

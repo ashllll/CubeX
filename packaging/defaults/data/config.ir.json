@@ -447,7 +447,7 @@
     },
     {
       "name": "🌐 国外流量",
-      "type": "select",
+      "type": "urltest",
       "proxies": [
         "🇭🇰 香港自动",
         "🇭🇰 香港故转",
@@ -464,16 +464,17 @@
         "🏠 自建自动",
         "🏠 自建故转",
         "🌐 其它自动",
-        "🌐 其它故转",
-        "DIRECT"
+        "🌐 其它故转"
       ],
-      "now": "🇭🇰 香港自动",
       "icon": "globe",
-      "category": "business"
+      "category": "business",
+      "policy": "auto",
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": 300
     },
     {
       "name": "AI",
-      "type": "select",
+      "type": "urltest",
       "proxies": [
         "🇸🇬 新加坡自动",
         "🇯🇵 日本自动",
@@ -490,13 +491,15 @@
         "🌐 其它自动",
         "🌐 其它故转"
       ],
-      "now": "🇸🇬 新加坡自动",
       "icon": "openai",
-      "category": "business"
+      "category": "business",
+      "policy": "auto",
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": 300
     },
     {
-      "name": "Gemini \u0026 Antigravity",
-      "type": "select",
+      "name": "Gemini & Antigravity",
+      "type": "urltest",
       "proxies": [
         "🇸🇬 新加坡自动",
         "🇯🇵 日本自动",
@@ -513,13 +516,15 @@
         "🌐 其它自动",
         "🌐 其它故转"
       ],
-      "now": "🇸🇬 新加坡自动",
       "icon": "google",
-      "category": "business"
+      "category": "business",
+      "policy": "auto",
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": 300
     },
     {
       "name": "YouTube",
-      "type": "select",
+      "type": "urltest",
       "proxies": [
         "🇭🇰 香港自动",
         "🇭🇰 香港故转",
@@ -536,16 +541,17 @@
         "🏠 自建自动",
         "🏠 自建故转",
         "🌐 其它自动",
-        "🌐 其它故转",
-        "DIRECT"
+        "🌐 其它故转"
       ],
-      "now": "🇯🇵 日本自动",
       "icon": "youtube",
-      "category": "business"
+      "category": "business",
+      "policy": "auto",
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": 300
     },
     {
       "name": "Google",
-      "type": "select",
+      "type": "urltest",
       "proxies": [
         "🇭🇰 香港自动",
         "🇭🇰 香港故转",
@@ -562,16 +568,17 @@
         "🏠 自建自动",
         "🏠 自建故转",
         "🌐 其它自动",
-        "🌐 其它故转",
-        "DIRECT"
+        "🌐 其它故转"
       ],
-      "now": "🇯🇵 日本自动",
       "icon": "google",
-      "category": "business"
+      "category": "business",
+      "policy": "auto",
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": 300
     },
     {
-      "name": "GitHub \u0026 Docker",
-      "type": "select",
+      "name": "GitHub & Docker",
+      "type": "urltest",
       "proxies": [
         "🇭🇰 香港自动",
         "🇭🇰 香港故转",
@@ -588,16 +595,17 @@
         "🏠 自建自动",
         "🏠 自建故转",
         "🌐 其它自动",
-        "🌐 其它故转",
-        "DIRECT"
+        "🌐 其它故转"
       ],
-      "now": "🇭🇰 香港自动",
       "icon": "github",
-      "category": "business"
+      "category": "business",
+      "policy": "auto",
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": 300
     },
     {
       "name": "Telegram",
-      "type": "select",
+      "type": "urltest",
       "proxies": [
         "🇭🇰 香港自动",
         "🇭🇰 香港故转",
@@ -614,16 +622,17 @@
         "🏠 自建自动",
         "🏠 自建故转",
         "🌐 其它自动",
-        "🌐 其它故转",
-        "DIRECT"
+        "🌐 其它故转"
       ],
-      "now": "🇭🇰 香港自动",
       "icon": "telegram",
-      "category": "business"
+      "category": "business",
+      "policy": "auto",
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": 300
     },
     {
       "name": "Twitter (X)",
-      "type": "select",
+      "type": "urltest",
       "proxies": [
         "🇭🇰 香港自动",
         "🇭🇰 香港故转",
@@ -640,16 +649,17 @@
         "🏠 自建自动",
         "🏠 自建故转",
         "🌐 其它自动",
-        "🌐 其它故转",
-        "DIRECT"
+        "🌐 其它故转"
       ],
-      "now": "🇭🇰 香港自动",
       "icon": "twitter",
-      "category": "business"
+      "category": "business",
+      "policy": "auto",
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": 300
     },
     {
-      "name": "Netflix \u0026 流媒体",
-      "type": "select",
+      "name": "Netflix & 流媒体",
+      "type": "urltest",
       "proxies": [
         "🇭🇰 香港自动",
         "🇭🇰 香港故转",
@@ -666,16 +676,17 @@
         "🏠 自建自动",
         "🏠 自建故转",
         "🌐 其它自动",
-        "🌐 其它故转",
-        "DIRECT"
+        "🌐 其它故转"
       ],
-      "now": "🇯🇵 日本自动",
       "icon": "netflix",
-      "category": "business"
+      "category": "business",
+      "policy": "auto",
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": 300
     },
     {
       "name": "Apple 服务",
-      "type": "select",
+      "type": "urltest",
       "proxies": [
         "🇭🇰 香港自动",
         "🇭🇰 香港故转",
@@ -692,16 +703,17 @@
         "🏠 自建自动",
         "🏠 自建故转",
         "🌐 其它自动",
-        "🌐 其它故转",
-        "DIRECT"
+        "🌐 其它故转"
       ],
-      "now": "DIRECT",
       "icon": "apple",
-      "category": "business"
+      "category": "business",
+      "policy": "auto",
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": 300
     },
     {
       "name": "Microsoft",
-      "type": "select",
+      "type": "urltest",
       "proxies": [
         "🇭🇰 香港自动",
         "🇭🇰 香港故转",
@@ -718,16 +730,17 @@
         "🏠 自建自动",
         "🏠 自建故转",
         "🌐 其它自动",
-        "🌐 其它故转",
-        "DIRECT"
+        "🌐 其它故转"
       ],
-      "now": "DIRECT",
       "icon": "microsoft",
-      "category": "business"
+      "category": "business",
+      "policy": "auto",
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": 300
     },
     {
       "name": "Spotify",
-      "type": "select",
+      "type": "urltest",
       "proxies": [
         "🇭🇰 香港自动",
         "🇭🇰 香港故转",
@@ -744,16 +757,17 @@
         "🏠 自建自动",
         "🏠 自建故转",
         "🌐 其它自动",
-        "🌐 其它故转",
-        "DIRECT"
+        "🌐 其它故转"
       ],
-      "now": "🇭🇰 香港自动",
       "icon": "spotify",
-      "category": "business"
+      "category": "business",
+      "policy": "auto",
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": 300
     },
     {
       "name": "Steam 游戏",
-      "type": "select",
+      "type": "urltest",
       "proxies": [
         "🇭🇰 香港自动",
         "🇭🇰 香港故转",
@@ -770,16 +784,17 @@
         "🏠 自建自动",
         "🏠 自建故转",
         "🌐 其它自动",
-        "🌐 其它故转",
-        "DIRECT"
+        "🌐 其它故转"
       ],
-      "now": "🇭🇰 香港自动",
       "icon": "steam",
-      "category": "business"
+      "category": "business",
+      "policy": "auto",
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": 300
     },
     {
       "name": "🐟 漏网之鱼",
-      "type": "select",
+      "type": "urltest",
       "proxies": [
         "🇭🇰 香港自动",
         "🇭🇰 香港故转",
@@ -796,12 +811,13 @@
         "🏠 自建自动",
         "🏠 自建故转",
         "🌐 其它自动",
-        "🌐 其它故转",
-        "DIRECT"
+        "🌐 其它故转"
       ],
-      "now": "🇭🇰 香港自动",
       "icon": "fish",
-      "category": "business"
+      "category": "business",
+      "policy": "auto",
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": 300
     }
   ],
   "rules": [

@@ -1,7 +1,10 @@
 package schema
 
 import (
+	"fmt"
+	"reflect"
 	"testing"
+	"testing/quick"
 )
 
 func TestRegionAndBusinessGroupsSync(t *testing.T) {
@@ -205,9 +208,9 @@ func TestDisabledSubscriptionExclusion(t *testing.T) {
 		t.Fatalf("Gemini & Antigravity group not found")
 	}
 
-	// Now should have fallen back away from the disabled node
-	if geminiGroup.Now == "[极速云] 🇯🇵 日本02" {
-		t.Errorf("expected Now to fall back from disabled sub node, but got %s", geminiGroup.Now)
+	// Auto groups clear the selected node and never surface disabled nodes.
+	if geminiGroup.Type != "urltest" || geminiGroup.Policy != "auto" || geminiGroup.Now != "" {
+		t.Errorf("expected Gemini group auto-switch, got type=%s policy=%s now=%s", geminiGroup.Type, geminiGroup.Policy, geminiGroup.Now)
 	}
 
 	// Proxies should not contain any nodes from sub-disabled
@@ -316,8 +319,11 @@ func TestV1013_CustomOnlyAndOthersOnlyDefaultSelection(t *testing.T) {
 		for _, g := range irCustom.Groups {
 			if g.Name == gName {
 				found = true
-				if g.Now != "🏠 自建自动" {
-					t.Fatalf("group %q expected defaultNow=🏠 自建自动 for custom-only setup, got %q", gName, g.Now)
+				if g.Type != "urltest" || g.Policy != "auto" || g.Now != "" {
+					t.Fatalf("group %q expected automatic urltest policy auto with empty Now, got type=%q policy=%q now=%q", gName, g.Type, g.Policy, g.Now)
+				}
+				if containsString(g.Proxies, "DIRECT") {
+					t.Fatalf("group %q must not race DIRECT in automatic pool: %v", gName, g.Proxies)
 				}
 			}
 		}
@@ -344,8 +350,8 @@ func TestV1013_CustomOnlyAndOthersOnlyDefaultSelection(t *testing.T) {
 
 	for _, gName := range []string{"🌐 国外流量", "YouTube", "AI", "🐟 漏网之鱼"} {
 		for _, g := range irOthers.Groups {
-			if g.Name == gName && g.Now != "🌐 其它自动" {
-				t.Fatalf("group %q expected defaultNow=🌐 其它自动 for others-only setup, got %q", gName, g.Now)
+			if g.Name == gName && (g.Type != "urltest" || g.Policy != "auto" || g.Now != "" || containsString(g.Proxies, "DIRECT")) {
+				t.Fatalf("group %q expected automatic urltest without DIRECT for others-only setup, got %+v", gName, g)
 			}
 		}
 	}
@@ -563,5 +569,117 @@ func TestMinimalGroupsKeepURLTestAfterRefresh(t *testing.T) {
 	}
 	if len(rest.Proxies) != 1 || rest.Proxies[0] != abroad.Name || len(video.Proxies) != 1 || video.Proxies[0] != "fast" || video.Now != "" || video.Policy != "auto" {
 		t.Fatalf("wrong fallback or filter: %+v, %+v", rest, video)
+	}
+}
+type autoGroupNormalizationCase struct {
+	Kinds   [12]uint8
+	Members [12]uint8
+}
+
+func autoGroupNormalizationProperty(c autoGroupNormalizationCase) bool {
+	kinds := []string{"select", "url-test", "urltest", "fallback", "loadbalance"}
+	groups := make([]StrategyGroup, 0, len(c.Kinds)+1)
+	for i, rawKind := range c.Kinds {
+		g := StrategyGroup{Name: fmt.Sprintf("g-%d", i), Type: kinds[int(rawKind)%len(kinds)], Now: "stale"}
+		switch c.Members[i] % 4 {
+		case 0:
+			g.Proxies = []string{"DIRECT"}
+		case 1:
+			g.Proxies = []string{"node-a", "DIRECT"}
+		case 2:
+			g.Proxies = []string{"DIRECT", "node-b"}
+		case 3:
+			g.Proxies = []string{"node-a", "node-b"}
+		}
+		groups = append(groups, g)
+	}
+	groups = append(groups, StrategyGroup{Name: "🎯 国内流量", Type: "select", Proxies: []string{"DIRECT"}, Now: "DIRECT"})
+	normalizeURLTestGroups(groups)
+	expected := make([]StrategyGroup, len(groups))
+	for i := range groups {
+		expected[i] = groups[i]
+		expected[i].Proxies = append([]string(nil), groups[i].Proxies...)
+	}
+	normalizeURLTestGroups(groups)
+	if !reflect.DeepEqual(groups, expected) {
+		return false
+	}
+	for _, g := range groups {
+		if g.Name == "🎯 国内流量" {
+			if g.Type != "select" || g.Now != "DIRECT" || !containsString(g.Proxies, "DIRECT") {
+				return false
+			}
+			continue
+		}
+		if g.Type == "select" {
+			return false
+		}
+		if g.Type != "urltest" {
+			continue
+		}
+		if g.Policy != "auto" || g.Now != "" {
+			return false
+		}
+		hasDirect, hasProxy := false, false
+		for _, m := range g.Proxies {
+			if m == "DIRECT" {
+				hasDirect = true
+			} else {
+				hasProxy = true
+			}
+		}
+		if hasDirect && hasProxy {
+			return false
+		}
+	}
+	return true
+}
+
+func TestAutoSwitchGroupNormalizationProperty(t *testing.T) {
+	if err := quick.Check(autoGroupNormalizationProperty, &quick.Config{MaxCount: 200}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSyncAllStrategyGroupsAutoSwitchInvariant(t *testing.T) {
+	cases := []struct {
+		name    string
+		minimal bool
+		proxies []ProxyNode
+	}{
+		{name: "full-default"},
+		{name: "minimal-default", minimal: true},
+		{name: "full-nodes", proxies: []ProxyNode{{Name: "MyVPS-01", Type: "vless", SubID: "custom"}, {Name: "🇭🇰 香港 01", Type: "ss"}}},
+		{name: "minimal-nodes", minimal: true, proxies: []ProxyNode{{Name: "MyVPS-01", Type: "vless", SubID: "custom"}, {Name: "🇭🇰 香港 01", Type: "ss"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ir := NewDefaultIR()
+			ir.Meta.MinimalGroups = tc.minimal
+			ir.Proxies = append(ir.Proxies, tc.proxies...)
+			ir.Groups = append(ir.Groups, StrategyGroup{Name: "custom-select", Type: "select", Proxies: []string{"DIRECT", "MyVPS-01"}, Now: "DIRECT", IsCustom: true})
+			SyncAllStrategyGroups(ir)
+			for _, g := range ir.Groups {
+				if g.Name == "🎯 国内流量" {
+					if g.Type != "select" || g.Now != "DIRECT" || !containsString(g.Proxies, "DIRECT") {
+						t.Fatalf("direct group changed: %+v", g)
+					}
+					continue
+				}
+				if g.Type == "select" {
+					t.Fatalf("non-direct group %q stayed manual: %+v", g.Name, g)
+				}
+				if g.Type == "urltest" {
+					if g.Policy != "auto" || g.Now != "" || (containsString(g.Proxies, "DIRECT") && len(g.Proxies) > 1) {
+						t.Fatalf("auto group %q is not minimum-latency proxy switching: %+v", g.Name, g)
+					}
+				}
+			}
+			before := fmt.Sprintf("%+v", ir.Groups)
+			SyncAllStrategyGroups(ir)
+			if after := fmt.Sprintf("%+v", ir.Groups); after != before {
+				t.Fatalf("SyncAllStrategyGroups is not idempotent\nbefore: %s\nafter: %s", before, after)
+			}
+		})
 	}
 }
