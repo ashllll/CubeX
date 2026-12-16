@@ -21,6 +21,8 @@ DNS_SERVER = os.environ.get("NETPULSE_DNS", "127.0.0.1")
 TCP = "TCP重传"
 TCP_BAD_SAMPLES = 10
 TCP_QUIET_SECONDS = 60
+FAILURE_CONFIRM_SECONDS = 30
+FAILURE_CONFIRM_SAMPLES = 2
 PINGS = {"网关": os.environ.get("NETPULSE_GATEWAY", ""), "公网IPv4甲": "223.5.5.5", "公网IPv4乙": "119.29.29.29",
          "公网IPv6": "2400:3200::1"}
 DNS = {"DNS哨兵": "health.cubex.local", "DNS直连": "www.baidu.com", "DNS代理": "api.openai.com"}
@@ -285,7 +287,14 @@ class Pulse:
         row = self.active.get(name)
         if reason:
             if row:
+                previous_good = row.get("good", 0)
                 row.update(bad=at, reason=reason, count=row["count"]+1, good=0)
+                if name != TCP:
+                    if previous_good or "fail_since" not in row:
+                        row["fail_since"] = at
+                        row["fails"] = 1
+                    else:
+                        row["fails"] = row.get("fails", 0) + 1
                 if name == TCP:
                     if row["count"] == TCP_BAD_SAMPLES:
                         self.state.setdefault("tcp_alert", {"episodes": 0})
@@ -293,10 +302,16 @@ class Pulse:
                 return
             row = self.active[name] = dict(start=at, bad=at, reason=reason, count=1, good=0, group=group,
                                            episodes=self.waiting.get(name, {}).get("episodes", 0)+1)
+            if name != TCP:
+                row.update(notified=False, fails=1, fail_since=at)
         elif not row:
             return
         else:
+            previous_good = row.get("good", 0)
             row["good"] += 1
+            if name != TCP:
+                row["fails"] = 0
+                row.pop("fail_since", None)
             if row["good"] < 2:
                 return
             self.active.pop(name)
@@ -308,6 +323,12 @@ class Pulse:
             alert = self.state.get("tcp_alert")
             if alert and not reason:
                 alert.update(row, episodes=alert["episodes"]+1)
+            return
+        if not row.get("notified", True):
+            if self.waiting.get(name) is row:
+                self.waiting.pop(name, None)
+                if not self.waiting:
+                    self.state.pop("due", None)
             return
         if (not reason and name.startswith("公网") and name.endswith(" ICMP") and row["reason"] == "无回包"
                 and row["count"] == row["episodes"] == 1 and self.waiting.get(name) is row
@@ -351,6 +372,15 @@ class Pulse:
     def prepare(self, now):
         if self.state.get("outbox"):
             return
+        for name, row in self.active.items():
+            if name == TCP or row.get("notified", True):
+                continue
+            if (row.get("fails", 0) >= FAILURE_CONFIRM_SAMPLES
+                    and now - row.get("fail_since", now) >= FAILURE_CONFIRM_SECONDS):
+                row["notified"] = True
+                self.waiting[name] = row
+                self.state["due"] = now
+                self.dirty = True
         alert = self.state.get("tcp_alert")
         if (alert and TCP in self.active and not alert.get("notified")
                 and self.active[TCP]["count"] >= TCP_BAD_SAMPLES):

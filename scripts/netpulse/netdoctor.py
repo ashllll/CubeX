@@ -266,6 +266,8 @@ def check_intervals(state, now, obs, faults):
     for key, event in found.items():
         if key in faults:
             continue
+        if key == "cubex-tun 接口已重建":
+            continue
         if key in state["watch"]:
             state["watch"][key]["good"] = 0
         stamp = datetime.fromtimestamp(event["at"]).strftime("%m-%d %H:%M:%S")
@@ -302,10 +304,11 @@ def record(state, now, obs, faults, inspect):
             if not w.get("good"):
                 w["good"] = 1
                 w["good_at"] = now
-                notice(state, now, "复测首次通过", key + "。等待下一次巡检确认。")
+                w["fails"] = 0
                 continue
             remaining = " 本轮仍异常：" + "、".join(sorted(faults)) if faults else " 本轮其余巡检也已通过。"
-            notice(state, now, "恢复已确认", key + "，连续两次巡检通过。" + summary(obs) + remaining)
+            if w.get("notified", True):
+                notice(state, now, "恢复已确认", key + "，连续两次巡检通过。" + summary(obs) + remaining)
             if w.get("report"):
                 report = next(r for r in reports if r["id"] == w["report"])
                 report.setdefault("recovered", {})[key] = now
@@ -313,14 +316,26 @@ def record(state, now, obs, faults, inspect):
             del watch[key]
             continue
         if not w:
+            w = watch[key] = dict(since=now, samples=0, notified=False, fails=0)
+        else:
+            notified = w.get("notified", True)
+            w["notified"] = notified
+            if w.get("good"):
+                if notified:
+                    notice(state, now, "复测再次异常", key + "。恢复尚未确认。")
+                if w.get("report"):
+                    w["since"], w["samples"], w["fails"] = now, 0, 0
+                else:
+                    w = watch[key] = dict(since=now, samples=0, notified=notified, fails=0)
+            elif not 0 <= now - w.get("last", 0) <= 180:
+                if w.get("report"):
+                    w["since"], w["samples"], w["fails"] = now, 0, 0
+                else:
+                    w = watch[key] = dict(since=now, samples=0, notified=notified, fails=0)
+        w.update(last=now, samples=w.get("samples", 0) + 1, good=0, fails=w.get("fails", 0) + 1)
+        if not w.get("notified", False) and w.get("fails", 0) >= 2:
+            w["notified"] = True
             notice(state, now, "发现异常", key + "。" + summary(obs) + " 已开始持续复测。")
-        elif w.get("good"):
-            notice(state, now, "复测再次异常", key + "。恢复尚未确认。")
-        if not w or (not w.get("report") and (w.get("good") or not 0 <= now - w["last"] <= 180)):
-            w = watch[key] = dict(since=now, samples=0)
-        elif w.get("report") and (w.get("good") or not 0 < now - w["last"] <= 180):
-            w["since"], w["samples"] = now, 0
-        w.update(last=now, samples=w["samples"] + 1, good=0)
         if w.get("report"):
             continue
         confirmed = now - w["since"] >= GRACE and w["samples"] >= 5
@@ -338,7 +353,6 @@ def record(state, now, obs, faults, inspect):
         for key in new:
             watch[key]["report"] = seq
         print(f"故障 #{seq} 已记录 " + "、".join(new), flush=True)
-        notice(state, now, "故障已记录", f"故障 #{seq}：" + "、".join(new) + "。现场已保存，正在请求只读诊断通知。")
     active = {w.get("report") for w in watch.values()}
     state["reports"] = [r for r in reports if r["id"] in active or not r.get("diagnosis") or r in reports[-30:]]
 
@@ -395,8 +409,6 @@ def deliver(state, now, ask):
         except (OSError, ValueError, KeyError, IndexError, TypeError, http.client.HTTPException) as exc:
             report["retry_at"] = now + min(900, 60 * 2 ** min(4, report["attempts"] - 1))
             report["delivery_error"] = str(exc)[:120]
-            if report["attempts"] == 1:
-                notice(state, now, "诊断等待重试", f"故障 #{report['id']} 暂未取得有效模型回复，现场已保存。")
             print(f"故障 #{report['id']} 等待模型重试 ({type(exc).__name__})", flush=True)
         else:
             report.pop("retry_at", None)

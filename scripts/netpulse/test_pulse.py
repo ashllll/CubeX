@@ -23,13 +23,14 @@ class Detection(unittest.TestCase):
 
     def test_log_delivery_retries_write_failure(self):
         self.m.record("直连HTTPS", 100, "超时", 2000)
-        self.m.prepare(104)
+        self.m.record("直连HTTPS", 101, "超时", 2000)
+        self.m.prepare(131)
         with patch("builtins.print", side_effect=OSError()):
-            self.assertTrue(p.flush_notices(self.m.state, 104, p.log_notice))
+            self.assertTrue(p.flush_notices(self.m.state, 131, p.log_notice))
         self.assertEqual(len(self.m.state["outbox"]), 1)
         with patch("builtins.print") as write:
-            self.assertFalse(p.flush_notices(self.m.state, 110, p.log_notice))
-            self.assertTrue(p.flush_notices(self.m.state, 164, p.log_notice))
+            self.assertFalse(p.flush_notices(self.m.state, 137, p.log_notice))
+            self.assertTrue(p.flush_notices(self.m.state, 191, p.log_notice))
         write.assert_called_once()
         self.assertIn("直连HTTPS 超时", write.call_args.args[1])
         self.assertFalse(self.m.state["outbox"])
@@ -44,35 +45,38 @@ class Detection(unittest.TestCase):
     def test_transient_and_rate_limit(self):
         name = "公网IPv4甲 ICMP"
         self.quick(name, 100)
-        self.m.prepare(102)
-        self.assertNotIn("outbox", self.m.state)
-        self.m.prepare(103)
+        for now in (102, 103, 135):
+            self.m.prepare(now)
+        self.assertFalse(self.m.state.get("outbox"))
+        self.assertEqual(len(self.m.state["history"]), 2)
+        self.m.record(name, 140, "无回包", 800)
+        self.m.record(name, 141, "无回包", 800)
+        self.m.prepare(171)
         body = self.m.state["outbox"].pop()["body"]
         self.assertIn("无回包", body)
-        self.assertIn("连续两次", body)
-        self.quick(name, 115)
-        self.m.prepare(118)
-        self.assertFalse(self.m.state["outbox"])
-        self.m.record("代理HTTPS", 120, "TimeoutError", 2000)
-        self.m.prepare(124)
-        self.assertIn("尚未确认恢复", self.m.state["outbox"][0]["body"])
-        self.assertEqual(len(self.m.state["history"]), 5)
-        s = self.m.snapshot(125)["probes"][name]
-        self.assertEqual((s["no_reply"],s["samples"],s["max_ms"]),(2,6,800))
-        self.assertNotIn(name, self.m.snapshot(200)["probes"])
+        self.assertIn("尚未确认恢复", body)
+        self.quick(name, 172)
+        s = self.m.snapshot(180)["probes"][name]
+        self.assertEqual((s["no_reply"],s["samples"],s["max_ms"]),(3,5,800))
+        self.m.prepare(175)
+        self.assertFalse(self.m.state.get("outbox"))
+        self.m.prepare(352)
+        self.assertIn("连续两次复测正常", self.m.state["outbox"].pop()["body"])
+        self.assertEqual(len(self.m.state["history"]), 4)
 
     def test_offline_does_not_lose_recovery_or_grow_queue(self):
         self.m.record("DNS", 100, "超时", 1000)
-        self.m.prepare(104)
-        p.flush_notices(self.m.state, 104, lambda *_: {"ok": False})
+        self.m.record("DNS", 101, "超时", 1000)
+        self.m.prepare(131)
+        p.flush_notices(self.m.state, 131, lambda *_: {"ok": False})
         self.m=p.Pulse(json.loads(json.dumps(self.m.state)))
-        self.m.record("DNS", 106, "", 50)
-        self.m.record("DNS", 108, "", 60)
-        self.m.prepare(165)
+        self.m.record("DNS", 136, "", 50)
+        self.m.record("DNS", 138, "", 60)
+        self.m.prepare(192)
         self.assertEqual(len(self.m.state["outbox"]), 1)
         self.assertIn("DNS", self.m.waiting)
-        p.flush_notices(self.m.state, 165, lambda *_: {"ok": True})
-        self.m.prepare(166)
+        p.flush_notices(self.m.state, 192, lambda *_: {"ok": True})
+        self.m.prepare(193)
         self.assertIn("连续两次", self.m.state["outbox"][0]["body"])
 
     def test_host_errors_restart_and_wrap(self):
@@ -123,7 +127,8 @@ class Detection(unittest.TestCase):
 
     def test_tcp_offline_replay_does_not_promote_a_new_spike(self):
         self.m.record("DNS直连", 90, "超时", 1200)
-        self.m.prepare(93)
+        self.m.record("DNS直连", 91, "超时", 1200)
+        self.m.prepare(121)
         for t in range(100, 112):
             self.m.record("TCP重传", t, "重传增加50" if t < 110 else None, group="network")
             self.m.prepare(t)
@@ -131,11 +136,14 @@ class Detection(unittest.TestCase):
         self.assertIn("DNS直连", self.m.state["outbox"].pop()["body"])
         self.m.record("TCP重传", 120, "重传增加20", group="network")
         self.m.prepare(121)
-        self.assertFalse(self.m.state["outbox"])
+        self.assertFalse(self.m.state.get("outbox"))
         for t in (121, 122):
             self.m.record("TCP重传", t, None, group="network")
         self.m.record("CubeX数据面", 123, "健康异常", 50)
         self.m.prepare(126)
+        self.assertFalse(self.m.state.get("outbox"))
+        self.m.record("CubeX数据面", 154, "健康异常", 50)
+        self.m.prepare(155)
         self.assertIn("CubeX数据面", self.m.state["outbox"].pop()["body"])
         self.m.prepare(182)
         self.assertIn("共2段", self.m.state["outbox"].pop()["body"])
@@ -172,6 +180,9 @@ class Detection(unittest.TestCase):
         self.m.record("TCP重传", 112, None, group="network")
         self.m.record("TCP重传", 113, None, group="network")
         self.m.prepare(114)
+        self.assertFalse(self.m.state.get("outbox"))
+        self.m.record("代理HTTPS", 130, "超时", 2000)
+        self.m.prepare(145)
         body = self.m.state["outbox"].pop()["body"]
         self.assertIn("代理HTTPS 超时", body)
         self.assertIn("TCP重传", body)
@@ -183,15 +194,52 @@ class Detection(unittest.TestCase):
         self.m.record("公网IPv4乙 ICMP", 100.5, "探测执行失败", 2)
         self.m.record("公网IPv4乙 ICMP", 101.5, "", 20)
         self.m.record("公网IPv4乙 ICMP", 102.5, "", 20)
-        self.m.record(name, 101, "无回包", 800)
-        self.m.record(name, 102, "", 10)
-        self.m.record(name, 103, "", 10)
-        self.quick("网关 ICMP", 101)
-        self.m.prepare(104)
+        self.m.record("网关 ICMP", 100.7, "无回包", 800)
+        self.m.record(name, 131, "无回包", 800)
+        self.m.record("网关 ICMP", 131.2, "无回包", 800)
+        self.m.prepare(132)
         body = self.m.state["outbox"].pop()["body"]
         self.assertIn(name, body)
         self.assertIn("网关 ICMP", body)
-        self.assertIn("探测执行失败", body)
+        self.assertNotIn("公网IPv4乙 ICMP", body)
+        self.assertNotIn("探测执行失败", body)
+
+    def test_partial_recovery_resets_confirmation_window(self):
+        self.m.record("直连HTTPS", 100, "超时", 2000)
+        self.m.record("直连HTTPS", 110, "", 20)
+        self.m.record("直连HTTPS", 111, "超时", 2000)
+        self.m.record("直连HTTPS", 130, "超时", 2000)
+        self.m.prepare(140)
+        self.assertFalse(self.m.state.get("outbox"))
+        self.m.prepare(141)
+        self.assertIn("直连HTTPS 超时", self.m.state["outbox"].pop()["body"])
+
+    def test_sustained_critical_failures_still_notify(self):
+        names = ("DNS代理", "CubeX数据面", "代理HTTPS")
+        for name in names:
+            self.m.record(name, 200, "TimeoutError", 2000)
+            self.m.record(name, 230, "TimeoutError", 2000)
+        self.m.prepare(231)
+        body = self.m.state["outbox"].pop()["body"]
+        for name in names:
+            self.assertIn(name, body)
+        self.assertIn("尚未确认恢复", body)
+        for name in names:
+            self.m.record(name, 240, "", 20)
+            self.m.record(name, 241, "", 20)
+        self.m.prepare(245)
+        body = self.m.state["outbox"].pop()["body"]
+        for name in names:
+            self.assertIn(name, body)
+        self.assertIn("连续两次复测正常", body)
+
+    def test_legacy_active_row_without_notified_still_reports_recovery(self):
+        self.m.active["代理HTTPS"] = {"start": 100, "bad": 100, "reason": "超时", "count": 1,
+                                    "good": 0, "group": None, "episodes": 1}
+        self.m.record("代理HTTPS", 110, "", 20)
+        self.m.record("代理HTTPS", 111, "", 20)
+        self.m.prepare(115)
+        self.assertIn("连续两次复测正常", self.m.state["outbox"][0]["body"])
 
     def test_endpoint_rotation_and_reuse(self):
         with patch.object(p.http.client,"HTTPSConnection") as factory:
@@ -222,7 +270,7 @@ class Detection(unittest.TestCase):
                 await asyncio.sleep(1.8)
                 skipped.assert_not_called()
                 self.assertGreaterEqual(len(self.m.window["其他"]),9)
-                self.assertFalse(self.m.state["outbox"])
+                self.assertFalse(self.m.state.get("outbox"))
             finally:
                 for t in tasks:
                     t.cancel()
