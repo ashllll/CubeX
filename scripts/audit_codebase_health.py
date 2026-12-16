@@ -415,7 +415,7 @@ else:
 log_header("CHECK 8: Atomic Multi-File Version Consistency Gating")
 files_to_verify = {
     'cmd/cubexd/main.go': r'version\s*=\s*"(?:Test\s+)?v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)"',
-    'internal/ros/updater.go': r'return\s*"(?:Test\s+)?v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)"',
+    'internal/ros/device_runtime.go': r'return\s*"(?:Test\s+)?v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)"',
     'meta.json': r'"version":\s*"(?:Test\s+)?v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)"',
     'web/package.json': r'"version":\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?)"',
     'scripts/install.sh': r'REL_TAG="(?:Test-)?v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)"',

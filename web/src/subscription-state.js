@@ -1,5 +1,3 @@
-const endpoint = '/api/v1/config/subscriptions'
-
 export function createSubscriptionState({ apiFetch, refreshIR = async () => {}, onRollbackOpen = () => {} }) {
   const state = {
     subscriptions: [],
@@ -12,7 +10,7 @@ export function createSubscriptionState({ apiFetch, refreshIR = async () => {}, 
   }
 
   async function request(path, options) {
-    const response = await apiFetch(`${endpoint}/${path}`, options)
+    const response = await apiFetch(path, options)
     return response.json()
   }
 
@@ -23,7 +21,7 @@ export function createSubscriptionState({ apiFetch, refreshIR = async () => {}, 
     },
     async refreshOne(id) {
       try {
-        const data = await request('update', { method: 'POST', json: { id }, timeoutMs: 45000 })
+        const data = await request('/api/v1/config/subscriptions/update', { method: 'POST', json: { id }, timeoutMs: 45000 })
         if (data.ok || data.status === 'fetch_failed' || data.error_category) await refreshIR()
         if (data.ok && (data.reload_error || data.warning || (data.status !== 'skipped_unchanged' && data.status !== 'circuit_broken'))) {
           this.batchFailures = this.batchFailures.filter(f => f.id !== id)
@@ -36,7 +34,7 @@ export function createSubscriptionState({ apiFetch, refreshIR = async () => {}, 
     },
     async refreshAll() {
       try {
-        const data = await request('update', { method: 'POST', json: {}, timeoutMs: 60000 })
+        const data = await request('/api/v1/config/subscriptions/update', { method: 'POST', json: {}, timeoutMs: 60000 })
         if (data.ok) {
           this.batchFailures = Array.isArray(data.failed_items) ? data.failed_items : []
           await refreshIR()
@@ -49,14 +47,14 @@ export function createSubscriptionState({ apiFetch, refreshIR = async () => {}, 
     },
     async delete(id) {
       try {
-        const data = await request('delete', { method: 'POST', json: { id } })
+        const data = await request('/api/v1/config/subscriptions/delete', { method: 'POST', json: { id } })
         if (data.ok) await refreshIR()
         return { data }
       } catch (error) { return { error, network: true } }
     },
     async toggle(id, enabled) {
       try {
-        const data = await request('toggle', { method: 'POST', json: { id, enabled } })
+        const data = await request('/api/v1/config/subscriptions/toggle', { method: 'POST', json: { id, enabled } })
         if (data.ok) await refreshIR()
         return { data }
       } catch (error) { return { error, network: true } }
@@ -65,7 +63,7 @@ export function createSubscriptionState({ apiFetch, refreshIR = async () => {}, 
       if (!sub || !sub.id) return { ignored: true }
       const enabled = sub.auto_update === false
       try {
-        const response = await apiFetch(`${endpoint}/edit`, { method: 'POST', json: { id: sub.id, name: sub.name || '', url: sub.url || '', auto_update: enabled }, timeoutMs: 15000 })
+        const response = await apiFetch('/api/v1/config/subscriptions/edit', { method: 'POST', json: { id: sub.id, name: sub.name || '', url: sub.url || '', auto_update: enabled }, timeoutMs: 15000 })
         const data = await response.json().catch(() => ({}))
         if (data?.ok) await refreshIR()
         return { data, enabled }
@@ -73,14 +71,14 @@ export function createSubscriptionState({ apiFetch, refreshIR = async () => {}, 
     },
     async edit(id, name, url) {
       try {
-        const data = await request('edit', { method: 'POST', json: { id, name, url }, timeoutMs: 45000 })
+        const data = await request('/api/v1/config/subscriptions/edit', { method: 'POST', json: { id, name, url }, timeoutMs: 45000 })
         if (data.ok) await refreshIR()
         return { data }
       } catch (error) { return { error, network: true } }
     },
     async fetchSnapshotCounts() {
       try {
-        const data = await request('snapshots', { timeoutMs: 4000 })
+        const data = await request('/api/v1/config/subscriptions/snapshots', { timeoutMs: 4000 })
         if (data?.ok && data.counts) this.snapshotCounts = data.counts
         return { data }
       } catch (error) { return { error, network: true } }
@@ -92,7 +90,7 @@ export function createSubscriptionState({ apiFetch, refreshIR = async () => {}, 
       this.loadingSnapshots = true
       try {
         await onRollbackOpen()
-        const data = await request(`snapshots?id=${encodeURIComponent(sub.id)}`, { timeoutMs: 5000 })
+        const data = await request(`/api/v1/config/subscriptions/snapshots?id=${encodeURIComponent(sub.id)}`, { timeoutMs: 5000 })
         this.rollbackSnapshots = Array.isArray(data?.snapshots) ? data.snapshots : []
         return { data }
       } catch (error) { return { error, network: true } }
@@ -104,7 +102,7 @@ export function createSubscriptionState({ apiFetch, refreshIR = async () => {}, 
       if (!target || !target.id || this.rollingBack) return { ignored: true }
       this.rollingBack = true
       try {
-        const data = await request('rollback', { method: 'POST', json: { id: target.id, snapshot_id: snapshotId || '' }, timeoutMs: 30000 })
+        const data = await request('/api/v1/config/subscriptions/rollback', { method: 'POST', json: { id: target.id, snapshot_id: snapshotId || '' }, timeoutMs: 30000 })
         if (data?.ok) {
           this.batchFailures = this.batchFailures.filter(f => f.id !== target.id)
           this.closeRollback()

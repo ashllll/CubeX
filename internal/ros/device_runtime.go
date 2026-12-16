@@ -50,7 +50,6 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/netenv"
 )
 
-
 // deviceRuntime owns RouterOS device state: connection/config caches, platform/version probes, upgrades and geodata.
 // It collaborates with the narrow deviceRESTSession transport and never references Manager.
 type deviceRuntime struct {
