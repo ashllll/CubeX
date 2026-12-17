@@ -686,7 +686,7 @@
     },
     {
       "name": "Apple 服务",
-      "type": "urltest",
+      "type": "select",
       "proxies": [
         "🇭🇰 香港自动",
         "🇭🇰 香港故转",
@@ -703,13 +703,12 @@
         "🏠 自建自动",
         "🏠 自建故转",
         "🌐 其它自动",
-        "🌐 其它故转"
+        "🌐 其它故转",
+        "DIRECT"
       ],
       "icon": "apple",
       "category": "business",
-      "policy": "auto",
-      "url": "http://www.gstatic.com/generate_204",
-      "interval": 300
+      "now": "DIRECT"
     },
     {
       "name": "Microsoft",

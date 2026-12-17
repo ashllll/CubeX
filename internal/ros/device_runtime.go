@@ -1143,7 +1143,7 @@ func (m *deviceRuntime) TriggerROSFirmwareUpgrade() error {
 // ──────────────────────────────────────────────
 
 func (m *deviceRuntime) getLocalPanelVersion() string {
-	return "v10.2.6"
+	return "v10.2.7"
 }
 
 func (m *deviceRuntime) getEffectiveLocalPanelVersion() string {

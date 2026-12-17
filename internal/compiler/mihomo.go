@@ -955,8 +955,8 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		if gType == "url-test" || gType == "fallback" {
 			schema.SortNodeNamesByHealthAndQuality(proxies, ir.Proxies)
 		}
-		// Guarantee 🎯 国内流量 defaults to DIRECT at index 0 unless explicitly overridden
-		if g.Name == "🎯 国内流量" && (g.Now == "" || strings.EqualFold(g.Now, "DIRECT")) {
+		// Guarantee direct-first groups default to DIRECT at index 0 unless explicitly overridden
+		if (g.Name == "🎯 国内流量" || g.Name == "Apple 服务") && (g.Now == "" || strings.EqualFold(g.Now, "DIRECT")) {
 			reordered := []string{"DIRECT"}
 			for _, p := range proxies {
 				if !strings.EqualFold(p, "DIRECT") {
@@ -1338,6 +1338,8 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		}
 		if validTargets[m.outbound] {
 			rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,%s", m.tag, m.outbound))
+		} else if m.tag == "apple_mrs" {
+			rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,DIRECT", m.tag))
 		} else if hasProxyPath && validTargets[foreignGroup] && !(hasCNNotDomainMRS && hasGFWMRS) {
 			rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,%s", m.tag, foreignGroup))
 		}
@@ -1449,13 +1451,17 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		{"Microsoft", []string{"microsoft.com", "windows.com", "live.com", "office.com", "azure.com", "msftconnecttest.com"}, "microsoft", "microsoft_mrs"},
 	}
 	for _, br := range bizRules {
-		if validTargets[br.group] {
+		target := br.group
+		if !validTargets[target] && target == "Apple 服务" {
+			target = "DIRECT"
+		}
+		if validTargets[br.group] || target == "DIRECT" {
 			for _, s := range br.suffixes {
-				rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", s, br.group))
+				rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", s, target))
 			}
 			_, hasMRS := ruleProviders[br.mrsTag]
 			if br.geosite != "" && !hasMRS && !hasCNDomainMRS {
-				rulesList = append(rulesList, fmt.Sprintf("GEOSITE,%s,%s", br.geosite, br.group))
+				rulesList = append(rulesList, fmt.Sprintf("GEOSITE,%s,%s", br.geosite, target))
 			}
 			if br.group == "Telegram" {
 				if _, hasTgIP := ruleProviders["telegram_ip_mrs"]; !hasTgIP && !hasCNIPMRS {

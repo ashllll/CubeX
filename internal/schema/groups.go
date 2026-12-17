@@ -287,10 +287,22 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 	// Minimal core groups mode: keep only core domestic/overseas/fallback groups + user custom groups.
 	// Built-in & custom rules pointing to pruned groups safely resolve to 🌐 国外流量 / 🐟 漏网之鱼 at compile time.
 	if ir.Meta.MinimalGroups {
+		overseasExcludes := existingMap["🌐 国外流量"].ExcludeKeywords
+		var overseasAllowed map[string]bool
+		if len(overseasExcludes) > 0 {
+			allowed := FilterNodesByKeywordsWithExclude(ir.Proxies, nil, overseasExcludes, "ALL", "")
+			overseasAllowed = make(map[string]bool, len(allowed))
+			for _, name := range allowed {
+				overseasAllowed[name] = true
+			}
+		}
 		concreteNodes := make([]string, 0)
 		for _, p := range ir.Proxies {
 			if p.Type != "direct" && p.Type != "block" && p.Type != "reject" && !isProxyDisabled(&p) {
 				if IsInformationalOrInvalidNode(p.Name) {
+					continue
+				}
+				if overseasAllowed != nil && !overseasAllowed[p.Name] {
 					continue
 				}
 				concreteNodes = append(concreteNodes, p.Name)
@@ -321,6 +333,9 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			Policy:   "auto",
 			Category: "business",
 			Icon:     "globe",
+		}
+		if len(overseasExcludes) > 0 {
+			overseasGrp.ExcludeKeywords = append([]string(nil), overseasExcludes...)
 		}
 		catchAllGrp := StrategyGroup{
 			Name:     "🐟 漏网之鱼",
@@ -546,7 +561,7 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 				candidates = aiCandidates
 			}
 		}
-		toDirect := bg.Name == "🎯 国内流量"
+		toDirect := isDirectStrategyGroup(bg.Name)
 		if toDirect {
 			candidates = append(candidates, "DIRECT")
 		}
@@ -659,15 +674,26 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 	ir.Groups = newGroups
 }
 
+// isDirectStrategyGroup reports groups that default to DIRECT and stay manually selectable.
+func isDirectStrategyGroup(name string) bool {
+	return name == "🎯 国内流量" || name == "Apple 服务"
+}
+
 // normalizeURLTestGroups enforces minimum-latency automatic switching for every group except
-// the direct group, and keeps DIRECT from racing proxy nodes inside URLTest pools.
+// direct groups, and keeps DIRECT from racing proxy nodes inside URLTest pools.
 func normalizeURLTestGroups(groups []StrategyGroup) {
 	for i := range groups {
 		g := &groups[i]
 		if g.Type == "url-test" {
 			g.Type = "urltest"
 		}
-		if g.Name != "🎯 国内流量" && g.Type == "select" {
+		if isDirectStrategyGroup(g.Name) && g.Type == "select" {
+			if g.Now == "" {
+				g.Now = "DIRECT"
+			}
+			continue
+		}
+		if g.Type == "select" {
 			g.Type = "urltest"
 			g.Policy = "auto"
 		}

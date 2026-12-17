@@ -1276,8 +1276,8 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 			schema.SortNodeNamesByHealthAndQuality(proxies, ir.Proxies)
 		}
 		// Fallback selectors retain priority order for the daemon's health scheduler.
-		// Guarantee 🎯 国内流量 defaults to direct at index 0 unless explicitly overridden
-		if g.Name == "🎯 国内流量" && (g.Now == "" || strings.EqualFold(g.Now, "DIRECT")) {
+		// Guarantee direct-first groups default to direct at index 0 unless explicitly overridden
+		if (g.Name == "🎯 国内流量" || g.Name == "Apple 服务") && (g.Now == "" || strings.EqualFold(g.Now, "DIRECT")) {
 			reordered := []string{"DIRECT"}
 			for _, p := range proxies {
 				if !strings.EqualFold(p, "DIRECT") {
@@ -1951,18 +1951,22 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 			"outbound":      "Netflix & 流媒体",
 		})
 	}
+	appleOutbound := "Apple 服务"
+	if !validOutbounds[appleOutbound] {
+		appleOutbound = "direct"
+	}
 	if validOutbounds["Apple 服务"] {
 		if tags, ok := activeSRSByGroup["Apple 服务"]; ok && len(tags) > 0 {
 			routeRules = append(routeRules, map[string]any{
 				"rule_set": tags,
-				"outbound": "Apple 服务",
+				"outbound": appleOutbound,
 			})
 		}
-		routeRules = append(routeRules, map[string]any{
-			"domain_suffix": []string{"apple.com", "icloud.com", "aaplimg.com", "itunes.com"},
-			"outbound":      "Apple 服务",
-		})
 	}
+	routeRules = append(routeRules, map[string]any{
+		"domain_suffix": []string{"apple.com", "icloud.com", "aaplimg.com", "itunes.com"},
+		"outbound":      appleOutbound,
+	})
 	if validOutbounds["Microsoft"] {
 		if tags, ok := activeSRSByGroup["Microsoft"]; ok && len(tags) > 0 {
 			routeRules = append(routeRules, map[string]any{

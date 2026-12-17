@@ -3,6 +3,7 @@ package schema
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"testing/quick"
 )
@@ -571,6 +572,7 @@ func TestMinimalGroupsKeepURLTestAfterRefresh(t *testing.T) {
 		t.Fatalf("wrong fallback or filter: %+v, %+v", rest, video)
 	}
 }
+
 type autoGroupNormalizationCase struct {
 	Kinds   [12]uint8
 	Members [12]uint8
@@ -593,7 +595,10 @@ func autoGroupNormalizationProperty(c autoGroupNormalizationCase) bool {
 		}
 		groups = append(groups, g)
 	}
-	groups = append(groups, StrategyGroup{Name: "🎯 国内流量", Type: "select", Proxies: []string{"DIRECT"}, Now: "DIRECT"})
+	groups = append(groups,
+		StrategyGroup{Name: "🎯 国内流量", Type: "select", Proxies: []string{"DIRECT"}, Now: "DIRECT"},
+		StrategyGroup{Name: "Apple 服务", Type: "select", Proxies: []string{"node-a", "DIRECT"}, Now: "DIRECT"},
+	)
 	normalizeURLTestGroups(groups)
 	expected := make([]StrategyGroup, len(groups))
 	for i := range groups {
@@ -605,7 +610,7 @@ func autoGroupNormalizationProperty(c autoGroupNormalizationCase) bool {
 		return false
 	}
 	for _, g := range groups {
-		if g.Name == "🎯 国内流量" {
+		if g.Name == "🎯 国内流量" || g.Name == "Apple 服务" {
 			if g.Type != "select" || g.Now != "DIRECT" || !containsString(g.Proxies, "DIRECT") {
 				return false
 			}
@@ -660,7 +665,7 @@ func TestSyncAllStrategyGroupsAutoSwitchInvariant(t *testing.T) {
 			ir.Groups = append(ir.Groups, StrategyGroup{Name: "custom-select", Type: "select", Proxies: []string{"DIRECT", "MyVPS-01"}, Now: "DIRECT", IsCustom: true})
 			SyncAllStrategyGroups(ir)
 			for _, g := range ir.Groups {
-				if g.Name == "🎯 国内流量" {
+				if g.Name == "🎯 国内流量" || g.Name == "Apple 服务" {
 					if g.Type != "select" || g.Now != "DIRECT" || !containsString(g.Proxies, "DIRECT") {
 						t.Fatalf("direct group changed: %+v", g)
 					}
@@ -681,5 +686,207 @@ func TestSyncAllStrategyGroupsAutoSwitchInvariant(t *testing.T) {
 				t.Fatalf("SyncAllStrategyGroups is not idempotent\nbefore: %s\nafter: %s", before, after)
 			}
 		})
+	}
+}
+
+type coreExcludePropertyCase struct {
+	NodeMask    uint8
+	ExcludeMask uint8
+}
+
+func minimalCoreExcludeKeywordsProperty(c coreExcludePropertyCase) bool {
+	ir := NewDefaultIR()
+	ir.Meta.MinimalGroups = true
+	keywords := []string{"Download", "hk", "Test"}
+	excludes := make([]string, 0, len(keywords))
+	for i, kw := range keywords {
+		if c.ExcludeMask&(1<<i) != 0 {
+			excludes = append(excludes, kw)
+		}
+	}
+	names := make([]string, 0, 3)
+	for i, kw := range keywords {
+		name := fmt.Sprintf("node-%d", i)
+		if c.NodeMask&(1<<i) != 0 {
+			name += "-" + kw
+		}
+		names = append(names, name)
+		ir.Proxies = append(ir.Proxies, ProxyNode{Name: name, Type: "ss", Server: fmt.Sprintf("198.51.100.%d", i+1), Port: 8388})
+	}
+	ir.Groups = append(ir.Groups, StrategyGroup{
+		Name:            "🌐 国外流量",
+		Type:            "urltest",
+		ExcludeKeywords: append([]string(nil), excludes...),
+		URL:             "https://www.gstatic.com/generate_204",
+		Interval:        120,
+	})
+	SyncAllStrategyGroups(ir)
+	var core *StrategyGroup
+	for i := range ir.Groups {
+		if ir.Groups[i].Name == "🌐 国外流量" {
+			core = &ir.Groups[i]
+			break
+		}
+	}
+	if core == nil {
+		return false
+	}
+	if len(excludes) > 0 && len(core.ExcludeKeywords) != len(excludes) {
+		return false
+	}
+	expected := make([]string, 0, len(names))
+	excluded := make(map[string]bool)
+	for _, ex := range excludes {
+		for _, n := range names {
+			if strings.Contains(strings.ToLower(n), strings.ToLower(ex)) {
+				excluded[n] = true
+			}
+		}
+	}
+	for _, n := range names {
+		if !excluded[n] {
+			expected = append(expected, n)
+		}
+	}
+	if len(expected) == 0 {
+		// FilterNodesByKeywordsWithExclude keeps the pre-exclusion matches when every node is excluded.
+		expected = append(expected, names...)
+	}
+	if len(core.Proxies) != len(expected) {
+		return false
+	}
+	for _, n := range expected {
+		if !containsString(core.Proxies, n) {
+			return false
+		}
+	}
+	before := fmt.Sprintf("%+v", ir.Groups)
+	SyncAllStrategyGroups(ir)
+	return fmt.Sprintf("%+v", ir.Groups) == before
+}
+
+func TestMinimalCoreOverseasExcludeKeywordsProperty(t *testing.T) {
+	if err := quick.Check(minimalCoreExcludeKeywordsProperty, &quick.Config{MaxCount: 200}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMinimalCoreExcludesDedicatedDownloadNodes(t *testing.T) {
+	ir := NewDefaultIR()
+	ir.Meta.MinimalGroups = true
+	ir.Proxies = append(ir.Proxies,
+		ProxyNode{Name: "[glados] Fast-B2-1", Type: "anytls", Server: "198.51.100.1", Port: 443},
+		ProxyNode{Name: "[glados] Download-01", Type: "anytls", Server: "198.51.100.2", Port: 443},
+		ProxyNode{Name: "[STT] HY 日本-02", Type: "hysteria2", Server: "198.51.100.3", Port: 443},
+	)
+	ir.Groups = append(ir.Groups, StrategyGroup{
+		Name:            "🌐 国外流量",
+		Type:            "urltest",
+		ExcludeKeywords: []string{"Download"},
+		Category:        "business",
+	})
+	SyncAllStrategyGroups(ir)
+	var core StrategyGroup
+	for _, g := range ir.Groups {
+		if g.Name == "🌐 国外流量" {
+			core = g
+		}
+	}
+	if containsString(core.Proxies, "[glados] Download-01") {
+		t.Fatalf("core overseas group must exclude Download node: %v", core.Proxies)
+	}
+	if !containsString(core.Proxies, "[glados] Fast-B2-1") || !containsString(core.Proxies, "[STT] HY 日本-02") {
+		t.Fatalf("core overseas group dropped normal nodes: %v", core.Proxies)
+	}
+}
+
+type directGroupNormalizationCase struct {
+	Names   [2]uint8
+	Kinds   [2]uint8
+	Members [2][3]uint8
+}
+
+func directGroupNormalizationProperty(c directGroupNormalizationCase) bool {
+	names := []string{"🎯 国内流量", "Apple 服务"}
+	kinds := []string{"select", "url-test", "urltest", "fallback"}
+	members := []string{"DIRECT", "node-a", "node-b"}
+	groups := make([]StrategyGroup, 0, 2)
+	for i := 0; i < 2; i++ {
+		g := StrategyGroup{Name: names[int(c.Names[i])%len(names)], Type: kinds[int(c.Kinds[i])%len(kinds)]}
+		for _, idx := range c.Members[i] {
+			g.Proxies = append(g.Proxies, members[int(idx)%len(members)])
+		}
+		groups = append(groups, g)
+	}
+	// Avoid duplicate group names in the same case: force second group to the other direct group.
+	if groups[0].Name == groups[1].Name {
+		groups[1].Name = names[1]
+		if groups[0].Name == names[1] {
+			groups[1].Name = names[0]
+		}
+	}
+	originalType := []string{groups[0].Type, groups[1].Type}
+	originalMembers := [][]string{append([]string(nil), groups[0].Proxies...), append([]string(nil), groups[1].Proxies...)}
+	normalizeURLTestGroups(groups)
+	for i, g := range groups {
+		switch originalType[i] {
+		case "select":
+			if g.Type != "select" || g.Now != "DIRECT" {
+				return false
+			}
+		case "fallback":
+			if g.Type != "fallback" {
+				return false
+			}
+		default:
+			if g.Type != "urltest" || g.Now != "" || g.Policy != "auto" {
+				return false
+			}
+			hasNonDirect := false
+			for _, m := range originalMembers[i] {
+				if m != "DIRECT" {
+					hasNonDirect = true
+				}
+			}
+			if hasNonDirect {
+				for _, m := range g.Proxies {
+					if m == "DIRECT" {
+						return false
+					}
+				}
+			} else {
+				if len(g.Proxies) == 0 {
+					return false
+				}
+				for _, m := range g.Proxies {
+					if m != "DIRECT" {
+						return false
+					}
+				}
+			}
+		}
+	}
+	before := fmt.Sprintf("%+v", groups)
+	normalizeURLTestGroups(groups)
+	return fmt.Sprintf("%+v", groups) == before
+}
+
+func TestDirectGroupNormalizationProperty(t *testing.T) {
+	if err := quick.Check(directGroupNormalizationProperty, &quick.Config{MaxCount: 200}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDirectGroupURLTestCleansDirectFromPool(t *testing.T) {
+	groups := []StrategyGroup{
+		{Name: "🎯 国内流量", Type: "urltest", Proxies: []string{"node-a", "DIRECT"}},
+		{Name: "Apple 服务", Type: "url-test", Proxies: []string{"DIRECT", "node-b"}},
+	}
+	normalizeURLTestGroups(groups)
+	if groups[0].Type != "urltest" || groups[0].Policy != "auto" || len(groups[0].Proxies) != 1 || groups[0].Proxies[0] != "node-a" {
+		t.Fatalf("domestic urltest group must drop racing DIRECT, got %+v", groups[0])
+	}
+	if groups[1].Type != "urltest" || groups[1].Policy != "auto" || len(groups[1].Proxies) != 1 || groups[1].Proxies[0] != "node-b" {
+		t.Fatalf("apple urltest group must drop racing DIRECT, got %+v", groups[1])
 	}
 }

@@ -71,8 +71,8 @@ func ResolveMemoryTierProfile() MemoryTierProfile {
 		return MemoryTierProfile{
 			TierName:            "high",
 			HostRAMMiB:          ramMB,
-			MihomoDNSCacheSize:  2048,
-			SingboxDNSCacheCap:  2048,
+			MihomoDNSCacheSize:  4096,
+			SingboxDNSCacheCap:  4096,
 			MihomoGeodataLoader: "memconservative",
 			StoreFakeIPPersist:  storeFakeIP,
 			SingboxCacheDBPath:  sbCachePath,

@@ -21,7 +21,8 @@ func TestBatch2_MemoryTierProfilesAndDualCoreSizing(t *testing.T) {
 		{"384", "ultra-low", 512},
 		{"768", "low", 1024},
 		{"1024", "standard", 1536},
-		{"4096", "high", 2048},
+		{"4096", "high", 4096},
+		{"8192", "high", 4096},
 	}
 
 	for _, tc := range cases {
