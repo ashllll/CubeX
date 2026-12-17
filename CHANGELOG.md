@@ -4,6 +4,16 @@
 
 ---
 
+## [Unreleased]
+### 修复
+* **稳定 CI 首跑暴露的三个环境敏感测试失败（Linux runner 与 macOS 差异）**：
+  - `internal/device`：`GetDevices` 第 3 步 `/proc/net/arp` 与第 4 步 Clash 活跃链路合入新设备时补齐 `maxDiscoveredHosts`（512）封顶，避免 Linux 存在 `/proc/net/arp` 时发现设备数溢出到 513；补充随机属性测试 `TestPropertyGetDevicesBoundedByMaxDiscoveredHosts`。
+  - `internal/netenv`：`FindHostBinary` 调整显式 `extraDirs` 优先于 `/usr/sbin` 等标准兜底目录（PATH 仍最优先），使 `TestV1016_FindHostBinaryAndDoctorZeroNodesCheck` 在 Linux 安装了真实 `nft` 时仍命中测试目录；补充随机属性测试 `TestPropertyFindHostBinaryPrefersExtraDirs`。
+  - `internal/dataplane` / `internal/lifecycle`：新增跨包测试注入缝 `SetFindNftBinaryFuncForTest`，`TestV1019_FastPathDegradeChineseAndIdempotent` 确定性模拟「nft 未找到」分支，不再依赖宿主是否安装 `nft`。
+* 验证：`go vet ./...`、`go test -count=1 ./internal/device ./internal/diagnostics ./internal/lifecycle` 本地通过，PR CI（ubuntu-latest，go 1.26）全绿。风险/回滚：仅调整发现设备总数封顶与额外目录优先级，无配置/协议变更；如需回滚还原本次提交即可。
+
+---
+
 ## [v10.2.9] - 2026-12-18
 ### 本版更新重点
 * **基于上游 v10.2.8 的个人 fork 正式发布版**：完整保留既有的树莓派 5 × UniFi UCG Max 优化（Apple 直连、核心组排除 Download、DNS 缓存 4096、规则/策略优化、默认引擎 mihomo、Pi 监控与安全修复）及上游 v10.2.8 的 RouterOS 非标端口协议自适应、v10.2.7~v10.2.8 宿主联动/双核防断网/跨 VLAN 设备发现能力，并将正式版本号统一推进至 `v10.2.9`（与上游已发布的 `v10.2.8` 隔离，避免标签冲突）。
