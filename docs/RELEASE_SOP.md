@@ -29,10 +29,11 @@
 
 ### 门禁 4：两段式签审与发版前代码健康全绿门禁
 - 严格执行**“先隔离验收并呈报实测证据 → 获总架构师终审签字 → 再统一对齐版本号、打包与发布”**两段式流程；未获签字前严禁执行 `bump_version.py`、打 Git Tag 或推送 Release。
-- 发版前本地门禁必须全部全绿通过：`go vet ./...`、`go test -count=1 ./...`、`python scripts/audit_codebase_health.py`（0 警告 0 阻断），并对新构建的 `.fpk` 套件包抽检内部挂载路径（`/app/store`）。
+- 发版前本地门禁必须全部全绿通过：`go vet ./...`、`go test -count=1 ./...`、`python3 scripts/build_installers.py --check`、`python3 -m unittest discover -s scripts/tests`、`python3 scripts/audit_codebase_health.py`（0 警告 0 阻断），并对新构建的 `.fpk` 套件包抽检内部挂载路径（`/app/store`）。
+- **本地小模型 CI/CD 复核门禁**：本地 CI 入口 `sh scripts/ci_local.sh` 与 `scripts/package_release.sh` 会通过 `scripts/local_model_verify.py` 调用 OpenAI-compatible 本地小模型（自动读取环境变量 `LOCAL_MODEL_BASE_URL`/`LOCAL_MODEL_API_KEY`/`LOCAL_MODEL_NAME` 或本机 OpenCode `providers.local` 配置）复核测试/发布证据，必须返回 `passed=true` 才能放行；GitHub Actions `.github/workflows/ci.yml` 与 `release-assets.yml` 在配置对应 secrets/vars（`LOCAL_MODEL_BASE_URL`、`LOCAL_MODEL_API_KEY`、可选 `LOCAL_MODEL_RUNNER`/`LOCAL_MODEL_NAME`）后执行同样复核，未配置时保留确定性门禁并给出跳过提示。
 
 ### 门禁 5：全平台发布一致性与 10 版本存留清算门禁
-- GitHub Release 必须校验全部 15 项资产（含 `SHA256SUMS`）均为 `state: uploaded` 且字节与本地一致，正文与所有对外说明必须口语化、小白友好，禁用晦涩缩写与开发黑话，严守“三大主路由（ROS/爱快/OpenWrt）一键共生自愈”与“三大轻量沙盒（PVE/飞牛/Linux）运行”两层架构边界，并附完整资产清单表。
+- GitHub Release 必须校验全部 17 项资产（含 `SHA256SUMS`）均为 `state: uploaded` 且字节与本地一致，正文与所有对外说明必须口语化、小白友好，禁用晦涩缩写与开发黑话，严守“三大主路由（ROS/爱快/OpenWrt）一键共生自愈”与“三大轻量沙盒（PVE/飞牛/Linux）运行”两层架构边界，并附完整资产清单表。
 - Tag 推送后确认 GitHub Actions 多架构 Docker 镜像（`vX.YZ` 与 `latest`）构建推送成功，同步更新 Docker Hub 仓库说明页并回查 `PATCH/GET HTTP 200`（UTF-8 ≤ 25,000 字节）。
 - 每次发版收尾强制运行 `scripts/enforce_10_version_retention.py`，确保 GitHub Releases、Git Tags、Docker Hub 与本地 `dist/release` 仅保留最新 10 个常规版本，并保持工作区 `git status` 洁净。
 - **里程碑版本永久保留红线**：`v10.0` 已定为 CubeX 里程碑版本并写入 `scripts/enforce_10_version_retention.py` 的 `PINNED_RELEASES` 白名单，默认永久保留其 GitHub Release、全部资产与 Git Tag；除非用户明确下达删除指令，否则任何自动清理或发版收尾流程严禁删除白名单内的里程碑版本（演练清理前需先运行 `python scripts/enforce_10_version_retention.py --dry-run` 核验）。

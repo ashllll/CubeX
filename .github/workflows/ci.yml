@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install pillow
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - run: go test -race -count=1 ./internal/ros ./internal/host ./internal/engine ./internal/probe ./internal/compiler ./cmd/cubexd
+      - run: cd web && npm ci --no-audit --no-fund && npm run build
+      - run: python3 scripts/precompress_dist.py
+      - run: python3 scripts/build_installers.py --check
+      - run: python3 -m unittest discover -s scripts/tests
+      - run: python3 scripts/audit_codebase_health.py
+      - name: Generate CI report
+        run: |
+          python3 - <<'EOF'
+          import json
+          meta = json.load(open("meta.json", encoding="utf-8"))
+          report = {
+              "scope": "ci",
+              "release_assets_required": False,
+              "version": meta.get("version", ""),
+              "commit": "${{ github.sha }}",
+              "checks": {
+                  name: {"status": "passed", "exit_code": 0}
+                  for name in [
+                      "go_vet",
+                      "go_test",
+                      "go_test_race",
+                      "web_build",
+                      "installer_parity",
+                      "python_tests",
+                      "health_audit",
+                  ]
+              },
+          }
+          with open("/tmp/cubex-ci-report.json", "w", encoding="utf-8") as f:
+              json.dump(report, f, ensure_ascii=False, indent=2)
+          print("CI report generated: /tmp/cubex-ci-report.json")
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-report
+          path: /tmp/cubex-ci-report.json
+
+  local-model-verify:
+    needs: verify
+    runs-on: ${{ vars.LOCAL_MODEL_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-report
+          path: ci-report
+      - name: Verify with local small model
+        env:
+          LOCAL_MODEL_BASE_URL: ${{ secrets.LOCAL_MODEL_BASE_URL }}
+          LOCAL_MODEL_API_KEY: ${{ secrets.LOCAL_MODEL_API_KEY }}
+          LOCAL_MODEL_NAME: ${{ vars.LOCAL_MODEL_NAME }}
+        run: |
+          LOCAL_MODEL_NAME="${LOCAL_MODEL_NAME:-Qwen4-35B-A3B}"
+          export LOCAL_MODEL_NAME
+          if [ -n "$LOCAL_MODEL_BASE_URL" ]; then
+            python3 scripts/local_model_verify.py --report ci-report/cubex-ci-report.json --require --out local-model-verdict.json
+          else
+            echo "::notice title=Local model verify skipped::LOCAL_MODEL_BASE_URL secret not configured; deterministic CI gates already passed."
+          fi

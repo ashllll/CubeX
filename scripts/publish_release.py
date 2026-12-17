@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -32,7 +33,22 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from enforce_10_version_retention import get_github_token, get_dockerhub_token  # noqa: E402
 
-REPO = "zyeyefyass/CubeX"
+def resolve_repo():
+    """Resolve target GitHub repository from env or origin remote (fork-safe)."""
+    v = (os.environ.get("CUBEX_RELEASE_REPO") or os.environ.get("GITHUB_REPOSITORY") or "").strip().strip("/")
+    if v:
+        return v
+    try:
+        url = subprocess.check_output(["git", "remote", "get-url", "origin"], cwd=str(ROOT_DIR), text=True, timeout=10).strip()
+        m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", url)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return "zyeyefyass/CubeX"
+
+
+REPO = resolve_repo()
 
 def detect_proxy():
     env = os.environ.get("CUBEX_RELEASE_PROXY") or os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
@@ -66,14 +82,17 @@ TAG = get_tag()
 
 RELEASE_TITLE = f"CubeX {TAG}"
 
-RELEASE_BODY = f"""## CubeX {TAG} RouterOS 非标端口协议自适应、ROS 7.21+ 脚本动态解析与零断网切核熔断
+RELEASE_BODY = ""
 
-本次更新重点打通 RouterOS REST API 自定义非标端口协议自动识别与记忆，升级 RouterOS v7.21~v7.25+ `.rsc` 一键脚本为 `:parse` 动态双轨兼容，并新增双核切换前的二进制完整性与架构前置硬熔断，老用户可在控制台直接在线升级。
+
+def build_release_body(tag: str) -> str:
+    highlights = _extract_changelog_highlights(tag).strip()
+    if not highlights:
+        highlights = "完整更新内容请查看仓库 CHANGELOG.md。"
+    return f"""## CubeX {tag} 版本发布
 
 ### 本版更新重点
-* **RouterOS REST API 自定义非标端口协议自适应与三端统一**：统一 `internal/ros`、宿主联动与部署驱动协议探测口径（`80` 优先 `http`、`443` 优先 `https`、自定义非标端口短超时自动试探 `http/https` 并记忆有效协议，彻底拒绝 `22` 端口错填），解决自定义 HTTP 端口预检通过但联动报 HTTPS 协议错配问题。
-* **RouterOS v7.21~v7.25+ `.rsc` 一键脚本动态 `:parse` 双轨兼容**：重构 `setup-routeros-v7.rsc` 将容器新旧参数改为 `:parse` 运行时动态执行以消除新版固件 `/import` 静态参数预检报错；写入 `/container` 内存限制字段（`restart-policy` / `memory-high` / `memory-max`）支持跨版本优雅降级而不阻断路由下发。
-* **双核切换零断网前置熔断与二进制统一寻址**：`SwitchEngine` 在停旧核与清理连接表前强制校验目标内核二进制完整性与 ELF 架构（扩展 `<exeDir>/../bin` 同级目录自动识别），缺失或不兼容时保持当前健康核零中断运行并给出精准中文修复引导；同步开放 `/api/v1/system/capabilities` 展示双核与架构兼容状态。
+{highlights}
 
 ---
 
@@ -84,17 +103,17 @@ RELEASE_BODY = f"""## CubeX {TAG} RouterOS 非标端口协议自适应、ROS 7.2
 
 | 发布物文件名 | 适用宿主与架构 | 说明与用途 |
 | :--- | :--- | :--- |
-| `cubex_fnos_{TAG}_amd64.fpk` | 飞牛 fnOS (x86_64) | 飞牛私有云官方应用中心原生套件安装包 |
-| `cubex_fnos_{TAG}_arm64.fpk` | 飞牛 fnOS (aarch64) | 飞牛私有云 ARM64 官方应用中心套件包 (适配 OECT / 树莓派 / RK3566) |
-| `cubex_istoreos_{TAG}_amd64.run` | iStoreOS / OpenWrt (x86_64) | 离线自包含 `.run` 一键安装包（含 `procd` / LuCI / 干净卸载） |
-| `cubex_istoreos_{TAG}_arm64.run` | iStoreOS / OpenWrt (ARM64) | ARM64 离线自包含 `.run` 一键安装包（含 `procd` / LuCI / 干净卸载） |
-| `CubeX-{TAG}-ros-amd64.tar` | 软路由系统 (x86 软路由) | 软路由系统原生未压缩容器镜像（支持管理终端拖入直装） |
-| `CubeX-{TAG}-ros-arm64.tar` | 软路由系统 (RB5009/CCR/ARM) | 软路由系统 ARM64 原生容器镜像（适配 64 位 ARM 硬路由） |
-| `CubeX-{TAG}-docker-amd64.tar.gz` | 爱快 iKuai / 通用 Docker / 飞牛 / NAS / PVE | x86 容器离线镜像压缩包（供爱快/通用 Docker 后台手动离线导入及 `install.sh` 无代理兜底使用） |
-| `CubeX-{TAG}-docker-arm64.tar.gz` | 通用 Docker / 树莓派 / ARM64 NAS | ARM64 容器离线镜像压缩包（供 Docker 后台手动离线导入及 `install.sh` 无代理兜底使用） |
-| `CubeX-{TAG}-linux-amd64.zip` | 通用 Linux (x86_64 / Debian / PVE) | 完整离线归档包（脚本自动拉取与无代理离线放置专用，含 `bin/cubex` 与双核） |
-| `CubeX-{TAG}-linux-arm64.zip` | 通用 Linux (ARM64 / aarch64) | ARM64 完整离线归档包（脚本自动拉取与无代理离线放置专用，含 `bin/cubex` 与双核） |
-| `CubeX-{TAG}-linux-armv7.zip` | 通用 Linux (ARMv7l / 32 位 Beta) | ARMv7 完整离线归档包（适配玩客云 / 32 位树莓派，含 `bin/cubex` 与双核） |
+| `cubex_fnos_{tag}_amd64.fpk` | 飞牛 fnOS (x86_64) | 飞牛私有云官方应用中心原生套件安装包 |
+| `cubex_fnos_{tag}_arm64.fpk` | 飞牛 fnOS (aarch64) | 飞牛私有云 ARM64 官方应用中心套件包 (适配 OECT / 树莓派 / RK3566) |
+| `cubex_istoreos_{tag}_amd64.run` | iStoreOS / OpenWrt (x86_64) | 离线自包含 `.run` 一键安装包（含 `procd` / LuCI / 干净卸载） |
+| `cubex_istoreos_{tag}_arm64.run` | iStoreOS / OpenWrt (ARM64) | ARM64 离线自包含 `.run` 一键安装包（含 `procd` / LuCI / 干净卸载） |
+| `CubeX-{tag}-ros-amd64.tar` | 软路由系统 (x86 软路由) | 软路由系统原生未压缩容器镜像（支持管理终端拖入直装） |
+| `CubeX-{tag}-ros-arm64.tar` | 软路由系统 (RB5009/CCR/ARM) | 软路由系统 ARM64 原生容器镜像（适配 64 位 ARM 硬路由） |
+| `CubeX-{tag}-docker-amd64.tar.gz` | 爱快 iKuai / 通用 Docker / 飞牛 / NAS / PVE | x86 容器离线镜像压缩包（供爱快/通用 Docker 后台手动离线导入及 `install.sh` 无代理兜底使用） |
+| `CubeX-{tag}-docker-arm64.tar.gz` | 通用 Docker / 树莓派 / ARM64 NAS | ARM64 容器离线镜像压缩包（供 Docker 后台手动离线导入及 `install.sh` 无代理兜底使用） |
+| `CubeX-{tag}-linux-amd64.zip` | 通用 Linux (x86_64 / Debian / PVE) | 完整离线归档包（脚本自动拉取与无代理离线放置专用，含 `bin/cubex` 与双核） |
+| `CubeX-{tag}-linux-arm64.zip` | 通用 Linux (ARM64 / aarch64) | ARM64 完整离线归档包（脚本自动拉取与无代理离线放置专用，含 `bin/cubex` 与双核） |
+| `CubeX-{tag}-linux-armv7.zip` | 通用 Linux (ARMv7l / 32 位 Beta) | ARMv7 完整离线归档包（适配玩客云 / 32 位树莓派，含 `bin/cubex` 与双核） |
 | `cubexd-linux-amd64` | Linux x86_64 (单二进制) | 后端控制面主守护进程单二进制（面板自更新原地热升级专用） |
 | `cubexd-linux-arm64` | Linux ARM64 (单二进制) | ARM64 后端控制面主守护进程单二进制（面板自更新原地热升级专用） |
 | `cubexd-linux-armv7` | Linux ARMv7l (单二进制 · Beta) | 32 位 ARMv7 后端控制面单二进制（面板自更新原地热升级专用） |
@@ -113,7 +132,7 @@ def gh_api(token, method, path, data=None):
     ]
     curl_bin = r"C:\Program Files\Git\mingw64\bin\curl.exe"
     if not os.path.exists(curl_bin):
-        curl_bin = "curl.exe"
+        curl_bin = shutil.which("curl") or "curl"
     cmd = [curl_bin, "-s", "-w", "\n%{http_code}", "-X", method] + headers
     if PROXY:
         cmd.extend(["-x", PROXY])
@@ -244,7 +263,7 @@ def upload_asset(token, release_id, upload_url_tpl, file_path):
 
     curl_bin = r"C:\Program Files\Git\mingw64\bin\curl.exe"
     if not os.path.exists(curl_bin):
-        curl_bin = "curl.exe"
+        curl_bin = shutil.which("curl") or "curl"
 
     cmd = [
         curl_bin,
@@ -824,6 +843,8 @@ def sync_dockerhub_description(tag: str, highlights: str = "") -> bool:
     print(f"   ✅ Docker Hub Overview 更新并回查确认成功！PATCH HTTP {patch_status}, GET HTTP {get_status}, 最终字节数: {verified_bytes}")
     return True
 
+
+RELEASE_BODY = build_release_body(TAG)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="CubeX GitHub Release & Docker Hub Sync Tool")

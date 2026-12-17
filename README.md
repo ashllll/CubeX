@@ -4,7 +4,7 @@
 
 # CubeX · 树莓派 5 × UniFi UCG Max
 
-[![CubeX 版本](https://img.shields.io/badge/Version-v10.2.8-007AFF?style=flat-square)](meta.json)
+[![CubeX 版本](https://img.shields.io/badge/Version-v10.2.9-007AFF?style=flat-square)](meta.json)
 
 **主网由 UCG 管理，需要分流的设备接入专用 Wi-Fi 或网口。**
 

@@ -4,6 +4,16 @@
 
 ---
 
+## [v10.2.9] - 2026-12-18
+### 本版更新重点
+* **基于上游 v10.2.8 的个人 fork 正式发布版**：完整保留既有的树莓派 5 × UniFi UCG Max 优化（Apple 直连、核心组排除 Download、DNS 缓存 4096、规则/策略优化、默认引擎 mihomo、Pi 监控与安全修复）及上游 v10.2.8 的 RouterOS 非标端口协议自适应、v10.2.7~v10.2.8 宿主联动/双核防断网/跨 VLAN 设备发现能力，并将正式版本号统一推进至 `v10.2.9`（与上游已发布的 `v10.2.8` 隔离，避免标签冲突）。
+* **正式发布脚本适配个人 fork**：`scripts/publish_release.py` 与 `scripts/enforce_10_version_retention.py` 不再硬编码上游仓库，优先读取 `CUBEX_RELEASE_REPO`/`GITHUB_REPOSITORY` 或 `origin` 远程地址；Release 正文自动从 `CHANGELOG.md` 当前版本提取更新重点；修复非 Windows 环境 `curl.exe` 不可用问题；未配置 Docker Hub Token 时跳过 Docker Hub 前置校验，保持 GHCR/fork 发布链路可用；`scripts/bump_version.py` 适配架构拆分后的 `internal/ros/device_runtime.go` 版本号同步与一致性校验，新增随机属性测试 `scripts/tests/test_bump_version_property.py`。
+* **新增 CI/CD 与本地小模型验证链路**：新增 `.github/workflows/ci.yml`（Go vet/test/race、前端构建预压缩、安装器一致性、Python 测试、全栈健康审计与本地小模型复核 job），新增 `scripts/local_model_verify.py`（OpenAI-compatible 本地小模型复核器，支持环境变量或 OpenCode 本地 provider 自动发现、严格 JSON 裁决、失败闭合），新增 `scripts/ci_local.sh` 本地 CI 入口并把本地小模型复核接入 `scripts/package_release.sh`（`--require` 强制门禁）；GitHub Actions 侧通过 `LOCAL_MODEL_BASE_URL`/`LOCAL_MODEL_API_KEY` secrets 与 `LOCAL_MODEL_RUNNER`/`LOCAL_MODEL_NAME` vars 配置，未配置时仅跳过模型步骤而不影响确定性 CI 门禁；本地 release 流程实际调用本地 Qwen 完成复核。
+* **发布脚本与工作流 fork 化**：`docker-publish.yml` 的镜像元数据 source 指向当前仓库，`release-assets.yml` 改为从 GHCR 拉取当前仓库的多架构镜像基础层后再生成大型离线归档；正式发布产物按仓库既有 17 项资产规范生成并执行脱敏/大小/版本审计（Windows 产物继续禁止）。
+* **本版验证与发布记录**：本地自检 `go vet ./...`、`go test -count=1 ./...`、全量 Python 测试（含 `test_bump_version_property.py` 随机属性测试）、`build_installers.py --check`、`audit_codebase_health.py` 17/17 全绿；`scripts/ci_local.sh` 生成证据报告并调用本地 Qwen4-35B-A3B 复核返回 `passed=true`；`CUBEX_SKIP_HEALTH_AUDIT=1 SKIP_RETENTION=1 bash scripts/package_release.sh` 生成 17 项发布资产（三组独立 `cubexd` 二进制、三架构 Linux zip、双架构 Docker/ROS OCI 归档、fnOS `.fpk`、iStoreOS `.run`、`install.sh`、`setup-routeros-v7.rsc`、`SHA256SUMS`），`audit_release_artifacts.py --expected-version v10.2.9 --size-gate` 全部通过（0 敏感/0 凭证/0 订阅/0 x86-64-v3/v4/版本 100% 对齐，大小门禁全 PASS），双份 `SHA256SUMS` 校验通过，本地小模型对发布证据复核返回 `passed=true`。真实设备验收：通过官方 `scripts/systemd/upgrade-controller.sh` 将 v10.2.9 arm64 产物（sha256 `e08a9e44b428d43a4abc117870ad09862446aca438ef56ead8dbda5f3077c35a`）零中断交接至 Pi 5，控制器 PID `2870024 -> 2880201`，交接时核心 mihomo PID `2872177` 保持运行（该 PID 为 00:00:59 订阅自动更新热重载后的核心；本次 handoff 明确 `Transferred control of live mihomo PID 2872177` 且 `Inherited live mihomo`）；`healthz=ok`、`/api/v1/system/status` 显示 `version=v10.2.9`、`core_ready=true`、`tun_ready=true`、72 节点、`/api/v1/system/capabilities` 双核二进制均 ready、Google 204 与百度 200 正常；备份 `/root/cubexd-before-v1029`，Pi 配置未做人工改写。风险/回滚：本地发布构建已执行脱敏/大小/版本三重审计；如需回滚可部署 `/root/cubexd-before-v1029`（v10.2.8）或备份分支 `backup/pre-upstream-sync-590b2b4`；未配置 Docker Hub 凭据时 Docker Hub 同步/校验自动跳过，镜像由 GHCR 工作流发布。
+
+---
+
 ## [v10.2.8] - 2026-12-17
 ### 本版更新重点
 * **RouterOS REST API 自定义非标端口协议自适应与三端统一**：统一 `ros` / `host` / `deployer` 三端协议判定（`22` 端口明确拒绝、`80` 走 `http`、`443` 走 `https`、非标端口短超时自动识别并持久化记录，失败不覆写已有有效配置），彻底解决自定义 HTTP 端口预检通过但联动报 HTTPS 错误的问题。

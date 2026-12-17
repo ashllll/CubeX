@@ -1123,7 +1123,7 @@ func (m *deviceRuntime) postROSWithTimeout(path string, body any, timeout time.D
 // ──────────────────────────────────────────────
 
 func (m *deviceRuntime) getLocalPanelVersion() string {
-	return "v10.2.8"
+	return "v10.2.9"
 }
 
 func (m *deviceRuntime) getEffectiveLocalPanelVersion() string {

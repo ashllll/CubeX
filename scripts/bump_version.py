@@ -58,9 +58,11 @@ print(f"🚀 Atomically bumping CubeX version to {TARGET_VER} ({TARGET_TAG})..."
 replace_in_file("cmd/cubexd/main.go", r'version\s*=\s*"(?:Test\s+)?v?[0-9]+\.[0-9]+(?:\.[0-9]+)?"', f'version = "{TARGET_VER}"')
 replace_in_file("cmd/cubexd/main.go", r'srv\.mcpServer\s*=\s*mcp\.NewServer\(srv,\s*"(?:Test\s+)?v?[0-9]+\.[0-9]+(?:\.[0-9]+)?"\)', f'srv.mcpServer = mcp.NewServer(srv, "{TARGET_VER}")')
 
-# 2. internal/ros/updater.go
-replace_in_file("internal/ros/updater.go", r'func \(m \*Manager\) getLocalPanelVersion\(\) string \{\s*return "(?:Test\s+)?v?[0-9]+\.[0-9]+(?:\.[0-9]+)?"', f'func (m *Manager) getLocalPanelVersion() string {{\n\treturn "{TARGET_VER}"')
-replace_in_file("internal/ros/updater.go", r'latestPanel\s*=\s*"(?:Test\s+)?v?[0-9]+\.[0-9]+(?:\.[0-9]+)?"', f'latestPanel = "{TARGET_VER}"')
+# 2. internal/ros/device_runtime.go (and legacy updater.go facade if present)
+replace_in_file("internal/ros/device_runtime.go", r'func \(m \*deviceRuntime\) getLocalPanelVersion\(\) string \{\s*return "(?:Test\s+)?v?[0-9]+\.[0-9]+(?:\.[0-9]+)?"', f'func (m *deviceRuntime) getLocalPanelVersion() string {{\n\treturn "{TARGET_VER}"')
+if os.path.exists("internal/ros/updater.go"):
+    replace_in_file("internal/ros/updater.go", r'func \(m \*Manager\) getLocalPanelVersion\(\) string \{\s*return "(?:Test\s+)?v?[0-9]+\.[0-9]+(?:\.[0-9]+)?"', f'func (m *Manager) getLocalPanelVersion() string {{\n\treturn "{TARGET_VER}"')
+    replace_in_file("internal/ros/updater.go", r'latestPanel\s*=\s*"(?:Test\s+)?v?[0-9]+\.[0-9]+(?:\.[0-9]+)?"', f'latestPanel = "{TARGET_VER}"')
 
 # 3. meta.json
 replace_in_file("meta.json", r'"version":\s*"(?:Test\s+)?v?[0-9]+\.[0-9]+(?:\.[0-9]+)?"', f'"version": "{TARGET_VER}"')
@@ -101,7 +103,7 @@ subprocess.run([sys.executable, "scripts/build_installers.py", "--check"], check
 print("\n🔍 Verifying atomic version consistency across core files...")
 files_to_verify = {
     'cmd/cubexd/main.go': r'version\s*=\s*"(?:Test\s+)?v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)"',
-    'internal/ros/updater.go': r'return\s*"(?:Test\s+)?v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)"',
+    'internal/ros/device_runtime.go': r'func \(m \*deviceRuntime\) getLocalPanelVersion\(\) string \{\s*return\s*"(?:Test\s+)?v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)"',
     'meta.json': r'"version":\s*"(?:Test\s+)?v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)"',
     'web/package.json': r'"version":\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?)"',
     'scripts/install.sh': r'REL_TAG="(?:Test-)?v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)"',

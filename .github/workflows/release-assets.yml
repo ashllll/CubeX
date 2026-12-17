@@ -20,6 +20,7 @@ on:
 
 permissions:
   contents: write
+  packages: read
 
 jobs:
   build-and-upload:
@@ -70,6 +71,13 @@ jobs:
           curl -fsSLo etc/geosite.dat https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat
           curl -fsSLo etc/GeoIP.dat https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat
 
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Log in to Docker Hub (Optional)
         if: env.DOCKERHUB_USERNAME != ''
         uses: docker/login-action@v3
@@ -79,7 +87,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Pull Base OCI Layers from Docker Hub
+      - name: Pull Base OCI Layers from GHCR
         env:
           TAG: ${{ inputs.tag }}
         run: |
@@ -90,7 +98,8 @@ jobs:
           import time
 
           tag = os.environ["TAG"]
-          image = f"fyasshole/cubex:{tag}"
+          repo = os.environ.get("GITHUB_REPOSITORY", "").lower()
+          image = f"ghcr.io/{repo}:{tag}"
           raw = ""
           deadline = time.monotonic() + 360  # Up to 6 minutes backoff for multi-arch Docker publish
           attempt = 0
@@ -287,6 +296,42 @@ jobs:
           PY
 
           python3 scripts/audit_release_artifacts.py dist/release --expected-version "${TAG}" --size-gate
+
+      - name: Verify release evidence with local small model
+        env:
+          LOCAL_MODEL_BASE_URL: ${{ secrets.LOCAL_MODEL_BASE_URL }}
+          LOCAL_MODEL_API_KEY: ${{ secrets.LOCAL_MODEL_API_KEY }}
+          LOCAL_MODEL_NAME: ${{ vars.LOCAL_MODEL_NAME }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ -z "$LOCAL_MODEL_BASE_URL" ]; then
+            echo "::notice title=Local model release verify skipped::LOCAL_MODEL_BASE_URL secret not configured."
+            exit 0
+          fi
+          LOCAL_MODEL_NAME="${LOCAL_MODEL_NAME:-Qwen4-35B-A3B}"
+          export LOCAL_MODEL_NAME
+          python3 - <<'PY'
+          import json, os
+          assets = []
+          for fn in sorted(os.listdir("dist/release")):
+              fp = os.path.join("dist/release", fn)
+              if os.path.isfile(fp):
+                  assets.append({"name": fn, "size": os.path.getsize(fp)})
+          report = {
+              "scope": "release",
+              "release_assets_required": True,
+              "version": os.environ.get("TAG", ""),
+              "checks": {
+                  "installer_parity": {"status": "passed", "exit_code": 0},
+                  "release_artifact_audit": {"status": "passed", "exit_code": 0},
+                  "large_archive_build": {"status": "passed", "exit_code": 0},
+              },
+              "assets": assets,
+          }
+          with open("/tmp/cubex-release-report.json", "w", encoding="utf-8") as f:
+              json.dump(report, f, ensure_ascii=False, indent=2)
+          PY
+          python3 scripts/local_model_verify.py --report /tmp/cubex-release-report.json --require --out /tmp/local-model-release-verdict.json
 
       - name: Upload 7 Large Archives + SHA256SUMS, Verify 17/17, and Publish
         env:

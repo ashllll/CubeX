@@ -19,7 +19,24 @@ import subprocess
 
 MAX_VERSIONS = 1
 MIN_RELEASE_ASSETS = int(os.environ.get("CUBEX_RETENTION_MIN_ASSETS", "17"))
-REPO = "zyeyefyass/CubeX"
+
+
+def resolve_repo():
+    """Resolve target GitHub repository from env or origin remote (fork-safe)."""
+    v = (os.environ.get("CUBEX_RELEASE_REPO") or os.environ.get("GITHUB_REPOSITORY") or "").strip().strip("/")
+    if v:
+        return v
+    try:
+        url = subprocess.check_output(["git", "remote", "get-url", "origin"], text=True, timeout=10).strip()
+        m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$", url)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return "zyeyefyass/CubeX"
+
+
+REPO = resolve_repo()
 
 # 可选里程碑常驻白名单（全平台统一仅保留最新 1 个正式版）
 PINNED_RELEASES = frozenset()
@@ -251,9 +268,12 @@ def prune_git_tags(keep_tags, dry_run=False):
 
     print(f"   Pruning {len(tags_to_delete)} older git tags from remote and local...")
     tag_errors = []
+    # Only push deletions for tags actually present on origin; local-only tags (e.g. fetched
+    # from upstream) would make `git push --delete` fail with "remote ref does not exist".
+    remote_to_delete = [t for t in tags_to_delete if t in remote_tags]
     batch_size = 10
-    for i in range(0, len(tags_to_delete), batch_size):
-        batch = tags_to_delete[i:i+batch_size]
+    for i in range(0, len(remote_to_delete), batch_size):
+        batch = remote_to_delete[i:i+batch_size]
         cmd = ['git', 'push', 'origin', '--delete'] + batch
         push_res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         if push_res.returncode != 0:
@@ -460,6 +480,9 @@ def run_readiness_fuse(expected_tag="", min_assets=MIN_RELEASE_ASSETS):
     d_user = os.environ.get("DOCKERHUB_USERNAME") or "fyasshole"
     jwt = ""
     d_tok = get_dockerhub_token()
+    if not d_tok and os.environ.get("CUBEX_DOCKERHUB_REQUIRED", "0") != "1":
+        print("   DockerHub: SKIP - no Docker Hub token configured (GHCR/fork release mode)")
+        return True, latest_tag, "GitHub Release 已就绪；未配置 Docker Hub 凭据，已跳过 Docker Hub 前置校验"
     if d_tok:
         try:
             login_url = "https://hub.docker.com/v2/users/login/"
