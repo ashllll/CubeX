@@ -19,6 +19,15 @@ var findNftBinaryFunc = func() (string, bool) {
 	return netenv.FindHostBinary("nft")
 }
 
+// SetFindNftBinaryFuncForTest 供跨包测试注入 nft 查找行为，返回还原函数。
+func SetFindNftBinaryFuncForTest(fn func() (string, bool)) func() {
+	prev := findNftBinaryFunc
+	if fn != nil {
+		findNftBinaryFunc = fn
+	}
+	return func() { findNftBinaryFunc = prev }
+}
+
 var runAtomicNftFunc = func(ctx context.Context, nftPath, script string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, nftPath, "-f", "-")
 	cmd.Stdin = bytes.NewBufferString(script)

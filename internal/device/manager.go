@@ -601,7 +601,7 @@ func (m *Manager) GetDevices() []Device {
 					if existing.Interface == "" {
 						existing.Interface = iface
 					}
-				} else {
+				} else if len(deviceMap) < maxDiscoveredHosts {
 					deviceMap[ip] = &Device{
 						IP:        ip,
 						MAC:       macUpper,
@@ -638,7 +638,7 @@ func (m *Manager) GetDevices() []Device {
 						if existing, ok := deviceMap[srcIP]; ok {
 							existing.Online = true
 							existing.LastSeen = now
-						} else {
+						} else if len(deviceMap) < maxDiscoveredHosts {
 							deviceMap[srcIP] = &Device{
 								IP:       srcIP,
 								Source:   "活跃链路",

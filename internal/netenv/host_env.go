@@ -9,12 +9,12 @@ import (
 	"strings"
 )
 
-// FindHostBinary resolves a host/container binary via PATH first, then standard sbin/bin fallback paths.
+// FindHostBinary resolves a host/container binary via PATH first, then explicit extraDirs, then standard sbin/bin fallback paths.
 func FindHostBinary(name string, extraDirs ...string) (string, bool) {
 	if p, err := exec.LookPath(name); err == nil && strings.TrimSpace(p) != "" {
 		return p, true
 	}
-	dirs := append([]string{"/usr/sbin", "/sbin", "/usr/local/sbin", "/usr/bin", "/bin"}, extraDirs...)
+	dirs := append(append([]string{}, extraDirs...), "/usr/sbin", "/sbin", "/usr/local/sbin", "/usr/bin", "/bin")
 	for _, d := range dirs {
 		cand := filepath.Join(d, name)
 		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {

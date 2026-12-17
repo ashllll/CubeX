@@ -18,8 +18,9 @@ func TestV1019_FastPathDegradeChineseAndIdempotent(t *testing.T) {
 	sup := NewLTSDaemonSupervisor(nil, rec, nil, 50*time.Millisecond)
 
 	// 1. Mock missing nft binary under container env -> pure Chinese, CatSystemAdapt, INFO level, no $PATH leak
-	t.Setenv("PATH", t.TempDir())
 	t.Setenv("CUBEX_SUPERVISED", "1")
+	restoreNft := dataplane.SetFindNftBinaryFuncForTest(func() (string, bool) { return "", false })
+	defer restoreNft()
 	spec := dataplane.FastPathSpec{TunInterface: "cubex-tun", DNSListenPort: 53}
 
 	sup.EnableKernelFastPathSafely(context.Background(), spec)
