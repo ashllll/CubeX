@@ -66,15 +66,14 @@ TAG = get_tag()
 
 RELEASE_TITLE = f"CubeX {TAG}"
 
-RELEASE_BODY = f"""## CubeX {TAG} 日志原地裁剪、双核 v1.19.35/v1.14.9 对齐、单节点指纹禁用与 TUN 协议栈切换
+RELEASE_BODY = f"""## CubeX {TAG} RouterOS 非标端口协议自适应、ROS 7.21+ 脚本动态解析与零断网切核熔断
 
-本次更新带来存储与日志防满盘原地自愈、内置双核稳定版对齐、规则与协议字段深度净化、单节点内容指纹禁用全链路同步以及系统设置 `TUN 协议栈` 切换等重要增强，并自本版起全平台正式切换为「仅保留最新 1 个正式版」存留门禁，老用户可在控制台直接在线升级。
+本次更新重点打通 RouterOS REST API 自定义非标端口协议自动识别与记忆，升级 RouterOS v7.21~v7.25+ `.rsc` 一键脚本为 `:parse` 动态双轨兼容，并新增双核切换前的二进制完整性与架构前置硬熔断，老用户可在控制台直接在线升级。
 
 ### 本版更新重点
-* **存储防爆破与日志原地裁剪**：PVE LXC 默认磁盘调整至 `4GB`；OpenRC 重启前自动清理孤立临时文件并对超 `10 MiB` 日志经内存盘原地裁剪保留尾部 `1 MiB`（保持原 inode 不变）；运行期 3 分钟自动巡检并对超 `15 MiB` 或磁盘余量 `< 100 MiB` 日志原地截断，配合 `30s` 内核错行合并与 `60s` 编译器统计去重，根治日志撑爆引导盘。
-* **双核稳定版对齐与规则/协议深度净化**：内置三架构内核同步对齐 `Mihomo v1.19.35` 与 `sing-box v1.14.9`；统一剥离 `GEOSITE/RULE-SET` 冗余 `rule-set:/geosite:/geoip:` 前缀并核验双核规则集，清理 `VLESS` 残留 `alterId`/`cipher: auto` 与 `AnyTLS` 冗余 `servername` 并透传 `ALPN`；`dry-run` 与双核切换失败直透真实脱敏定位行。
-* **单节点指纹禁用、纯 IPv6 标识与交互打磨**：支持单节点按内容指纹禁用（贯穿网关双核、测速、`Top 3` 抽检与四格式随身导出，换链/回退不复活并修复并发写覆盖与深拷贝隔离）；新增仅 `AAAA` 无 `A` 记录域名「仅 IPv6」提示；策略切区弹窗确认与选中高亮/最快徽章解耦，系统设置新增 `TUN 协议栈`（`mixed`/`system`/`gvisor`）局部 `PATCH` 保存与全端 JSON 报错透传。
-* **OpenWrt 联合识别与全平台 1 版本留存新政**：补齐 OpenWrt SSH 交互认证与 `uci + fw4/fw3` 联合识别；自本版起 `enforce_10_version_retention.py` 切换为仅留存最新 1 个正式版并自带 17 项资产与 Docker Hub 激活前置熔断校验。
+* **RouterOS REST API 自定义非标端口协议自适应与三端统一**：统一 `internal/ros`、宿主联动与部署驱动协议探测口径（`80` 优先 `http`、`443` 优先 `https`、自定义非标端口短超时自动试探 `http/https` 并记忆有效协议，彻底拒绝 `22` 端口错填），解决自定义 HTTP 端口预检通过但联动报 HTTPS 协议错配问题。
+* **RouterOS v7.21~v7.25+ `.rsc` 一键脚本动态 `:parse` 双轨兼容**：重构 `setup-routeros-v7.rsc` 将容器新旧参数改为 `:parse` 运行时动态执行以消除新版固件 `/import` 静态参数预检报错；写入 `/container` 内存限制字段（`restart-policy` / `memory-high` / `memory-max`）支持跨版本优雅降级而不阻断路由下发。
+* **双核切换零断网前置熔断与二进制统一寻址**：`SwitchEngine` 在停旧核与清理连接表前强制校验目标内核二进制完整性与 ELF 架构（扩展 `<exeDir>/../bin` 同级目录自动识别），缺失或不兼容时保持当前健康核零中断运行并给出精准中文修复引导；同步开放 `/api/v1/system/capabilities` 展示双核与架构兼容状态。
 
 ---
 

@@ -4,6 +4,17 @@
 
 ---
 
+## [v10.2.8] - 2026-12-17
+### 本版更新重点
+* **RouterOS REST API 自定义非标端口协议自适应与三端统一**：统一 `ros` / `host` / `deployer` 三端协议判定（`22` 端口明确拒绝、`80` 走 `http`、`443` 走 `https`、非标端口短超时自动识别并持久化记录，失败不覆写已有有效配置），彻底解决自定义 HTTP 端口预检通过但联动报 HTTPS 错误的问题。
+* **RouterOS v7.21~v7.25+ `.rsc` 一键脚本动态 `:parse` 双轨兼容**：`setup-routeros-v7.rsc` 将容器新旧参数改为运行时 `:parse` 动态兼容，消除新版固件 `/import` 静态预解析报错；`/container` 内存限制字段支持跨版本优雅降级而不阻断核心路由下发。
+* **双核切换零断网前置熔断与二进制统一寻址**：停旧核前硬校验目标内核二进制完整性及 ELF 架构（扩展 `<exeDir>/../bin` 自动寻址），缺失或不兼容时保持健康旧核零中断运行并给出精准中文修复引导；补齐 `/api/v1/system/capabilities` 双核就绪检测与前端告警。
+### 合并上游 v10.2.8（保留个人 fork 优化）
+* **上游同步**：将 `upstream/main`（v10.2.8）合并到个人分支，保留 fork 已有架构拆分（`internal/ros` facade/deviceRuntime/restTransport/routingModule、`internal/host` HostLink 适配器、`internal/failover` 等）与既有优化（Apple 直连、核心组排除 Download、DNS 缓存 4096、规则/策略优化、默认引擎 mihomo、Pi 5 监控与安全修复）；上游官方修复按 fork 模块移植而非回退重构：单独补 `internal/ros/scheme.go` 端口协议自适应与 `restTransport` scheme fallback/持久化，`internal/host` RouterOS 探测/保存 scheme 与 `PreserveHostDHCP`，`internal/engine` 二进制统一寻址与切换前预检、watchdog 上游全灭抑制轮切与 EWMA 跨区逃生回调，以及 `routes_ha`/`routes_core`/`routes_v994` 的 v10.2.7/v10.2.8 路由与探测能力。
+* **验证与三轮审核**：第一轮本地自检：前端 `npm run build` 生产构建并 `scripts/precompress_dist.py` 预压缩嵌入 `cmd/cubexd/dist`；`go test -count=1 ./...` 全包通过（含上游新增 `scheme_test.go`、`routes_v1027_features_test.go`、`routes_v1028_test.go`、`v1027_cross_vlan_test.go`、`v1027_preserve_dhcp_test.go` 等及新增随机属性测试 `TestPropertyROSSchemeCandidatesAndURLInvariants`）；`go test -race -count=1 ./...`、`go vet ./...` 全过；`PYTHONPATH=/tmp/cubex-test-deps python3 -m unittest discover -s scripts/tests` 35 项通过（Pillow 仅用于 fnOS fpk 测试）；`python3 scripts/build_installers.py --check` 通过；`python3 scripts/audit_codebase_health.py` 17/17 全绿 0 告警；`python3 scripts/compile_linux.py` 编译三架构 `dist/cubexd-linux-*` 与 `dist/cubex-linux-*` 并刷新双份 `SHA256SUMS`（`shasum -a 256 -c dist/SHA256SUMS` 与根目录清单均通过，arm64 新产物 sha256 `0ffe391517bffca887cbcbe92c32ac5c8dfb98ac4df35a5aa214f03c68fdc352`）。第二轮独立复核：本地 `grunt` 小模型只读复跑关键测试/竞态/vet/安装器一致性/校验和/静态契约检查并逐项 PASS，无残留冲突标记。第三轮 Pi 5 真机零中断验收：通过官方 `scripts/systemd/upgrade-controller.sh` 交接，控制器 PID `2856825 -> 2869579`，核心 mihomo PID `2852804` 全程未变、`healthz=ok`、`/api/v1/system/overview` 显示 `panel_curr_version=v10.2.8`、`/api/v1/system/status` `core_ready=true`/`tun_ready=true`/75 节点、`/api/v1/system/capabilities` 双核二进制 `ready=true`、前端嵌入资源 `main-BIjq6xf2.js.gz` 正常返回、`config.ir.json`（`803e21c8...`）与 `config.yaml`（`39d4cb03...`）哈希未变（`cache-size: 4096`/Download 隔离/AI Glados 链/Apple 直连保持）、Google 204 与百度 200 正常、无新增 ERROR/FATAL；执行回滚演练：切回旧版 v10.2.7（PID `2869579 -> 2869917`，健康与版本校验通过）后再零中断部署本版（PID `2869917 -> 2870024`，mihomo PID 仍 `2852804`，final health ok，旧 `.next` 已清理）。备份：Pi `/root/cubexd-before-v1028-20261217-235604`、`/root/config.ir.json.before-v1028`、`/root/config.yaml.before-v1028`；Git 合并前分支 `backup/pre-upstream-sync-590b2b4`。风险/回滚：已删/改动行为均来自上游官方修复并在 fork 现有模块逐项移植；如需回滚可恢复 `backup/pre-upstream-sync-590b2b4` 并重新部署旧二进制 v10.2.7，配置未改写无需还原。
+
+---
+
 ## [v10.2.7] - 2026-12-17
 ### 编译器级优化：核心组排除下载节点、高内存 DNS 缓存提升并上线 Pi 5
 * **核心组支持排除关键字（复用现有过滤实现）**：`internal/schema/groups.go` 的极简核心模式在构建 `🌐 国外流量` 节点池时遵循该组既有 `exclude_keywords`，直接复用项目成熟的 `FilterNodesByKeywordsWithExclude`（`logic=ALL` + `ExcludeKeywords`）语义，未另写匹配函数；Pi 现网设置 `exclude_keywords=["Download"]` 后核心组由 75 节点收敛为 72 节点，3 个 `[glados] Download-01/02/03` 仅保留在 `🧚 下载-Glados` 专用下载组（`Download` fallback 仍为 STT 优先 → Glados 专用下载）。新增随机属性测试 `TestMinimalCoreOverseasExcludeKeywordsProperty`、单测 `TestMinimalCoreExcludesDedicatedDownloadNodes` 以及双核编译集成测试 `TestMinimalCoreExcludeKeywordsDualEngine`（Mihomo/sing-box 组内容均校验）。
@@ -57,6 +68,12 @@
 * **Pi 历史迁移快照残留清理**：归档并删除 `/opt/cubex/store/migrations/pre-v10-*/data/` 中 156 份旧模拟状态文件副本至 `/home/llll/cubex-migration-obsolete-20261215.tar.gz`，保留其余配置迁移快照用于回滚（仍约 109MB，不影响运行）。
 * **剩余代码巡检**：盘点全部生产包（含 AI/engine/ros/host/diag/probe/upstream/adblock/openwrt/device/dataplane/netenv）的 raw goroutine、直接写文件与未覆盖测试点；已处理上述并发 panic 与掉电截断风险，未发现其他模拟路由/硬编码伪造结果；新增编译策略属性测试覆盖境外 STUN 随机域名不落入直连分类。
 * **本轮验证与最终部署**：Go build/vet、全量 `go test -count=1 ./...`、全量 `go test -race -count=1 ./...`（全部包通过、无 data race）、Python 监控 17 项、审计/前端 provide/goroutine 安全/默认引擎契约测试（9 项）、`scripts/audit_codebase_health.py` 17/17（0 告警 0 失败，Check 2 raw goroutine=0 / SafeGo=117）与 Linux arm64 交叉编译通过；`dist/SHA256SUMS` 与根 `SHA256SUMS` 全部校验 OK。Pi 最终运行文件即仓库发版产物 `dist/cubexd-linux-arm64`（sha256 `b788e458c4e1696f6cb7f5dc58a9db66a5f4da2ce8b581b4b1c7c4df7fd36ca5`，零停机 handoff 部署，旧 `.next` 自动清理，旧模拟状态文件在两处活动目录均为 0）；备份 `/home/llll/cubexd-before-final-main-20261215`（前版 `daadb663...`）。测试窗口内 watchdog 曾因上游探测连续超时自动容灾切换至 mihomo 一次，随后通过协调切回 `active_engine=singbox`；用户确认初始化搭建引擎为 mihomo 后，已再次通过 `/api/v1/engine/switch` 切回 `mihomo` 并确认 `config.ir.json` 的 `meta.active_engine=mihomo`、mihomo 进程运行、69 节点/22 分组、TUN ready、Google 204/Baidu 200；最终 `/api/v1/security/radar` 100 分、`network.ipv6=false`、`webrtc_stun` 与全部 6 项 PASS。本轮已将前端、CLI、引擎兜底与安全模块中残留的 sing-box 默认点全部改为优先 mihomo（详见上条），Pi 当前 `active_engine=mihomo`。风险：历史迁移快照仍保留完整配置副本占用约 109MB，如需释放磁盘可另行归档；监控自检实际发出了 2 条测试通知（已确认送达通道）。
+
+### 上游 v10.2.7 同步更新重点
+* **飞牛 fnOS ARM64 `.fpk` 安装兼容修复与双架构校验加固**：修正 ARM64 `.fpk` 套件 `manifest` 平台标识并通过 `try...finally` 安全重置与发布审计 `arch/platform` 一票否决门禁，支持 OECT、RK3588 等 ARM64 飞牛设备应用中心直接安装。
+* **极端地区全灭自愈收敛与运行态逃生**：彻底停止对只读 `URLTest/Fallback` 组发送 Clash API `PUT` 请求以消除 `400` 日志刷屏；顶层策略组在连续多轮全灭时仅通过运行态跨区逃生并记录中文原因，严禁篡改持久化 `config.ir.json` 用户偏好；`Watchdog` 准确区分上游节点全灭与内核真崩溃，抑制无意义双核乒乓互切。
+* **主路由共生安全与跨 VLAN 设备管控增强**：主路由已存管理凭据默认脱敏折叠，并新增「跳过修改主路由 DHCP」全生命周期对称开关（覆盖 RouterOS / 爱快 / OpenWrt 下发、变更预览与撤回保护）；支持主路由跨 VLAN 多子网设备发现（带缓存防刷）及单设备精确锁线，并在目标节点禁用或剔除时安全回退默认策略。
+* **三色探针 `403` 消噪、订阅手动引导与 `Telegram` UDP 提示**：统一浏览器请求头与多目标容错序探测消除单点 `HTTP 403` 误报，订阅遭遇 `403` 防护拦截时提供一键跳转手动/本地节点导入，同时在 `Telegram` 策略卡提示 UDP 转发建议。
 ---
 
 ## [v10.2.6] - 2026-12-14

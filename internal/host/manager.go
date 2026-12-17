@@ -19,20 +19,35 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/zyeyefyass/CubeX/internal/config"
+	"github.com/zyeyefyass/CubeX/internal/ikuai"
 	"github.com/zyeyefyass/CubeX/internal/netenv"
 	"github.com/zyeyefyass/CubeX/internal/netutil"
+	"github.com/zyeyefyass/CubeX/internal/openwrt"
+	"github.com/zyeyefyass/CubeX/internal/ros"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
 
 // HostConfig stores the SSH credentials for communicating with the host OS (e.g., fnOS, PVE, Debian, Ubuntu, iKuai).
 type HostConfig struct {
-	Enabled      bool   `json:"enabled"`
-	Host         string `json:"host"`
-	Port         int    `json:"port"`
-	User         string `json:"user"`
-	Password     string `json:"password"`
-	PrivateKey   string `json:"private_key"`
-	PlatformType string `json:"platform_type,omitempty"` // "auto", "routeros", "ikuai", "openwrt", "linux"
+	Enabled          bool   `json:"enabled"`
+	Host             string `json:"host"`
+	Port             int    `json:"port"`
+	Scheme           string `json:"scheme,omitempty"` // "", "http", "https"
+	User             string `json:"user"`
+	Password         string `json:"password"`
+	PrivateKey       string `json:"private_key"`
+	PlatformType     string `json:"platform_type,omitempty"` // "auto", "routeros", "ikuai", "openwrt", "linux"
+	PreserveHostDHCP bool   `json:"preserve_host_dhcp,omitempty"`
+}
+
+// HostRouterClient represents a sanitized LAN/VLAN device discovered from a companion main router.
+type HostRouterClient struct {
+	IP        string
+	MAC       string
+	HostName  string
+	Interface string
+	Source    string
+	Online    bool
 }
 
 // HostInfo represents status and telemetry probed from the host system.
@@ -178,6 +193,23 @@ func (m *Manager) readROSConfigTarget() (host string, port int, user, password s
 	return rosCfg["host"], p, rosCfg["user"], rosCfg["password"]
 }
 
+func (m *Manager) saveROSScheme(host string, port int, scheme string) {
+	sch := ros.NormalizeROSScheme(scheme)
+	if sch == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if strings.EqualFold(strings.TrimSpace(m.config.Host), strings.TrimSpace(host)) &&
+		m.config.Port == port && m.config.Enabled &&
+		ros.NormalizeROSScheme(m.config.Scheme) != sch {
+		m.config.Scheme = sch
+		if data, err := json.MarshalIndent(m.config, "", "  "); err == nil && strings.TrimSpace(m.configFile) != "" {
+			_ = schema.WriteFileAtomicSecure(m.configFile, data)
+		}
+	}
+}
+
 func (m *Manager) buildHostLink() *HostLink {
 	return newHostLink(HostLinkDeps{
 		GetConfig:           m.GetConfig,
@@ -188,6 +220,7 @@ func (m *Manager) buildHostLink() *HostLink {
 		RunCommand:          m.RunCommand,
 		SyncROSConfig:       m.syncToROSConfig,
 		ReadROSConfigTarget: m.readROSConfigTarget,
+		SaveROSScheme:       m.saveROSScheme,
 		LocalMetrics:        m.localMetricsSnapshot,
 		GOOS:                runtime.GOOS,
 		Now:                 time.Now,
@@ -290,7 +323,11 @@ func (m *Manager) SaveConfig(cfg HostConfig) error {
 	if cfg.User == "" {
 		cfg.User = "root"
 	}
-	sameTarget := cfg.Host == m.config.Host && (cfg.PlatformType == "" || m.config.PlatformType == "" || cfg.PlatformType == m.config.PlatformType)
+	sameTarget := cfg.Host == m.config.Host && cfg.Port == m.config.Port && (cfg.PlatformType == "" || m.config.PlatformType == "" || cfg.PlatformType == m.config.PlatformType)
+	cfg.Scheme = ros.NormalizeROSScheme(cfg.Scheme)
+	if cfg.Scheme == "" && sameTarget && m.config.Scheme != "" {
+		cfg.Scheme = ros.NormalizeROSScheme(m.config.Scheme)
+	}
 	if cfg.Password == "******" || (cfg.Password == "" && sameTarget) {
 		cfg.Password = m.config.Password
 	}
@@ -765,6 +802,67 @@ func (m *Manager) ExecuteHostUpgrade() (string, error) {
 		return "", fmt.Errorf("宿主机 SSH 连接未配置")
 	}
 	return m.RunCommand(cfg, "DEBIAN_FRONTEND=noninteractive apt-get upgrade -y")
+}
+
+// FetchHostRouterClients fetches LAN & cross-VLAN devices from a configured iKuai or OpenWrt main router (2s bounded, <= 512).
+// Returns nil immediately when operating in pure credential-free bypass mode.
+func (m *Manager) FetchHostRouterClients(maxLimit int) []HostRouterClient {
+	if maxLimit <= 0 || maxLimit > 512 {
+		maxLimit = 512
+	}
+	m.mu.RLock()
+	cfg := m.config
+	cached := m.cachedInfo
+	m.mu.RUnlock()
+	if !cfg.Enabled || strings.TrimSpace(cfg.Host) == "" {
+		return nil
+	}
+	plat := strings.ToLower(strings.TrimSpace(cfg.PlatformType))
+	if (plat == "" || plat == "auto") && cached != nil {
+		plat = strings.ToLower(strings.TrimSpace(cached.PlatformID))
+	}
+	switch plat {
+	case "ikuai":
+		client := ikuai.NewClient(ikuai.Config{
+			Host:             cfg.Host,
+			Port:             cfg.Port,
+			User:             cfg.User,
+			Password:         cfg.Password,
+			PreserveHostDHCP: cfg.PreserveHostDHCP,
+		})
+		rows, err := client.FetchLANClients(maxLimit)
+		if err != nil || len(rows) == 0 {
+			return nil
+		}
+		out := make([]HostRouterClient, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, HostRouterClient{
+				IP: r.IP, MAC: r.MAC, HostName: r.HostName, Interface: r.Interface, Source: "iKuai 主路由", Online: r.Online,
+			})
+		}
+		return out
+	case "openwrt", "istoreos":
+		client := openwrt.NewClient(openwrt.Config{
+			Host:             cfg.Host,
+			Port:             cfg.Port,
+			User:             cfg.User,
+			Password:         cfg.Password,
+			PreserveHostDHCP: cfg.PreserveHostDHCP,
+		})
+		rows, err := client.FetchLANClients(maxLimit)
+		if err != nil || len(rows) == 0 {
+			return nil
+		}
+		out := make([]HostRouterClient, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, HostRouterClient{
+				IP: r.IP, MAC: r.MAC, HostName: r.HostName, Interface: r.Interface, Source: "OpenWrt 主路由", Online: r.Online,
+			})
+		}
+		return out
+	default:
+		return nil
+	}
 }
 
 func (m *Manager) SetupOpenWrtIPv6() ([]string, error) {
@@ -1400,6 +1498,15 @@ func (m *Manager) PreviewHostLink() HostLinkPreview {
 	return m.ensureHostLink().Preview(HostLinkRequest{
 		Config: m.GetConfig(),
 		Cached: m.GetCachedHostInfo(),
+	})
+}
+
+// PreviewHostLinkWithConfig returns the host-link preview for an explicit config override.
+func (m *Manager) PreviewHostLinkWithConfig(cfg HostConfig, localIP string) HostLinkPreview {
+	return m.ensureHostLink().Preview(HostLinkRequest{
+		Config:  cfg,
+		Cached:  m.GetCachedHostInfo(),
+		CubexIP: localIP,
 	})
 }
 

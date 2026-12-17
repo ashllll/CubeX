@@ -307,11 +307,21 @@ func (s *Server) handleHostPreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	cfg := s.hostMgr.GetConfig()
+	plat := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("platform")))
+	if plat != "" && plat != "auto" {
+		cfg.PlatformType = plat
+	}
+	if ph := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("preserve_host_dhcp"))); ph == "true" || ph == "1" {
+		cfg.PreserveHostDHCP = true
+	} else if ph == "false" || ph == "0" {
+		cfg.PreserveHostDHCP = false
+	}
 	localIP := detectOutboundIP()
 	if localIP == "" {
 		localIP = "<本机探测IP>"
 	}
-	sendJSON(w, s.hostMgr.PreviewHostLinkWithLocalIP(localIP))
+	sendJSON(w, s.hostMgr.PreviewHostLinkWithConfig(cfg, localIP))
 }
 
 func (s *Server) handleHostInfo(w http.ResponseWriter, r *http.Request) {
@@ -367,11 +377,19 @@ func (s *Server) handleHostConfig(w http.ResponseWriter, r *http.Request) {
 				if portVal <= 0 {
 					portVal = 80
 				}
-				_ = s.rosMgr.SaveConfig(map[string]string{
-					"host":     cfg.Host,
-					"port":     strconv.Itoa(portVal),
-					"user":     cfg.User,
+				_ = s.rosMgr.SaveConfig(map[string]any{
+
+					"host": cfg.Host,
+
+					"port": strconv.Itoa(portVal),
+
+					"scheme": cfg.Scheme,
+
+					"user": cfg.User,
+
 					"password": cfg.Password,
+
+					"preserve_host_dhcp": cfg.PreserveHostDHCP,
 				})
 			} else if plat != "" && plat != "auto" && s.rosMgr != nil && s.rosMgr.IsConfigured() {
 				// Switching explicitly to another platform (iKuai/OpenWrt/Linux/fnOS/PVE) clears stale ros-config.json
@@ -494,6 +512,11 @@ func (s *Server) handleROSApply(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	prevIRJSON := s.snapshotCurrentIRJSON()
+
+	if s.hostMgr != nil && strings.TrimSpace(s.hostMgr.GetConfig().Host) != "" && s.rosMgr != nil {
+		s.rosMgr.SetPreserveHostDHCP(s.hostMgr.GetConfig().PreserveHostDHCP)
+	}
+
 	res, err := s.rosMgr.ApplyRouting(req.TargetIP)
 	if err != nil {
 		sendJSON(w, map[string]any{"error": err.Error()})
@@ -636,6 +659,11 @@ func (s *Server) handleROSCleanAndReapply(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
+
+	if s.hostMgr != nil && strings.TrimSpace(s.hostMgr.GetConfig().Host) != "" && s.rosMgr != nil {
+		s.rosMgr.SetPreserveHostDHCP(s.hostMgr.GetConfig().PreserveHostDHCP)
+	}
+
 	res, err := s.rosMgr.CleanAndReapplyRouting(req.TargetIP)
 	if err != nil {
 		sendJSON(w, map[string]any{"error": err.Error(), "actions": localRemediations})
@@ -1425,8 +1453,11 @@ func (s *Server) handleOpenWrtInspect(w http.ResponseWriter, r *http.Request) {
 	port := 80
 	user := "root"
 	pass := ""
+
+	preserveDHCP := false
 	if s.hostMgr != nil {
 		hostCfg := s.hostMgr.GetConfig()
+		preserveDHCP = hostCfg.PreserveHostDHCP
 		if hostCfg.Host != "" {
 			hostIP = hostCfg.Host
 			port = hostCfg.Port
@@ -1451,10 +1482,11 @@ func (s *Server) handleOpenWrtInspect(w http.ResponseWriter, r *http.Request) {
 		cubexIP = detectOutboundIP()
 	}
 	resp, err := s.hostMgr.InspectOpenWrtHost(r.Context(), host.HostConfig{
-		Host:     hostIP,
-		Port:     port,
-		User:     user,
-		Password: pass,
+		Host:             hostIP,
+		Port:             port,
+		User:             user,
+		Password:         pass,
+		PreserveHostDHCP: preserveDHCP,
 	}, cubexIP)
 	if err != nil {
 		sendJSON(w, map[string]any{
@@ -1485,8 +1517,11 @@ func (s *Server) handleOpenWrtApply(w http.ResponseWriter, r *http.Request) {
 	port := 80
 	user := "root"
 	pass := ""
+
+	preserveDHCP := false
 	if s.hostMgr != nil {
 		hostCfg := s.hostMgr.GetConfig()
+		preserveDHCP = hostCfg.PreserveHostDHCP
 		if hostCfg.Host != "" {
 			hostIP = hostCfg.Host
 			port = hostCfg.Port
@@ -1511,10 +1546,11 @@ func (s *Server) handleOpenWrtApply(w http.ResponseWriter, r *http.Request) {
 		cubexIP = detectOutboundIP()
 	}
 	applyRes, err := s.hostMgr.ApplyOpenWrtHost(r.Context(), host.HostConfig{
-		Host:     hostIP,
-		Port:     port,
-		User:     user,
-		Password: pass,
+		Host:             hostIP,
+		Port:             port,
+		User:             user,
+		Password:         pass,
+		PreserveHostDHCP: preserveDHCP,
 	}, cubexIP)
 	if err != nil {
 		sendJSON(w, map[string]any{

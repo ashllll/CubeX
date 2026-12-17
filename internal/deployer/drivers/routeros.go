@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -42,13 +43,17 @@ func (a *rosManagerAdapter) ProbeSystem(ctx context.Context, hostAddr string, po
 	if err != nil {
 		return "", "", false, false, err
 	}
-	scheme := "http"
-	if validPort == 443 {
-		scheme = "https"
-	}
-	baseURL := fmt.Sprintf("%s://%s:%d/rest", scheme, hostAddr, validPort)
-	getJSON := func(path string, dst any) error {
-		req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
+	portStr := strconv.Itoa(validPort)
+	schemes := ros.ResolveROSSchemeCandidates(portStr, "")
+
+	getJSON := func(baseURL, path string, dst any, probeTimeout time.Duration) error {
+		reqCtx := ctx
+		var cancel context.CancelFunc
+		if probeTimeout > 0 {
+			reqCtx, cancel = context.WithTimeout(ctx, probeTimeout)
+			defer cancel()
+		}
+		req, rErr := http.NewRequestWithContext(reqCtx, http.MethodGet, baseURL+path, nil)
 		if rErr != nil {
 			return rErr
 		}
@@ -58,23 +63,47 @@ func (a *rosManagerAdapter) ProbeSystem(ctx context.Context, hostAddr string, po
 			return doErr
 		}
 		defer netutil.DrainAndCloseBody(resp)
-		if resp.StatusCode == http.StatusUnauthorized {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			return errors.New("RouterOS REST API 账号或密码错误 (401)")
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			if ros.IsROSHTTPMismatchResponse(resp.StatusCode, errBody) {
+				return fmt.Errorf("RouterOS REST HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+			}
 			return fmt.Errorf("RouterOS REST HTTP %d", resp.StatusCode)
 		}
 		return json.NewDecoder(resp.Body).Decode(dst)
 	}
+
 	var resInfo map[string]any
-	if err := getJSON("/system/resource", &resInfo); err != nil {
-		return "", "", false, false, err
+	var baseURL string
+	var probeErr error
+	for i, sch := range schemes {
+		candURL, uErr := ros.BuildROSURLWithScheme(hostAddr, portStr, sch, "")
+		if uErr != nil {
+			probeErr = uErr
+			continue
+		}
+		candURL = strings.TrimSuffix(candURL, "/")
+		probeErr = getJSON(candURL, "/system/resource", &resInfo, 3*time.Second)
+		if probeErr == nil {
+			baseURL = candURL
+			break
+		}
+		if strings.Contains(probeErr.Error(), "401") || (i+1 < len(schemes) && !ros.IsROSProtocolMismatchErr(probeErr)) {
+			break
+		}
+	}
+	if baseURL == "" {
+		return "", "", false, false, probeErr
 	}
 	arch := normalizeArch(fmt.Sprint(resInfo["architecture-name"]))
 	ver := fmt.Sprint(resInfo["version"])
+
 	var pkgs []map[string]any
 	hasContainer := false
-	if getJSON("/system/package", &pkgs) == nil {
+	if getJSON(baseURL, "/system/package", &pkgs, 0) == nil {
 		for _, p := range pkgs {
 			if fmt.Sprint(p["name"]) == "container" && fmt.Sprint(p["disabled"]) != "true" {
 				hasContainer = true
@@ -82,9 +111,10 @@ func (a *rosManagerAdapter) ProbeSystem(ctx context.Context, hostAddr string, po
 			}
 		}
 	}
+
 	deviceModeOK := true
 	var dm map[string]any
-	if getJSON("/system/device-mode", &dm) == nil {
+	if getJSON(baseURL, "/system/device-mode", &dm, 0) == nil {
 		if v, ok := dm["container"]; ok {
 			s := strings.ToLower(fmt.Sprint(v))
 			deviceModeOK = (s == "true" || s == "yes")
@@ -196,6 +226,7 @@ func (d *RouterOSDriver) Preflight(ctx context.Context, spec deployer.TargetSpec
 		})
 		return report, nil
 	}
+
 	arch, ver, hasContainer, dmOK, err := d.rosCtrl.ProbeSystem(ctx, hostAddr, port, user, spec.Password)
 	if err != nil {
 		report.Checks = append(report.Checks, deployer.PreflightCheckItem{
@@ -207,6 +238,7 @@ func (d *RouterOSDriver) Preflight(ctx context.Context, spec deployer.TargetSpec
 		})
 		return report, nil
 	}
+
 	report.DetectedArch = arch
 	report.DetectedOS = "RouterOS " + ver
 	report.DetectedGateway = hostAddr
@@ -217,6 +249,7 @@ func (d *RouterOSDriver) Preflight(ctx context.Context, spec deployer.TargetSpec
 		Severity: deployer.SeverityOK,
 		Summary:  fmt.Sprintf("已连通 RouterOS %s (%s)", ver, arch),
 	})
+
 	if strings.TrimSpace(cubexIP) == "" {
 		if !hasContainer || !dmOK {
 			report.Checks = append(report.Checks, deployer.PreflightCheckItem{
@@ -243,6 +276,7 @@ func (d *RouterOSDriver) Preflight(ctx context.Context, spec deployer.TargetSpec
 			Summary:  fmt.Sprintf("已锁定分流下一跳 IP: %s", cubexIP),
 		})
 	}
+
 	return report, nil
 }
 
@@ -292,6 +326,7 @@ func (d *RouterOSDriver) Execute(ctx context.Context, spec deployer.TargetSpec, 
 			"cubex_ip": cubexIP,
 		},
 	}
+
 	sink.OnPhase(deployer.PhaseLinkingHost, fmt.Sprintf("正在联动 RouterOS (%s) 下发共生路由...", hostAddr))
 	sink.OnStepStart("ros-apply-routing", "原子编排 table cubex、198.18.0.0/15 回指与 Netwatch 看门狗")
 	logs, err := d.rosCtrl.ApplyBypassAndNetwatch(ctx, hostAddr, port, user, spec.Password, cubexIP, spec.EnableIPv6)

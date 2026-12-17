@@ -21,6 +21,7 @@ type ProxyEntry struct {
 	Now     string        `json:"now"`
 	Fixed   string        `json:"fixed,omitempty"`
 	All     []string      `json:"all"`
+	Alive   *bool         `json:"alive,omitempty"`
 	TestURL string        `json:"testUrl"`
 	History []DelaySample `json:"history"`
 	Extra   map[string]struct {

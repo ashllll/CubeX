@@ -43,6 +43,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		return nil, err
 	}
 	ir = policy.IR
+	hadOrigProxies, disabledNodes := policy.hadOriginalProxies, policy.disabledNodeNames
 	net := ir.Network
 	if net.MixedPort <= 0 {
 		net.MixedPort = 7890
@@ -1187,7 +1188,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			rulesList = append(rulesList, fmt.Sprintf("SRC-IP-CIDR,%s,DIRECT", cidr))
 		} else if dev.Mode == "node" && strings.TrimSpace(dev.BoundNode) != "" {
 			target := strings.TrimSpace(dev.BoundNode)
-			if hasRealProxy && !validTargets[target] {
+			if disabledNodes[target] || ((hasRealProxy || hadOrigProxies) && !validTargets[target]) || schema.IsInformationalOrInvalidNode(target) {
 				if foreignGroup != "" && validTargets[foreignGroup] {
 					target = foreignGroup
 				} else {

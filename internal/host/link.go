@@ -38,14 +38,15 @@ type HostLinkRequest struct {
 }
 
 type HostLinkPreview struct {
-	OK           bool     `json:"ok"`
-	Platform     string   `json:"platform"`
-	Configured   bool     `json:"configured"`
-	LocalIP      string   `json:"local_ip"`
-	RouterHost   string   `json:"router_host"`
-	Title        string   `json:"title"`
-	Items        []string `json:"items"`
-	RollbackNote string   `json:"rollback_note"`
+	OK               bool     `json:"ok"`
+	Platform         string   `json:"platform"`
+	Configured       bool     `json:"configured"`
+	LocalIP          string   `json:"local_ip"`
+	RouterHost       string   `json:"router_host"`
+	PreserveHostDHCP bool     `json:"preserve_host_dhcp"`
+	Title            string   `json:"title"`
+	Items            []string `json:"items"`
+	RollbackNote     string   `json:"rollback_note"`
 }
 
 type OpenWrtApplyResult struct {
@@ -71,6 +72,7 @@ type HostLinkDeps struct {
 	RunCommand          func(HostConfig, string) (string, error)
 	SyncROSConfig       func(HostConfig) error
 	ReadROSConfigTarget func() (host string, port int, user, password string)
+	SaveROSScheme       func(host string, port int, scheme string)
 	LocalMetrics        func() localMetricsSnapshot
 	DetectLocalHost     func() (osName, platformID string)
 	RouterOSConfigured  func() bool
@@ -417,19 +419,21 @@ func (h *HostLink) Preview(req HostLinkRequest) HostLinkPreview {
 				preview.Configured = configured
 				preview.LocalIP = localIP
 				preview.RouterHost = cfg.Host
+				preview.PreserveHostDHCP = cfg.PreserveHostDHCP
 				return preview
 			}
 		}
 	}
 	return HostLinkPreview{
-		OK:           true,
-		Platform:     plat,
-		Configured:   configured,
-		LocalIP:      localIP,
-		RouterHost:   cfg.Host,
-		Title:        "当前为纯单臂旁路由模式（零改动主路由）",
-		Items:        []string{"未检测到已填写的主路由管理凭据，CubeX 不会主动访问或修改主路由任何配置。", fmt.Sprintf("若需旁路分流，可按设备把网关/DNS 设为 %s，或在填好主路由凭据后再执行一键联动。", localIP)},
-		RollbackNote: "纯旁路由停用服务即恢复直连，零残留。",
+		OK:               true,
+		Platform:         plat,
+		Configured:       configured,
+		LocalIP:          localIP,
+		RouterHost:       cfg.Host,
+		PreserveHostDHCP: cfg.PreserveHostDHCP,
+		Title:            "当前为纯单臂旁路由模式（零改动主路由）",
+		Items:            []string{"未检测到已填写的主路由管理凭据，CubeX 不会主动访问或修改主路由任何配置。", fmt.Sprintf("若需旁路分流，可按设备把网关/DNS 设为 %s，或在填好主路由凭据后再执行一键联动。", localIP)},
+		RollbackNote:     "纯旁路由停用服务即恢复直连，零残留。",
 	}
 }
 

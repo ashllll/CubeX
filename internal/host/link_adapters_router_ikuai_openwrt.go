@@ -15,6 +15,7 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/ikuai"
 	"github.com/zyeyefyass/CubeX/internal/netenv"
 	"github.com/zyeyefyass/CubeX/internal/openwrt"
+	"github.com/zyeyefyass/CubeX/internal/ros"
 )
 
 type routerOSLinkAdapter struct{}
@@ -24,13 +25,18 @@ func (a *routerOSLinkAdapter) Platform() string { return "routeros" }
 func (a *routerOSLinkAdapter) Preview(req HostLinkRequest, localIP string, configured bool) (HostLinkPreview, bool) {
 	cfg := req.Config
 	_ = configured
+	items := []string{
+		fmt.Sprintf("新增/校准静态回指路由：198.18.0.0/15 -> %s（仅分流虚拟地址池走旁路，国内大流量直出）", localIP),
+		fmt.Sprintf("创建/校验独立路由表 table cubex 与 Mangle 标记，不修改原默认网关 (%s)", cfg.Host),
+	}
+	if cfg.PreserveHostDHCP {
+		items = append(items, fmt.Sprintf("已开启「跳过修改主路由 DHCP」：保留主路由原生 DNS 与 DHCP 网络配置，仅维护路由回指（请确保指定终端 DNS 指向 %s）", localIP))
+	} else {
+		items = append(items, fmt.Sprintf("配置 DHCP / DNS 指向 %s 并注册 Netwatch 探针，容器离线毫秒级无缝切回直连", localIP))
+	}
 	return HostLinkPreview{
-		Title: "RouterOS v7 主路由联动变更预览",
-		Items: []string{
-			fmt.Sprintf("新增/校准静态回指路由：198.18.0.0/15 -> %s（仅分流虚拟地址池走旁路，国内大流量直出）", localIP),
-			fmt.Sprintf("创建/校验独立路由表 table cubex 与 Mangle 标记，不修改原默认网关 (%s)", cfg.Host),
-			fmt.Sprintf("配置 DHCP / DNS 指向 %s 并注册 Netwatch 探针，容器离线毫秒级无缝切回直连", localIP),
-		},
+		Title:        "RouterOS v7 主路由联动变更预览",
+		Items:        items,
 		RollbackNote: "随时可点击「撤回主路由规则」一键零残留清除全部回指与 Netwatch 联动。",
 	}, true
 }
@@ -60,147 +66,158 @@ func (a *routerOSLinkAdapter) Probe(ctx context.Context, req HostLinkRequest, de
 	}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{
-		Timeout:   4 * time.Second,
+		Timeout:   3 * time.Second,
 		Transport: transport,
 	}
 	var lastErr error
 	for _, p := range ports {
-		scheme := "http"
-		if p == "443" {
-			scheme = "https"
+		prefScheme := ""
+		if p == strconv.Itoa(cfg.Port) {
+			prefScheme = cfg.Scheme
 		}
-		baseURL := fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(cfg.Host, p))
-		url := fmt.Sprintf("%s/rest/system/resource", baseURL)
-		httpReq, err := http.NewRequest(http.MethodGet, url, nil)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		httpReq.SetBasicAuth(cfg.User, cfg.Password)
-		resp, err := client.Do(httpReq)
-		if err != nil {
-			lastErr = fmt.Errorf("无法连接至 RouterOS REST API (端口 %s): %w", p, err)
-			continue
-		}
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		for _, scheme := range ros.ResolveROSSchemeCandidates(p, prefScheme) {
+			baseURL := fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(cfg.Host, p))
+			url := fmt.Sprintf("%s/rest/system/resource", baseURL)
+			httpReq, err := http.NewRequest(http.MethodGet, url, nil)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			httpReq.SetBasicAuth(cfg.User, cfg.Password)
+			resp, err := client.Do(httpReq)
+			if err != nil {
+				lastErr = fmt.Errorf("无法连接至 RouterOS REST API (端口 %s/%s): %w", p, scheme, err)
+				if ros.IsROSProtocolMismatchErr(err) {
+					continue
+				}
+				break
+			}
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+				_ = resp.Body.Close()
+				return nil, nil, fmt.Errorf("RouterOS 鉴权失败: 用户名或密码错误 (HTTP %d Unauthorized)", resp.StatusCode)
+			}
+			if resp.StatusCode >= 400 {
+				_ = resp.Body.Close()
+				lastErr = fmt.Errorf("RouterOS 返回错误状态 (HTTP %d)", resp.StatusCode)
+				continue
+			}
+			var res struct {
+				Platform         string `json:"platform"`
+				ArchitectureName string `json:"architecture-name"`
+				BoardName        string `json:"board-name"`
+				Version          string `json:"version"`
+				CpuCount         string `json:"cpu-count"`
+				CpuLoad          string `json:"cpu-load"`
+				TotalMemory      string `json:"total-memory"`
+				FreeMemory       string `json:"free-memory"`
+				Uptime           string `json:"uptime"`
+			}
+			decodeErr := json.NewDecoder(resp.Body).Decode(&res)
 			_ = resp.Body.Close()
-			return nil, nil, fmt.Errorf("RouterOS 鉴权失败: 用户名或密码错误 (HTTP %d Unauthorized)", resp.StatusCode)
-		}
-		if resp.StatusCode >= 400 {
-			_ = resp.Body.Close()
-			lastErr = fmt.Errorf("RouterOS 返回错误状态 (HTTP %d)", resp.StatusCode)
-			continue
-		}
-		var res struct {
-			Platform         string `json:"platform"`
-			ArchitectureName string `json:"architecture-name"`
-			BoardName        string `json:"board-name"`
-			Version          string `json:"version"`
-			CpuCount         string `json:"cpu-count"`
-			CpuLoad          string `json:"cpu-load"`
-			TotalMemory      string `json:"total-memory"`
-			FreeMemory       string `json:"free-memory"`
-			Uptime           string `json:"uptime"`
-		}
-		decodeErr := json.NewDecoder(resp.Body).Decode(&res)
-		_ = resp.Body.Close()
-		if decodeErr == nil && (res.Platform == "MikroTik" || res.Version != "") {
-			cores, _ := strconv.Atoi(res.CpuCount)
-			if cores <= 0 {
-				cores = 1
-			}
-			var totalMB, freeMB float64
-			memTotalStr := ""
-			if totalBytes, err := strconv.ParseFloat(res.TotalMemory, 64); err == nil {
-				if totalBytes > 1000000 {
-					totalMB = totalBytes / 1024 / 1024
+			if decodeErr == nil && (res.Platform == "MikroTik" || res.Version != "") {
+				cores, _ := strconv.Atoi(res.CpuCount)
+				if cores <= 0 {
+					cores = 1
+				}
+				var totalMB, freeMB float64
+				memTotalStr := ""
+				if totalBytes, err := strconv.ParseFloat(res.TotalMemory, 64); err == nil {
+					if totalBytes > 1000000 {
+						totalMB = totalBytes / 1024 / 1024
+					} else {
+						totalMB = totalBytes
+					}
+					memTotalStr = fmt.Sprintf("%.0fMiB", totalMB)
+				}
+				if freeBytes, err := strconv.ParseFloat(res.FreeMemory, 64); err == nil {
+					if freeBytes > 1000000 {
+						freeMB = freeBytes / 1024 / 1024
+					} else {
+						freeMB = freeBytes
+					}
+				}
+				memUsedStr := ""
+				if totalMB > 0 && freeMB > 0 {
+					used := totalMB - freeMB
+					if used < 0 {
+						used = 0
+					}
+					memUsedStr = fmt.Sprintf("%.0fMiB", used)
+				}
+				loadStr := ""
+				if res.CpuLoad != "" {
+					loadStr = res.CpuLoad + "%"
+				}
+				result := map[string]any{
+					"ok":                  true,
+					"connected":           true,
+					"os_pretty":           fmt.Sprintf("MikroTik RouterOS %s", res.Version),
+					"os_name":             "MikroTik RouterOS",
+					"arch":                res.ArchitectureName,
+					"platform_id":         "routeros",
+					"scheme":              scheme,
+					"ip_forward":          true,
+					"kernel":              res.Version,
+					"cpu_cores":           cores,
+					"cpu_load":            loadStr,
+					"memory_used":         memUsedStr,
+					"memory_total":        memTotalStr,
+					"uptime":              res.Uptime,
+					"firewall_configured": true,
+				}
+				metrics := localMetricsSnapshot{}
+				if deps.LocalMetrics != nil {
+					metrics = deps.LocalMetrics()
+				}
+				hInfo := &HostInfo{
+					Connected:          true,
+					OSName:             fmt.Sprintf("MikroTik RouterOS %s", res.Version),
+					PlatformID:         "routeros",
+					KernelVersion:      res.Version,
+					Arch:               res.ArchitectureName,
+					HostName:           res.BoardName,
+					Uptime:             res.Uptime,
+					IPForward:          true,
+					FirewallConfigured: true,
+					LinkedGateway:      fmt.Sprintf("MikroTik RouterOS %s", res.Version),
+					GatewayMemoryUsed:  memUsedStr,
+					GatewayMemoryTotal: memTotalStr,
+					IsContainer:        metrics.IsContainer,
+					ContainerType:      metrics.ContainerType,
+					LocalOSName:        metrics.OSName,
+					CPUCores:           cores,
+					CPULoad:            loadStr,
+					MemoryUsed:         memUsedStr,
+					MemoryTotal:        memTotalStr,
+				}
+				if metrics.IsContainer {
+					if memUsedStr != "" && memTotalStr != "" {
+						hInfo.MemoryUsed = memUsedStr
+						hInfo.MemoryTotal = memTotalStr
+						hInfo.CPUCores = cores
+						hInfo.CPULoad = loadStr
+					} else {
+						hInfo.CPUCores = metrics.CPUCores
+						hInfo.CPULoad = metrics.CPULoad
+						hInfo.MemoryUsed = metrics.MemoryUsed
+						hInfo.MemoryTotal = metrics.MemoryTotal
+					}
+					if metrics.KernelVersion != "" {
+						hInfo.KernelVersion = metrics.KernelVersion
+					}
 				} else {
-					totalMB = totalBytes
+					hInfo.KernelVersion = fmt.Sprintf("RouterOS v%s", res.Version)
 				}
-				memTotalStr = fmt.Sprintf("%.0fMiB", totalMB)
-			}
-			if freeBytes, err := strconv.ParseFloat(res.FreeMemory, 64); err == nil {
-				if freeBytes > 1000000 {
-					freeMB = freeBytes / 1024 / 1024
-				} else {
-					freeMB = freeBytes
+				wanList := probeRouterOSWANList(client, baseURL, cfg.User, cfg.Password)
+				hInfo.WANList = wanList
+				hInfo.MultiWANEnabled = len(wanList) >= 2
+				if deps.SaveROSScheme != nil {
+					if portNum, convErr := strconv.Atoi(p); convErr == nil {
+						deps.SaveROSScheme(cfg.Host, portNum, scheme)
+					}
 				}
+				return result, hInfo, nil
 			}
-			memUsedStr := ""
-			if totalMB > 0 && freeMB > 0 {
-				used := totalMB - freeMB
-				if used < 0 {
-					used = 0
-				}
-				memUsedStr = fmt.Sprintf("%.0fMiB", used)
-			}
-			loadStr := ""
-			if res.CpuLoad != "" {
-				loadStr = res.CpuLoad + "%"
-			}
-			result := map[string]any{
-				"ok":                  true,
-				"connected":           true,
-				"os_pretty":           fmt.Sprintf("MikroTik RouterOS %s", res.Version),
-				"os_name":             "MikroTik RouterOS",
-				"arch":                res.ArchitectureName,
-				"platform_id":         "routeros",
-				"ip_forward":          true,
-				"kernel":              res.Version,
-				"cpu_cores":           cores,
-				"cpu_load":            loadStr,
-				"memory_used":         memUsedStr,
-				"memory_total":        memTotalStr,
-				"uptime":              res.Uptime,
-				"firewall_configured": true,
-			}
-			metrics := localMetricsSnapshot{}
-			if deps.LocalMetrics != nil {
-				metrics = deps.LocalMetrics()
-			}
-			hInfo := &HostInfo{
-				Connected:          true,
-				OSName:             fmt.Sprintf("MikroTik RouterOS %s", res.Version),
-				PlatformID:         "routeros",
-				KernelVersion:      res.Version,
-				Arch:               res.ArchitectureName,
-				HostName:           res.BoardName,
-				Uptime:             res.Uptime,
-				IPForward:          true,
-				FirewallConfigured: true,
-				LinkedGateway:      fmt.Sprintf("MikroTik RouterOS %s", res.Version),
-				GatewayMemoryUsed:  memUsedStr,
-				GatewayMemoryTotal: memTotalStr,
-				IsContainer:        metrics.IsContainer,
-				ContainerType:      metrics.ContainerType,
-				LocalOSName:        metrics.OSName,
-				CPUCores:           cores,
-				CPULoad:            loadStr,
-				MemoryUsed:         memUsedStr,
-				MemoryTotal:        memTotalStr,
-			}
-			if metrics.IsContainer {
-				if memUsedStr != "" && memTotalStr != "" {
-					hInfo.MemoryUsed = memUsedStr
-					hInfo.MemoryTotal = memTotalStr
-					hInfo.CPUCores = cores
-					hInfo.CPULoad = loadStr
-				} else {
-					hInfo.CPUCores = metrics.CPUCores
-					hInfo.CPULoad = metrics.CPULoad
-					hInfo.MemoryUsed = metrics.MemoryUsed
-					hInfo.MemoryTotal = metrics.MemoryTotal
-				}
-				if metrics.KernelVersion != "" {
-					hInfo.KernelVersion = metrics.KernelVersion
-				}
-			} else {
-				hInfo.KernelVersion = fmt.Sprintf("RouterOS v%s", res.Version)
-			}
-			wanList := probeRouterOSWANList(client, baseURL, cfg.User, cfg.Password)
-			hInfo.WANList = wanList
-			hInfo.MultiWANEnabled = len(wanList) >= 2
-			return result, hInfo, nil
 		}
 	}
 	if lastErr != nil {
@@ -245,20 +262,25 @@ type ikuaiLinkAdapter struct{}
 func (a *ikuaiLinkAdapter) Platform() string { return "ikuai" }
 
 func (a *ikuaiLinkAdapter) Preview(req HostLinkRequest, localIP string, configured bool) (HostLinkPreview, bool) {
-	_ = req
 	_ = configured
+	cfg := req.Config
+	items := []string{
+		fmt.Sprintf("通过 Web-RPC 新增静态路由：198.18.0.0/15 -> %s（不改动现有多 WAN 拨号规则）", localIP),
+	}
+	if cfg.PreserveHostDHCP {
+		items = append(items, fmt.Sprintf("已开启「跳过修改主路由 DHCP」：保留爱快原有 DHCP 首选/备选 DNS 与 Option 6，仅注入 198.18.0.0/15 静态回指路由（手动分流终端请将 DNS 指向 %s）", localIP))
+	} else {
+		items = append(items, fmt.Sprintf("校准 LAN DHCP 首选 DNS 指向 %s（并清空备选 DNS 防抢答绕过 Fake-IP），保留默认网关为爱快主路由本身", localIP))
+	}
 	return HostLinkPreview{
-		Title: "爱快 iKuai 主路由 Web-RPC 联动预览",
-		Items: []string{
-			fmt.Sprintf("通过 Web-RPC 新增静态路由：198.18.0.0/15 -> %s（不改动现有多 WAN 拨号规则）", localIP),
-			fmt.Sprintf("校准 LAN DHCP 首选 DNS 指向 %s，保留默认网关为爱快主路由本身", localIP),
-		},
+		Title:        "爱快 iKuai 主路由 Web-RPC 联动预览",
+		Items:        items,
 		RollbackNote: "随时可点击「撤回主路由规则」自动删除爱快静态路由并恢复原 DHCP DNS。",
 	}, true
 }
 
 func (a *ikuaiLinkAdapter) newClient(cfg HostConfig, port int) *ikuai.Client {
-	return ikuai.NewClient(ikuai.Config{Host: cfg.Host, Port: port, User: cfg.User, Password: cfg.Password})
+	return ikuai.NewClient(ikuai.Config{Host: cfg.Host, Port: port, User: cfg.User, Password: cfg.Password, PreserveHostDHCP: cfg.PreserveHostDHCP})
 }
 
 func (a *ikuaiLinkAdapter) Probe(ctx context.Context, req HostLinkRequest, deps HostLinkDeps) (map[string]any, *HostInfo, error) {
@@ -323,7 +345,7 @@ func (a *ikuaiLinkAdapter) Apply(ctx context.Context, req HostLinkRequest, deps 
 	}
 	return &FirewallResult{
 		Success: true,
-		Logs:    append([]string{"[IKUAI] 成功连接爱快主路由 Web-RPC", fmt.Sprintf("[IKUAI] 探测到 CubeX 宿主直连 IP 为: %s", req.CubexIP), "[IKUAI] 下发 Fake-IP 回指与 DHCP DNS 联动配置"}, logs...),
+		Logs:    append([]string{"[IKUAI] 成功连接爱快主路由 Web-RPC", fmt.Sprintf("[IKUAI] 探测到 CubeX 宿主直连 IP 为: %s", req.CubexIP), "[IKUAI] 下发 Fake-IP 回指与策略联动配置"}, logs...),
 	}, nil
 }
 
@@ -431,20 +453,25 @@ type openwrtLinkAdapter struct{}
 func (a *openwrtLinkAdapter) Platform() string { return "openwrt" }
 
 func (a *openwrtLinkAdapter) Preview(req HostLinkRequest, localIP string, configured bool) (HostLinkPreview, bool) {
-	_ = req
 	_ = configured
+	cfg := req.Config
+	items := []string{
+		fmt.Sprintf("通过 UCI 写入 198.18.0.0/15 静态回指 -> %s", localIP),
+	}
+	if cfg.PreserveHostDHCP {
+		items = append(items, "已开启「跳过修改主路由 DHCP」：不改动 dhcp.lan Option 6 与 dnsmasq 上游，仅加固 Flow Offloading 豁免与静态回指")
+	} else {
+		items = append(items, fmt.Sprintf("配置 dnsmasq 上游转发与 DHCP Option 6 指向 %s（跳过 127.0.0.1 环路），并豁免 nftables Flow Offloading 防断流", localIP))
+	}
 	return HostLinkPreview{
-		Title: "OpenWrt / iStoreOS 协同自愈预览",
-		Items: []string{
-			fmt.Sprintf("通过 UCI 写入 198.18.0.0/15 静态回指 -> %s", localIP),
-			fmt.Sprintf("配置 dnsmasq 上游转发至 %s（跳过 127.0.0.1 环路），并豁免 nftables Flow Offloading 防断流", localIP),
-		},
+		Title:        "OpenWrt / iStoreOS 协同自愈预览",
+		Items:        items,
 		RollbackNote: "随时可点击「撤回主路由规则」自动恢复原始 dnsmasq 与防火墙配置。",
 	}, true
 }
 
 func (a *openwrtLinkAdapter) newClient(cfg HostConfig, port int) *openwrt.Client {
-	return openwrt.NewClient(openwrt.Config{Host: cfg.Host, Port: port, User: cfg.User, Password: cfg.Password})
+	return openwrt.NewClient(openwrt.Config{Host: cfg.Host, Port: port, User: cfg.User, Password: cfg.Password, PreserveHostDHCP: cfg.PreserveHostDHCP})
 }
 
 func (a *openwrtLinkAdapter) Probe(ctx context.Context, req HostLinkRequest, deps HostLinkDeps) (map[string]any, *HostInfo, error) {
@@ -524,8 +551,8 @@ func (a *openwrtLinkAdapter) Sync(ctx context.Context, req HostLinkRequest, deps
 	cfg := req.Config
 	client := a.newClient(cfg, cfg.Port)
 	hasRoute, hasDNS, details, err := client.InspectRouting(req.CubexIP)
-	if err == nil && hasRoute && hasDNS && !strings.Contains(details, "待自愈") {
-		return []string{"✓ OpenWrt 静态回指路由、DHCP Option 6 及 Flow Offloading 豁免状态健康"}, nil
+	if err == nil && hasRoute && (hasDNS || cfg.PreserveHostDHCP) && !strings.Contains(details, "待自愈") {
+		return []string{"✓ OpenWrt 静态回指路由、策略放行及 Flow Offloading 豁免状态健康"}, nil
 	}
 	logs, err := client.ApplyBypass(req.CubexIP)
 	if err == nil {

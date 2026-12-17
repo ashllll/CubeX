@@ -917,31 +917,13 @@ func (m *Manager) restoreClashStateWithMeta(clashAPI, clashSecret string, snapsh
 }
 
 func (m *Manager) findBinary(binName string) string {
+	if resolved, err := ResolveCoreBinaryPath(m.workDir, binName); err == nil && resolved != "" {
+		return resolved
+	}
 	if runtime.GOOS == "windows" {
-		candidates := []string{
-			filepath.Join(m.workDir, "bin", binName+".exe"),
-			filepath.Join(m.workDir, "bin", "windows", binName+".exe"),
-			filepath.Join(m.workDir, binName+".exe"),
-		}
-		for _, c := range candidates {
-			if _, err := os.Stat(c); err == nil {
-				return c
-			}
-		}
-		return binName + ".exe"
+		return NormalizeCoreBinName(binName) + ".exe"
 	}
-	candidates := []string{
-		filepath.Join(m.workDir, "bin", binName),
-		filepath.Join(m.workDir, "bin", runtime.GOARCH, binName),
-		filepath.Join(m.workDir, binName),
-		filepath.Join("/app/bin", binName),
-	}
-	for _, c := range candidates {
-		if _, err := os.Stat(c); err == nil {
-			return c
-		}
-	}
-	return binName
+	return NormalizeCoreBinName(binName)
 }
 
 func getAdaptiveEngineMemoryLimits() (gomemlimit string, gogc string) {
@@ -1893,6 +1875,16 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		m.log("ERROR", "ENGINE", fmt.Sprintf("❌ 启动前 TUN 设备预检失败 (%s): %s", target, tunReason))
 		return abortBeforeStop(tunReason, fmt.Errorf("%s", tunReason))
 	}
+
+	resolvedBin, binErr := ResolveCoreBinaryPath(m.workDir, binName)
+	if binErr != nil {
+		restoreTargetConfigFile()
+		m.setLastCoreError(binErr.Error())
+		m.log("ERROR", "ENGINE", fmt.Sprintf("❌ 启动前内核二进制预检失败 (%s)，已保持当前健康内核零中断运行: %v", target, binErr))
+		return abortBeforeStop(binErr.Error(), binErr)
+	}
+	binPath = resolvedBin
+
 	// Step 2.5: Mandatory Pre-Switch Dry-Run Guard across all platforms whenever core binary is present
 	tDryStart := time.Now()
 	if execPath := resolveExecutablePath(binPath); execPath != "" {
@@ -2537,18 +2529,31 @@ func (m *Manager) StartEndToEndWatchdog() {
 					failCount++
 					m.log("WARN", "WATCHDOG", fmt.Sprintf("⚠️ 国际分流业务链路探测超时 (引擎: %s, 连续失败: %d/6)", active, failCount))
 					if failCount >= 3 {
-						// 区分“内核/本地代理端口挂死”与“仅上游节点波动”：
-						// 若内核 Clash API 存活且国内直连正常，第 3~5 次先上报上游节点异常交由 EWMA/熔断处理；
-						// 若内核失联或连续 6 次仍无法恢复，再执行内核热切换。
-						coreAlive := m.probeCoreHealthFor(proc, procDone, active, clashAPI, 800*time.Millisecond)
+						// 区分“内核/本地代理端口挂死”与“仅上游节点全灭”：
+						// 仅当 coreAlive == true && domesticOK == true 时确认系上游全灭，
+						// 先触发 onUpstreamStall 交由 EWMA/跨区逃生处理；连续 6 次仍超限时抑制无效乒乓切核并告警；
+						// 若内核进程崩坏或 Clash API/MixedPort 失联（coreAlive == false），立即触发 SwitchEngine 切核自愈。
+						coreAlive := m.probeCoreHealthForWithPorts(proc, procDone, active, clashAPI, ir.Network.ClashSecret, ir.Network.MixedPort, 800*time.Millisecond)
 						domesticOK := probeDirectConnectivity()
-						if coreAlive && domesticOK && failCount < 6 {
+						action := decideWatchdogTimeoutAction(failCount, coreAlive, domesticOK)
+						switch action {
+						case "upstream_stall":
 							m.cbMu.RLock()
 							upCb := m.onUpstreamStall
 							m.cbMu.RUnlock()
 							if upCb != nil {
 								upCb(active, fmt.Sprintf("连续 %d 次代理探测超时，内核接口与直连正常", failCount))
 							}
+							continue
+						case "suppress_switch":
+							failCount = 0
+							m.cbMu.RLock()
+							upCb := m.onUpstreamStall
+							m.cbMu.RUnlock()
+							if upCb != nil {
+								upCb(active, "连续 6 次代理探测超时，内核与直连正常，抑制双核轮切并尝试跨区逃生")
+							}
+							m.log("WARN", "WATCHDOG", "⚠️ 当前为上游选定节点/地区全灭所致，非内核故障，已暂停双核轮切，请在策略组切换可用地区或更新订阅")
 							continue
 						}
 						failCount = 0
@@ -2565,6 +2570,25 @@ func (m *Manager) StartEndToEndWatchdog() {
 			}
 		}
 	})
+}
+
+func decideWatchdogTimeoutAction(failCount int, coreAlive, domesticOK bool) string {
+	if failCount < 3 {
+		return "none"
+	}
+	if !coreAlive {
+		return "switch_engine"
+	}
+	if domesticOK {
+		if failCount < 6 {
+			return "upstream_stall"
+		}
+		return "suppress_switch"
+	}
+	if failCount >= 6 {
+		return "switch_engine"
+	}
+	return "none"
 }
 
 func probeDirectConnectivity() bool {

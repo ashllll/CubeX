@@ -133,6 +133,25 @@ func NewServer(dir string, corePID int) (*Server, error) {
 	aiCopilot := ai.NewCopilot(dir)
 	// LAN Device Discovery & Alias Manager
 	devMgr := device.NewManager(dir, rosMgr, config.ResolveClashAPIBase(cfgIR.Network.ClashAPIPort))
+	devMgr.SetHostClientFetcher(func() []device.HostRouterDevice {
+		rows := hostMgr.FetchHostRouterClients(512)
+		if len(rows) == 0 {
+			return nil
+		}
+		out := make([]device.HostRouterDevice, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, device.HostRouterDevice{
+				IP:        r.IP,
+				MAC:       r.MAC,
+				HostName:  r.HostName,
+				Interface: r.Interface,
+				Source:    r.Source,
+				Online:    r.Online,
+			})
+		}
+		return out
+	})
+
 	// Ring Log Buffer (Fixed-size true circular buffer calibrated by host RAM)
 	ringCap := 350
 	if perf.DetectTotalRAMMb() < 1024 {

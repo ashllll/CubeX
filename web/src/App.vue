@@ -731,6 +731,7 @@
                     </div>
                     <div class="text-[11px] font-mono cbx-text-muted flex items-center gap-2 mt-1 flex-wrap">
                       <span class="cbx-text-sub font-medium font-tabular">{{ dev.ip }}</span>
+                      <span v-if="dev.subnet_label" class="px-1.5 py-0.5 rounded border cbx-badge-info text-[11px] font-sans font-semibold shrink-0">{{ dev.subnet_label }}</span>
                       <span>·</span>
                       <span class="truncate font-tabular">{{ dev.mac && dev.mac !== '-' ? dev.mac : '局域网终端' }}</span>
                     </div>
@@ -791,14 +792,21 @@
                     :value="dev.mode === 'node' ? (dev.bound_node || '') : ''"
                     :disabled="togglingClientIP === dev.ip"
                     @change="onDeviceGroupSelectChange(dev, $event)"
-                    aria-label="为该设备指定地区或策略组"
+                    aria-label="为该设备指定地区、策略组或独立单节点"
                     class="w-full sm:flex-1 min-w-0 px-2 py-1.5 sm:py-1 rounded-lg border text-[11px] font-medium cursor-pointer focus:outline-none truncate"
                     style="background: var(--cbx-surface-card); border-color: var(--cbx-border); color: var(--cbx-text-main);"
                   >
                     <option value="">随全局智能分流（未锁区）</option>
-                    <option v-for="grp in deviceTargetGroups" :key="grp.name" :value="grp.name">
-                      {{ cleanGroupNameMap[grp.name] || grp.name }}{{ grp.now ? ` · ${cleanGroupNameMap[grp.now] || grp.now}` : '' }}
-                    </option>
+                    <optgroup label="地区与策略组">
+                      <option v-for="grp in deviceTargetGroups" :key="grp.name" :value="grp.name">
+                        {{ cleanGroupNameMap[grp.name] || grp.name }}{{ grp.now ? ` · ${cleanGroupNameMap[grp.now] || grp.now}` : '' }}
+                      </option>
+                    </optgroup>
+                    <optgroup v-if="deviceTargetNodes.length > 0" label="独立单节点（精确锁线）">
+                      <option v-for="node in deviceTargetNodes" :key="node.name" :value="node.name">
+                        {{ node.name }}
+                      </option>
+                    </optgroup>
                     <option
                       v-if="dev.mode === 'node' && dev.bound_node && !deviceTargetGroupMap[dev.bound_node]"
                       :value="dev.bound_node"
@@ -1175,6 +1183,11 @@
                           <span class="cbx-text-sub truncate max-w-[280px] sm:max-w-md">{{ actualProxyNodeCacheMap?.[grp.name] || (grp.now || grp.proxies?.[0]) }}</span>
                         </template>
                       </div>
+
+                      <div v-if="(grp.name || '').includes('Telegram')" class="text-[11px] font-medium cbx-text-muted">
+                        提示：Telegram 语音通话与媒体传输依赖 UDP，请确认所选节点支持 UDP 转发
+                      </div>
+
                     </div>
                   </div>
                   <div class="shrink-0 flex items-center gap-2 flex-wrap justify-end max-w-full">
@@ -1640,6 +1653,14 @@
                     <span class="font-semibold">[{{ fail.name || fail.domain || '未知订阅' }}]</span>
                     <span class="font-mono px-1 rounded border text-[11px]">{{ SUB_ERR_LABELS[fail.category] || fail.category }}<template v-if="fail.http_status"> · HTTP {{ fail.http_status }}</template></span>
                     <span class="opacity-90">{{ fail.hint || fail.error }}</span>
+                    <button
+                      v-if="fail.http_status === 403 || fail.category === 'http_403' || fail.category === 'waf_blocked'"
+                      type="button"
+                      @click="openImportModal('node')"
+                      class="px-2 py-0.5 rounded-md cbx-btn-ghost border text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      改用手动/本地节点导入 ↗
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1686,11 +1707,19 @@
                       </div>
                       <div
                         v-if="sub.last_status === 'error' || sub.last_status === 'circuit_broken'"
-                        class="mt-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] leading-relaxed break-words"
+                        class="mt-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] leading-relaxed break-words flex flex-wrap items-center gap-1.5"
                         :class="sub.last_status === 'circuit_broken' ? 'cbx-badge-warn' : 'cbx-badge-danger'"
                       >
                         <span class="font-bold">{{ SUB_ERR_LABELS[sub.last_error_category] || '拉取异常' }}：</span>
                         <span>{{ sub.last_error_hint || sub.last_error_message }}</span>
+                        <button
+                          v-if="sub.last_error_http === 403 || sub.last_error_category === 'http_403' || sub.last_error_category === 'waf_blocked'"
+                          type="button"
+                          @click="openImportModal('node')"
+                          class="px-2 py-0.5 rounded-md cbx-btn-ghost border text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          改用手动/本地节点导入 ↗
+                        </button>
                       </div>
                     </div>
                     <div class="text-left sm:text-right space-y-1 shrink-0">
@@ -3836,6 +3865,7 @@ const hostPreviewModal = ref({
   platform: '',
   local_ip: '',
   router_host: '',
+  preserve_host_dhcp: false,
   title: '',
   items: [],
   rollback_note: ''
@@ -3933,13 +3963,15 @@ async function openHostPreviewModal() {
     platform: hostConfig.value?.platform_type || '',
     local_ip: '',
     router_host: hostConfig.value?.host || '',
+    preserve_host_dhcp: Boolean(hostConfig.value?.preserve_host_dhcp),
     title: '主路由联动只读更改预览',
     items: [],
     rollback_note: ''
   }
   try {
     const plat = encodeURIComponent(hostConfig.value?.platform_type || '')
-    const res = await apiFetch(`/api/v1/host/preview${plat ? '?platform=' + plat : ''}`, { timeoutMs: 10000 })
+    const preserveParam = hostConfig.value?.preserve_host_dhcp ? 'true' : 'false'
+    const res = await apiFetch(`/api/v1/host/preview?preserve_host_dhcp=${preserveParam}${plat ? '&platform=' + plat : ''}`, { timeoutMs: 10000 })
     const data = await res.json().catch(() => ({}))
     if (res.ok && data?.ok) {
       hostPreviewModal.value = {
@@ -3949,6 +3981,7 @@ async function openHostPreviewModal() {
         platform: data.platform || hostConfig.value?.platform_type || '',
         local_ip: data.local_ip || '',
         router_host: data.router_host || hostConfig.value?.host || '',
+        preserve_host_dhcp: Boolean(data.preserve_host_dhcp),
         title: data.title || '主路由联动只读更改预览',
         items: Array.isArray(data.items) ? data.items : [],
         rollback_note: data.rollback_note || ''
@@ -5036,7 +5069,11 @@ const hostConfig = ref({
   port: 80,
   user: '',
   password: '',
-  platform_type: ''
+
+  platform_type: '',
+
+  preserve_host_dhcp: false
+
 })
 const systemOverview = ref({
   cubex_version: '--',
@@ -6265,7 +6302,11 @@ async function switchEngine(target) {
     if (!res.ok || data?.ok === false || data?.success === false || data?.status === 'error') {
       isPollingSuspended.value = false
       const errMsg = data?.error || data?.message || `HTTP ${res.status}`
-      showToast(`⚠️ 双核切换失败（已自动回退保护核）: ${errMsg}`, 'error')
+
+      const keptHealthy = errMsg.includes('已保持原内核') || errMsg.includes('未在运行目录') || errMsg.includes('缺失') || errMsg.includes('不兼容')
+
+      showToast(keptHealthy ? `⚠️ 无法切换内核（当前健康内核零中断保持运行）: ${errMsg}` : `⚠️ 双核切换失败（已自动回退保护核）: ${errMsg}`, 'error')
+
       frameScheduler.exitSwitchSilenceEarly(() => {
         fetchSystemStatus().catch(() => {})
         fetchIR().catch(() => {})
@@ -6571,7 +6612,11 @@ const filteredLanClients = computed(() => {
       (c.name && c.name.toLowerCase().includes(q)) ||
       (c.ip && c.ip.toLowerCase().includes(q)) ||
       (c.mac && c.mac.toLowerCase().includes(q)) ||
-      (c.hostname && c.hostname.toLowerCase().includes(q))
+
+      (c.hostname && c.hostname.toLowerCase().includes(q)) ||
+
+      (c.subnet_label && c.subnet_label.toLowerCase().includes(q))
+
     )
   }
   if (clientFilterMode.value === 'proxy') {
@@ -6622,10 +6667,18 @@ const deviceTargetGroups = computed(() => {
   })
   return sorted
 })
+
+const deviceTargetNodes = computed(() => {
+  return (ir.value?.proxies || []).filter(p => p && !p.disabled && p.name)
+})
+
 const deviceTargetGroupMap = computed(() => {
   const m = {}
   for (const g of deviceTargetGroups.value) {
     m[g.name] = true
+  }
+  for (const p of deviceTargetNodes.value) {
+    m[p.name] = true
   }
   return m
 })
@@ -6669,7 +6722,8 @@ async function fetchHostConfig() {
         port: data.port || 80,
         user: data.user || '',
         password: data.password || '',
-        platform_type: normalizedPlat
+        platform_type: normalizedPlat,
+        preserve_host_dhcp: Boolean(data.preserve_host_dhcp)
       }
     }
   } catch (e) {}
@@ -6732,12 +6786,24 @@ async function saveCredentialsAndLinkHost() {
       }, 10000)
     ]
     if (detectedPlat === 'routeros' && Number(hostConfig.value.port) !== 22) {
+
+      if (testData.scheme) {
+
+        hostConfig.value.scheme = testData.scheme
+
+      }
+
       const creds = {
         host: hostConfig.value.host,
         port: String(hostConfig.value.port),
+
+        scheme: testData.scheme || hostConfig.value.scheme || '',
+
         user: hostConfig.value.user,
         password: hostConfig.value.password,
-        tls: hostConfig.value.tls ? 'true' : 'false'
+
+        tls: (testData.scheme === 'https' || hostConfig.value.tls) ? 'true' : 'false'
+
       }
       tasks.push(fetchWithTimeout('/api/v1/ros/config', {
         method: 'POST',
@@ -10683,13 +10749,33 @@ async function runAuthorizedMountLoad() {
   fetchBandwidthQuota()
   fetchLanClients(true)
   try {
-    const [stRes, adRes, hostRes, secRes, ovRes] = await Promise.allSettled([
+
+    const [stRes, capRes, adRes, hostRes, secRes, ovRes] = await Promise.allSettled([
+
       apiFetch('/api/v1/system/status').then(r => r.json()),
+
+      apiFetch('/api/v1/system/capabilities').then(r => r.json()),
+
       apiFetch('/api/v1/adblock/stats').then(r => r.json()),
       apiFetch('/api/v1/host/info').then(r => r.json()),
       apiFetch('/api/v1/security/radar').then(r => r.json()),
       apiFetch('/api/v1/system/overview').then(r => r.json())
     ])
+
+    if (capRes.status === 'fulfilled' && capRes.value && capRes.value.capabilities) {
+
+      systemStatus.value = {
+
+        ...systemStatus.value,
+
+        capabilities: capRes.value.capabilities,
+
+        core_binaries: capRes.value.core_binaries || systemStatus.value.core_binaries,
+
+      }
+
+    }
+
     if (ovRes.status === 'fulfilled' && ovRes.value) {
       systemOverview.value = { ...systemOverview.value, ...ovRes.value }
     }

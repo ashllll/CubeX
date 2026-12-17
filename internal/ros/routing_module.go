@@ -46,6 +46,10 @@ func (m *routingModule) PostROS(path string, body any) ([]byte, error) {
 }
 func (m *routingModule) GetROS(path string) ([]byte, error) { return m.rest.Get(path, 0) }
 
+func (m *routingModule) ShouldPreserveHostDHCP() bool {
+	return m.device.configSnapshot().PreserveHostDHCP
+}
+
 func (m *routingModule) GetConfig() map[string]string { return m.device.GetConfig() }
 func (m *routingModule) GetOutboundIP() string        { return m.device.GetOutboundIP() }
 func (m *routingModule) IsConfigured() bool           { return m.device.IsConfigured() }

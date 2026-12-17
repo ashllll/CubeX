@@ -27,6 +27,8 @@ type CompilerPolicy struct {
 	MediaSuffixes      []string
 	HealthSentinelHost string
 	HealthSentinelIPv4 string
+	hadOriginalProxies bool
+	disabledNodeNames  map[string]bool
 }
 
 // PolicyOptions carries host/environment inputs that affect engine-neutral decisions.
@@ -40,6 +42,7 @@ func CompilePolicy(ir *schema.ConfigIR, slot *SlotCompileOptions, opts PolicyOpt
 		return nil, fmt.Errorf("config IR is nil")
 	}
 	prepared := ir.Clone()
+	hadOrigProxies, disabledNodes := collectPreSanitizeDeviceTargetState(prepared)
 	SanitizeIR(prepared)
 	portable := slot != nil && slot.PortableMode
 	if portable {
@@ -103,6 +106,8 @@ func CompilePolicy(ir *schema.ConfigIR, slot *SlotCompileOptions, opts PolicyOpt
 		MediaSuffixes:      suffixes,
 		HealthSentinelHost: CubexHealthSentinelHost,
 		HealthSentinelIPv4: CubexHealthSentinelIPv4,
+		hadOriginalProxies: hadOrigProxies,
+		disabledNodeNames:  disabledNodes,
 	}, nil
 }
 

@@ -656,14 +656,22 @@ func (m *routingModule) InspectRouting() (*InspectionReport, error) {
 				name := strings.ToLower(fmt.Sprintf("%v", c["name"]))
 				if strings.Contains(comment, "cubex") || strings.Contains(name, "cubex") || len(containers) == 1 {
 					containerFound = true
-					policy := fmt.Sprintf("%v", c["restart-policy"])
-					memHigh := fmt.Sprintf("%v", c["memory-high"])
+					policyVal, _ := c["restart-policy"]
+					policy := strings.TrimSpace(fmt.Sprintf("%v", policyVal))
+					if policyVal == nil {
+						policy = ""
+					}
+					memVal, hasMemHigh := c["memory-high"]
+					memHigh := strings.TrimSpace(fmt.Sprintf("%v", memVal))
+					if !hasMemHigh || memVal == nil {
+						memHigh = ""
+					}
 					if policy == "on-failure" || policy == "always" {
 						containerRestartOK = true
 					} else {
 						containerRestartOK = false
 					}
-					if memHigh != "" && memHigh != "unlimited" {
+					if !hasMemHigh || (memHigh != "" && memHigh != "unlimited") {
 						containerMemLimitOK = true
 					} else {
 						containerMemLimitOK = false
@@ -1275,92 +1283,94 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 			res.Actions = append(res.Actions, fmt.Sprintf("已在 Mangle 链首部注入网关 %s PCC 放行规则", targetIP))
 		}
 	}
-	// 5. Ensure RouterOS Native DNS & Subnet-Adaptive DHCP Architecture (网关与DNS留主路由 + 0秒逃生)
-	// 5a. Set RouterOS DNS servers to targetIP with allow remote requests
-	_, _ = m.PostROS("/ip/dns/set", map[string]any{
-		"allow-remote-requests": "yes",
-		"servers":               targetIP,
-	})
-	_, _ = m.PostROS("/ip/dns/cache/flush", map[string]any{})
-	// 5b. Subnet-Adaptive DHCP networks check:
-	// 严格遵循零硬编码与用户网段保护原则：
-	// 只有当 DHCP 的 gateway 或 dns-server 被错误地指向了 CubeX 旁路由自身 (targetIP) 时，
-	// 才将其自愈恢复为该 DHCP 子网所属的 RouterOS 接口真实 IP！
-	// 若原有网关/DNS 并非 targetIP (即用户自己正常配置的主路由或外部DNS)，绝对严禁跨网段盲目篡改！
-	if dhcpData, err := m.QueryROS("/ip/dhcp-server/network"); err == nil {
-		var dhcpNets []map[string]any
-		if json.Unmarshal(dhcpData, &dhcpNets) == nil && len(dhcpNets) > 0 {
-			// 查询 RouterOS 所有接口配置的 IP，建立子网到真实主路由 IP 的映射
-			type ifaceAddr struct {
-				ip  net.IP
-				net *net.IPNet
-			}
-			var rosIfAddrs []ifaceAddr
-			if addrData, err := m.QueryROS("/ip/address"); err == nil {
-				var addrList []map[string]any
-				if json.Unmarshal(addrData, &addrList) == nil {
-					for _, item := range addrList {
-						addrStr, _ := item["address"].(string)
-						if ip, ipnet, err := net.ParseCIDR(addrStr); err == nil && ip.To4() != nil {
-							rosIfAddrs = append(rosIfAddrs, ifaceAddr{ip: ip.To4(), net: ipnet})
+
+	// 5. Ensure RouterOS Native DNS & Subnet-Adaptive DHCP Architecture (skipped when PreserveHostDHCP is enabled)
+	if m.ShouldPreserveHostDHCP() {
+		res.Actions = append(res.Actions, "已启用「跳过主路由 DHCP 修改」：保留 RouterOS 原生 DNS 与 DHCP-Server Network 设置，仅维护 table cubex 与 198.18.0.0/15 回指路由")
+	} else {
+		host := m.device.configSnapshot().Host
+		// 5a. Set RouterOS DNS servers to targetIP with allow remote requests
+		_, _ = m.PostROS("/ip/dns/set", map[string]any{
+			"allow-remote-requests": "yes",
+			"servers":               targetIP,
+		})
+		_, _ = m.PostROS("/ip/dns/cache/flush", map[string]any{})
+
+		// 5b. Subnet-Adaptive DHCP networks check:
+		if dhcpData, err := m.QueryROS("/ip/dhcp-server/network"); err == nil {
+			var dhcpNets []map[string]any
+			if json.Unmarshal(dhcpData, &dhcpNets) == nil && len(dhcpNets) > 0 {
+				type ifaceAddr struct {
+					ip  net.IP
+					net *net.IPNet
+				}
+				var rosIfAddrs []ifaceAddr
+				if addrData, err := m.QueryROS("/ip/address"); err == nil {
+					var addrList []map[string]any
+					if json.Unmarshal(addrData, &addrList) == nil {
+						for _, item := range addrList {
+							addrStr, _ := item["address"].(string)
+							if ip, ipnet, err := net.ParseCIDR(addrStr); err == nil && ip.To4() != nil {
+								rosIfAddrs = append(rosIfAddrs, ifaceAddr{ip: ip.To4(), net: ipnet})
+							}
 						}
 					}
 				}
-			}
-			for _, dn := range dhcpNets {
-				dnID, _ := dn[".id"].(string)
-				currDNS, _ := dn["dns-server"].(string)
-				currGW, _ := dn["gateway"].(string)
-				dnAddr, _ := dn["address"].(string) // 例如 "192.168.88.0/24" 或 "10.0.0.0/24"
-				if dnID == "" {
-					continue
-				}
-				// 仅当 gateway 或 dns-server 错误指向旁路由自身 targetIP 时才需要自愈重置
-				needFixGW := (currGW == targetIP)
-				needFixDNS := (currDNS == targetIP)
-				if !needFixGW && !needFixDNS {
-					continue
-				}
-				// 动态确定当前 DHCP 子网对应的主路由真实 IP
-				var subnetRouterIP string
-				_, dhcpSubnet, parseErr := net.ParseCIDR(dnAddr)
-				if parseErr == nil && dhcpSubnet != nil {
-					// 1. 优先从 /ip/address 找到属于该子网的 RouterOS 接口 IP
-					for _, ifa := range rosIfAddrs {
-						if dhcpSubnet.Contains(ifa.ip) {
-							subnetRouterIP = ifa.ip.String()
-							break
+
+				for _, dn := range dhcpNets {
+					dnID, _ := dn[".id"].(string)
+					currDNS, _ := dn["dns-server"].(string)
+					currGW, _ := dn["gateway"].(string)
+					dnAddr, _ := dn["address"].(string)
+					if dnID == "" {
+						continue
+					}
+
+					needFixGW := (currGW == targetIP)
+					needFixDNS := (currDNS == targetIP)
+					if !needFixGW && !needFixDNS {
+						continue
+					}
+
+					var subnetRouterIP string
+					_, dhcpSubnet, parseErr := net.ParseCIDR(dnAddr)
+					if parseErr == nil && dhcpSubnet != nil {
+						for _, ifa := range rosIfAddrs {
+							if dhcpSubnet.Contains(ifa.ip) {
+								subnetRouterIP = ifa.ip.String()
+								break
+							}
+						}
+						if subnetRouterIP == "" && host != "" {
+							if hIP := net.ParseIP(host); hIP != nil && dhcpSubnet.Contains(hIP) {
+								subnetRouterIP = host
+							}
+						}
+						if subnetRouterIP == "" {
+							ip4 := dhcpSubnet.IP.To4()
+							if ip4 != nil {
+								fallbackIP := net.IPv4(ip4[0], ip4[1], ip4[2], 1)
+								subnetRouterIP = fallbackIP.String()
+							}
 						}
 					}
-					// 2. 若未匹配到接口且 m.config.Host 处于同一子网内，使用 m.config.Host
-					host := m.device.configSnapshot().Host
-					if subnetRouterIP == "" && host != "" {
-						if hIP := net.ParseIP(host); hIP != nil && dhcpSubnet.Contains(hIP) {
-							subnetRouterIP = host
-						}
-					}
-					// 3. 兜底：若仍未匹配，取子网首地址 (例如 192.168.88.1)
+
 					if subnetRouterIP == "" {
-						ip4 := dhcpSubnet.IP.To4()
-						if ip4 != nil {
-							fallbackIP := net.IPv4(ip4[0], ip4[1], ip4[2], 1)
-							subnetRouterIP = fallbackIP.String()
-						}
+						continue
 					}
-				}
-				if subnetRouterIP == "" {
-					continue
-				}
-				patchMap := make(map[string]any)
-				if needFixGW {
-					patchMap["gateway"] = subnetRouterIP
-				}
-				if needFixDNS {
-					patchMap["dns-server"] = subnetRouterIP
-				}
-				if len(patchMap) > 0 {
-					_ = m.PatchROS("/ip/dhcp-server/network/"+dnID, patchMap)
-					res.Actions = append(res.Actions, fmt.Sprintf("已优化 DHCP 网络 (%s)：网关/DNS 自动校准为主路由当前网段接口 (%s)，杜绝关机全网瘫痪", dnAddr, subnetRouterIP))
+
+					patchMap := make(map[string]any)
+					if needFixGW {
+						patchMap["gateway"] = subnetRouterIP
+					}
+					if needFixDNS {
+						patchMap["dns-server"] = subnetRouterIP
+					}
+
+					if len(patchMap) > 0 {
+						_ = m.PatchROS("/ip/dhcp-server/network/"+dnID, patchMap)
+						res.Actions = append(res.Actions, fmt.Sprintf("已优化 DHCP 网络 (%s)：网关/DNS 自动校准为主路由当前网段接口 (%s)，杜绝关机全网瘫痪", dnAddr, subnetRouterIP))
+					}
 				}
 			}
 		}
@@ -1694,17 +1704,61 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 				name := strings.ToLower(fmt.Sprintf("%v", c["name"]))
 				if strings.Contains(comment, "cubex") || strings.Contains(name, "cubex") || len(containers) == 1 {
 					cid := fmt.Sprintf("%v", c[".id"])
-					policy := fmt.Sprintf("%v", c["restart-policy"])
-					memHigh := fmt.Sprintf("%v", c["memory-high"])
-					memMax := fmt.Sprintf("%v", c["memory-max"])
-					if policy != "on-failure" && policy != "always" || memHigh == "" || memHigh == "unlimited" || memMax == "" || memMax == "unlimited" {
-						patchBody := map[string]string{
-							"restart-policy": "on-failure",
-							"memory-high":    "256M",
-							"memory-max":     "384M",
+					policyVal, hasPolicy := c["restart-policy"]
+					policy := strings.TrimSpace(fmt.Sprintf("%v", policyVal))
+					if !hasPolicy || policyVal == nil {
+						policy = ""
+					}
+					memHighVal, hasMemHigh := c["memory-high"]
+					memHigh := strings.TrimSpace(fmt.Sprintf("%v", memHighVal))
+					if !hasMemHigh || memHighVal == nil {
+						memHigh = ""
+					}
+					memMaxVal, hasMemMax := c["memory-max"]
+					memMax := strings.TrimSpace(fmt.Sprintf("%v", memMaxVal))
+					if !hasMemMax || memMaxVal == nil {
+						memMax = ""
+					}
+					needPolicy := policy != "on-failure" && policy != "always"
+					needMemHigh := hasMemHigh && (memHigh == "" || memHigh == "unlimited")
+					needMemMax := hasMemMax && (memMax == "" || memMax == "unlimited")
+					if needPolicy || needMemHigh || needMemMax {
+						patchBody := map[string]string{}
+						if needPolicy {
+							patchBody["restart-policy"] = "on-failure"
+						}
+						if needMemHigh {
+							patchBody["memory-high"] = "256M"
+						}
+						if needMemMax {
+							patchBody["memory-max"] = "384M"
 						}
 						if err := m.PatchROS("/container/"+cid, patchBody); err == nil {
 							res.Actions = append(res.Actions, "加固 RouterOS 容器: 锁定 restart-policy=on-failure 故障自愈及 memory-high=256M 内存防爆")
+						} else {
+							// Older or restricted RouterOS builds may reject memory-high / memory-max fields on /container;
+							// apply supported attributes independently so routing setup never blocks.
+							var appliedParts []string
+							if needPolicy {
+								if pErr := m.PatchROS("/container/"+cid, map[string]string{"restart-policy": "on-failure"}); pErr == nil {
+									appliedParts = append(appliedParts, "restart-policy=on-failure")
+								}
+							}
+							if needMemHigh {
+								if hErr := m.PatchROS("/container/"+cid, map[string]string{"memory-high": "256M"}); hErr == nil {
+									appliedParts = append(appliedParts, "memory-high=256M")
+								}
+							}
+							if needMemMax {
+								if mErr := m.PatchROS("/container/"+cid, map[string]string{"memory-max": "384M"}); mErr == nil {
+									appliedParts = append(appliedParts, "memory-max=384M")
+								}
+							}
+							if len(appliedParts) > 0 {
+								res.Actions = append(res.Actions, "加固 RouterOS 容器 (兼容降级): 已应用 "+strings.Join(appliedParts, ", "))
+							} else {
+								res.Actions = append(res.Actions, "RouterOS 容器限额字段当前固件不支持写回（已优雅跳过，不阻断路由联动）")
+							}
 						}
 					}
 					break
@@ -2031,14 +2085,17 @@ func (m *routingModule) RemoveBypass(targetIP, backupDNS string) ([]string, erro
 			logs = append(logs, fmt.Sprintf("✓ [RouterOS] 已清理 %d 条 CubeX 托管的 /ipv6/dhcp-client 条目（不影响用户自建 IPv6）", removedV6DC))
 		}
 	}
-	// 8. Restore RouterOS DNS servers & flush cache
-	restoreDNS := true
+
+	// 8. Restore RouterOS DNS servers & flush cache ONLY if currently pointing to targetIP (never blind-overwrite when PreserveHostDHCP is active)
+	restoreDNS := !m.ShouldPreserveHostDHCP()
 	if dnsData, err := m.QueryROS("/ip/dns"); err == nil {
 		var dnsCfg map[string]any
 		if json.Unmarshal(dnsData, &dnsCfg) == nil {
 			curServers := fmt.Sprintf("%v", dnsCfg["servers"])
 			if targetIP != "" && curServers != "" && curServers != "<nil>" && !strings.Contains(curServers, targetIP) {
 				restoreDNS = false
+			} else if targetIP != "" && strings.Contains(curServers, targetIP) {
+				restoreDNS = true
 			}
 		}
 	}
@@ -2046,6 +2103,8 @@ func (m *routingModule) RemoveBypass(targetIP, backupDNS string) ([]string, erro
 		_ = m.setROSDNSServers(backupDNS)
 		_, _ = m.PostROS("/ip/dns/cache/flush", map[string]any{})
 		logs = append(logs, fmt.Sprintf("✓ [RouterOS] 已恢复主路由 DNS 上游为 %s 并刷新 DNS 缓存", backupDNS))
+	} else if m.ShouldPreserveHostDHCP() {
+		logs = append(logs, "✓ [RouterOS] 跳过主路由 DNS 改动（未由 CubeX 托管，已保留原生 DNS 设置）")
 	}
 	// 9. Restore any DHCP network entries that still point to targetIP
 	if targetIP != "" {

@@ -15,6 +15,7 @@ func NewManager(rootDir string) *Manager {
 	defaultHost := DetectDefaultGatewayIP()
 	d := newDeviceRuntime(rootDir, defaultHost)
 	rest := newRESTTransport(d.configSnapshot, nil)
+	rest.rememberScheme = d.rememberROSScheme
 	d.rest = rest
 	d.loadConfig()
 	if d.config.Host == "" {
@@ -84,6 +85,22 @@ func (m *Manager) GetFullPlatformInfo() (bool, string) {
 
 func (m *Manager) GetConfig() map[string]string {
 	return m.device.GetConfig()
+}
+
+func (m *Manager) ShouldPreserveHostDHCP() bool {
+	return m.device.ShouldPreserveHostDHCP()
+}
+
+func (m *Manager) SetPreserveHostDHCP(preserve bool) {
+	m.device.SetPreserveHostDHCP(preserve)
+}
+
+func (m *Manager) checkROSConnection() (bool, string) {
+	return m.device.checkROSConnection()
+}
+
+func (m *Manager) applyRoutingLocked(targetIP string) (*ApplyResult, error) {
+	return m.routing.applyRoutingLocked(targetIP)
 }
 
 func (m *Manager) SaveConfig(v any) error {

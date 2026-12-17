@@ -22,9 +22,10 @@ type deviceRESTSession interface {
 }
 
 type restTransport struct {
-	config func() ROSConfig
-	client *http.Client
-	mu     sync.Mutex
+	config         func() ROSConfig
+	client         *http.Client
+	mu             sync.Mutex
+	rememberScheme func(host, port, scheme string, persist bool)
 }
 
 func newRESTTransport(config func() ROSConfig, client *http.Client) *restTransport {
@@ -52,45 +53,109 @@ func (t *restTransport) getHTTPClient() *http.Client {
 }
 
 func (t *restTransport) request(method, apiPath string, body any, readSuccess bool, errorLimit int64) ([]byte, error) {
+	return t.requestWithTimeout(method, apiPath, body, readSuccess, errorLimit, 0)
+}
+
+func (t *restTransport) requestWithTimeout(method, apiPath string, body any, readSuccess bool, errorLimit int64, timeoutOverride time.Duration) ([]byte, error) {
 	cfg := t.config()
-	url, err := buildROSURLFrom(cfg.Host, cfg.Port, apiPath)
-	if err != nil {
-		return nil, err
-	}
-	var reader io.Reader
+	schemes := ResolveROSSchemeCandidates(cfg.Port, cfg.Scheme)
+	var payload []byte
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
 			return nil, err
 		}
-		reader = bytes.NewReader(data)
+		payload = data
 	}
-	req, err := http.NewRequest(method, url, reader)
-	if err != nil {
-		return nil, err
-	}
-	if method != http.MethodGet && method != http.MethodDelete {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.SetBasicAuth(cfg.User, cfg.Password)
-	resp, err := t.getHTTPClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		var detail []byte
-		if errorLimit > 0 {
-			detail, _ = io.ReadAll(io.LimitReader(resp.Body, errorLimit))
-		} else {
-			detail, _ = io.ReadAll(resp.Body)
+	client := t.getHTTPClient()
+	var lastErr error
+	for i, sch := range schemes {
+		url, err := BuildROSURLWithScheme(cfg.Host, cfg.Port, sch, apiPath)
+		if err != nil {
+			return nil, err
 		}
-		return nil, formatROSHTTPError(resp.StatusCode, string(detail))
+		var reader io.Reader
+		if body != nil {
+			reader = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequest(method, url, reader)
+		if err != nil {
+			return nil, err
+		}
+		if method != http.MethodGet && method != http.MethodDelete {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.SetBasicAuth(cfg.User, cfg.Password)
+		doTimeout := timeoutOverride
+		if len(schemes) > 1 && i == 0 && NormalizeROSScheme(cfg.Scheme) == "" {
+			if doTimeout == 0 || doTimeout > 3*time.Second {
+				doTimeout = 3 * time.Second
+			}
+		}
+		var cancel context.CancelFunc
+		if doTimeout > 0 {
+			var ctx context.Context
+			ctx, cancel = context.WithTimeout(req.Context(), doTimeout)
+			req = req.WithContext(ctx)
+		}
+		resp, err := client.Do(req)
+		if cancel != nil {
+			cancel()
+		}
+		if err != nil {
+			lastErr = err
+			if i+1 < len(schemes) && IsROSProtocolMismatchErr(err) {
+				continue
+			}
+			return nil, err
+		}
+		var respBody []byte
+		if resp.StatusCode >= 400 {
+			if errorLimit > 0 {
+				respBody, _ = io.ReadAll(io.LimitReader(resp.Body, errorLimit))
+			} else {
+				respBody, _ = io.ReadAll(resp.Body)
+			}
+		} else if readSuccess {
+			respBody, _ = io.ReadAll(resp.Body)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			t.remember(cfg, sch, false)
+			return nil, formatROSHTTPError(resp.StatusCode, string(respBody))
+		}
+		if resp.StatusCode >= 400 {
+			if i+1 < len(schemes) && IsROSHTTPMismatchResponse(resp.StatusCode, respBody) {
+				lastErr = formatROSHTTPError(resp.StatusCode, string(respBody))
+				continue
+			}
+			t.remember(cfg, sch, false)
+			return nil, formatROSHTTPError(resp.StatusCode, string(respBody))
+		}
+		t.remember(cfg, sch, true)
+		if !readSuccess {
+			return nil, nil
+		}
+		return respBody, nil
 	}
-	if !readSuccess {
-		return nil, nil
+	if lastErr != nil {
+		return nil, lastErr
 	}
-	return io.ReadAll(resp.Body)
+	return nil, io.EOF
+}
+
+func (t *restTransport) remember(cfg ROSConfig, scheme string, persist bool) {
+	if t.rememberScheme != nil {
+		t.rememberScheme(cfg.Host, cfg.Port, scheme, persist)
+	}
+}
+
+func (t *restTransport) GetWithTimeout(path string, errorLimit int64, timeout time.Duration) ([]byte, error) {
+	return t.requestWithTimeout(http.MethodGet, path, nil, true, errorLimit, timeout)
+}
+
+func (t *restTransport) PostWithTimeout(path string, body any, timeout time.Duration) ([]byte, error) {
+	return t.requestWithTimeout(http.MethodPost, path, body, true, 0, timeout)
 }
 
 func (t *restTransport) Get(path string, errorLimit int64) ([]byte, error) {

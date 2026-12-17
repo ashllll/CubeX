@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/zyeyefyass/CubeX/internal/dataplane"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"github.com/zyeyefyass/CubeX/internal/probe"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 	"github.com/zyeyefyass/CubeX/internal/telemetry"
@@ -185,6 +186,15 @@ func (h *Handlers) allCoresDown(reason string) {
 func (h *Handlers) upstreamStalled(active schema.EngineType, detail string) {
 	if h.adapters.Log != nil {
 		h.adapters.Log.Add("WARN", "WATCHDOG", fmt.Sprintf("⚠️ 引擎 %s 上游节点链路异常（内核与国内直连正常），交由 EWMA/熔断调度处理: %s", active, detail))
+	}
+	if esc, ok := h.adapters.Scheduler.(interface {
+		EvaluateAllDeadRegionEscape(context.Context) int
+	}); ok {
+		netutil.SafeGo("WatchdogRegionEscape", func() {
+			escCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			esc.EvaluateAllDeadRegionEscape(escCtx)
+		})
 	}
 }
 

@@ -4,7 +4,7 @@
 
 # CubeX · 树莓派 5 × UniFi UCG Max
 
-[![CubeX 版本](https://img.shields.io/badge/Version-v10.2.7-007AFF?style=flat-square)](meta.json)
+[![CubeX 版本](https://img.shields.io/badge/Version-v10.2.8-007AFF?style=flat-square)](meta.json)
 
 **主网由 UCG 管理，需要分流的设备接入专用 Wi-Fi 或网口。**
 
@@ -14,7 +14,7 @@
 
 感谢原作者 **[@zyeyefyass](https://github.com/zyeyefyass)** 和 [CubeX 上游项目](https://github.com/zyeyefyass/CubeX) 的贡献者。得益于你们开发的 Web 控制台、订阅管理和规则编译器，用户可以用同一套配置管理 Mihomo 和 sing-box 两种代理内核。
 
-[ashllll/CubeX](https://github.com/ashllll/CubeX) 基于上游 [v10.2.6](https://github.com/zyeyefyass/CubeX/tree/v10.2.6)。CubeX 运行在树莓派 5 上，配合 UniFi Cloud Gateway Max（UCG Max）使用。电脑连上专用 Wi-Fi 后，树莓派负责解析域名并决定哪些连接直连、哪些走代理。电视和智能家居留在主网，继续使用 UCG。本分支与 Ubiquiti 无官方关联。
+[ashllll/CubeX](https://github.com/ashllll/CubeX) 基于上游 [v10.2.8](https://github.com/zyeyefyass/CubeX/tree/v10.2.8)。CubeX 运行在树莓派 5 上，配合 UniFi Cloud Gateway Max（UCG Max）使用。电脑连上专用 Wi-Fi 后，树莓派负责解析域名并决定哪些连接直连、哪些走代理。电视和智能家居留在主网，继续使用 UCG。本分支与 Ubiquiti 无官方关联。
 
 ## 网络拓扑
 
