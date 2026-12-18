@@ -8,14 +8,16 @@
 ## 1. X / Instagram / Meta 分流策略
 
 - 改动：
-  - `Twitter (X)`：由 `urltest`（`🧚 代理-Glados` / `🔻 下载-STT`，每 120s 重新选路）改为 `fallback` + 既有 `filter_keywords` 节点池，避免视频播放期间频繁切节点。
-  - 新增自定义组 `Instagram & Meta`：同样为 `fallback` + 同一稳定节点池（`filter_keywords=["[glados] TW-Fixed"]`，当前匹配 `[glados] TW-Fixed-03/02/01` 3 个节点，活动节点 `TW-Fixed-03`）。
-  - STT 台湾节点也属于旧 urltest 链路，但实测对 `https://www.gstatic.com/generate_204` 探活间歇失败，纳入 fallback 池会导致每分钟在 STT/Glados 间反复切换，因此稳定池只保留 Glados TW-Fixed 三节点。
+  - `Twitter (X)`：由 `urltest`（`🧚 代理-Glados` / `🔻 下载-STT`，每 120s 重新选路）改为 `fallback`，显式固定节点池顺序 `["[glados] TLS-T1-3", "[glados] TW-Fixed-03", "[glados] Fast-B2-3", "[glados] TW-Balancer-04"]`（主节点 `[glados] TLS-T1-3`，其余为故障顺位备选）；不设 `filter_keywords`，避免同步按延迟重排把主节点换回低吞吐节点。
+  - 新增自定义组 `Instagram & Meta`：同样为 `fallback` + 同一 4 节点固定池，主节点 `[glados] TLS-T1-3`。
+  - 节点池演进：初版曾纳入 STT 台湾节点，实测其对 `https://www.gstatic.com/generate_204` 探活间歇失败且 X 视频 CDN 0 字节/超时；随后改用 `[glados] TW-Fixed-*` 三节点，虽能稳定不切换但实际播放 `video.twimg.com` 720p 仅约 53–279 KB/s，仍会黑屏/卡顿。用独立 mihomo 实例对 30 个候选节点实测同一 X 视频分片：`[glados] TLS-T1-3` 达 501–559 KB/s 且无探活失败，故提升为主节点；备选 `TW-Fixed-03`/`Fast-B2-3`/`TW-Balancer-04` 实测约 155–328 KB/s。
   - 12 条既有 Meta/Instagram 规则（`facebook.com`、`fbcdn.net`、`fb.com`、`fb.me`、`fbsbx.com`、`facebook.net`、`tfbnw.net`、`instagram.com`、`cdninstagram.com`、`instagr.am`、`domain_keyword facebook`、`domain_keyword instagram`）目标由 `⚡ 延迟优选` 改为 `Instagram & Meta`。
   - 新增 3 条规则：`threads.net`、`threads.com`、`meta.com` → `Instagram & Meta`。
 - 快照：
   - `x-instagram-meta.before.json`：改动前策略（23 组 / 1556 条规则），来自 Pi `/root/config.ir.json.bak-x-ig-20261218-214034`。
-  - `x-instagram-meta.after.json`：改动后策略（24 组 / 1559 条规则），来自 Pi 当前 `/opt/cubex/store/data/config.ir.json`。
+  - `x-instagram-meta.after.json`：当前最终策略（24 组 / 1559 条规则，含上述 4 节点固定池），来自 Pi 当前 `/opt/cubex/store/data/config.ir.json`。
+
+> ⚠️ 面板操作提醒：Pi 当前为极简核心分组模式。不要在面板点击「极简分组 · 已开启」或「恢复默认策略 (14个)」；关闭极简模式会恢复 49 组标准策略并把 `Twitter (X)` 覆盖回 90 节点 `urltest`（视频卡顿/黑屏会复现）。若误切，按下方命令重放 `after` 快照即可（脚本已同时设回 `minimal_groups=true`）。
 
 ### 回滚 / 重放策略
 
@@ -35,6 +37,7 @@ with urllib.request.urlopen(BASE + "/api/v1/config/ir", timeout=15) as r:
     ir = json.load(r)
 ir["groups"] = snap["groups"]
 ir["rules"] = snap["rules"]
+ir.setdefault("meta", {})["minimal_groups"] = True
 
 req = urllib.request.Request(
     BASE + "/api/v1/config/ir",
@@ -56,12 +59,12 @@ curl -fsS http://127.0.0.1:2026/healthz; echo
 curl -fsS http://127.0.0.1:2026/api/v1/config/ir | python3 -c '
 import sys, json
 d = json.load(sys.stdin)
-print("groups", len(d["groups"]), "rules", len(d["rules"]))
-print([(g["name"], g["type"], g["policy"]) for g in d["groups"] if g["name"] in ("Twitter (X)", "Instagram & Meta")])
+print("minimal_groups", d.get("meta", {}).get("minimal_groups"), "groups", len(d["groups"]), "rules", len(d["rules"]))
+print([(g["name"], g["type"], g["policy"], g.get("now"), g.get("proxies")) for g in d["groups"] if g["name"] in ("Twitter (X)", "Instagram & Meta")])
 '
 ```
 
-预期：回滚后 23 组 / 1556 条规则，`Twitter (X)` 为 `urltest/auto` 且无 `Instagram & Meta`；重放 `after` 后 24 组 / 1559 条规则，两组均为 `fallback/fallback`，成员为 `[glados] TW-Fixed-03/02/01`，活动节点 `[glados] TW-Fixed-03`。
+预期：回滚后 23 组 / 1556 条规则，`Twitter (X)` 为 `urltest/auto` 且无 `Instagram & Meta`；重放 `after` 后 `minimal_groups=true`、24 组 / 1559 条规则，两组均为 `fallback/fallback`，固定 4 节点池 `[glados] TLS-T1-3/ TW-Fixed-03/ Fast-B2-3/ TW-Balancer-04`，活动节点 `[glados] TLS-T1-3`。
 
 ## 2. Pi 面板访问防火墙（nftables）
 
@@ -94,11 +97,14 @@ NFT
 803111231a265712a6931e450dba71ef70ea41455cfc8b06296a19062555cb32  vlan-pilot.before.nft
 e889eae64bd96942970a4567f694ee0e2104ef6ede8dc74e0ae0693193a90020  vlan-pilot.after.nft
 a53c1d4929b9455391bbf68fcaee215d8941006acf945d9d1c879243cbb92444  x-instagram-meta.before.json
-886a17aac77e9d1ee962f432f469569083fb23a0ee7e2ce60abed7e48713251f  x-instagram-meta.after.json
+cb27faa833aeea337f62c4e8a78411d035367152fb4d187f41246ef444716c77  x-instagram-meta.after.json
 ```
 
 ## 验证记录（2026-12-18）
 
-- 快照对齐：`before` / `after` 与 Pi 备份/现网 `config.ir.json` 的 `groups + rules` 逐字段一致（规范 SHA-256 分别为 `73a063eb…` / `1dd877eb…`），`vlan-pilot.*.nft` 与 Pi 文件 SHA-256 一致。
-- 回滚演练：按本文命令在 Pi 上先恢复 `before`（23 组 / 1556 条规则，`Twitter (X)=urltest/auto`，健康与代理访问正常），再重放改动中的 `after` 版本（24 组 / 1559 条规则，两组 `fallback/fallback`）；两次 `PUT /api/v1/config/ir` + `POST /api/v1/system/reload-config` 均返回 `status=ok`。
-- 稳定性修正与观察：初版节点池包含 STT 台湾节点，实测其对 `generate_204` 探活间歇失败，导致 fallback 每分钟在 STT/Glados 间切换；将两组 `filter_keywords` 收敛为 `["[glados] TW-Fixed"]` 后通过同一 API 保存并热重载（即当前 `after` 快照）。此后跨多个 60s 探活周期（约 3 分钟）两组 `now` 均保持 `[glados] TW-Fixed-03`，`healthz=ok`，Google 204 / 百度 200 / X / Instagram / Meta / Threads 访问正常，重载预热后无新增告警。
+- 快照对齐：`before` / `after` 与 Pi 备份/现网 `config.ir.json` 的 `groups + rules` 逐字段一致（规范 SHA-256 分别为 `73a063eb…` / `f1f1bb6a…`），`vlan-pilot.*.nft` 与 Pi 文件 SHA-256 一致。策略差异仅涉及 `Twitter (X)` 与新增 `Instagram & Meta`；`Download` 等 fallback 组的 `now` 是运行时选路字段，跨快照可能漂移（如 `Download` 的 `now` 在 `🧚 下载-Glados` / `🔻 下载-STT` 间变化，type/policy/proxies 未变），不属于策略改动。
+- 回滚演练：按本文命令在 Pi 上先恢复 `before`（23 组 / 1556 条规则，`Twitter (X)=urltest/auto`，健康与代理访问正常），再重放 `after`（24 组 / 1559 条规则，两组 `fallback/fallback`）；两次 `PUT /api/v1/config/ir` + `POST /api/v1/system/reload-config` 均返回 `status=ok`。
+- 误切恢复与吞吐调优验证：
+  - 22:16 面板触发标准完整策略组切换（`minimal_groups` 关闭），`Twitter (X)` 被覆盖为 90 节点 `urltest` 并复现换节点卡顿；22:22 用同一备份 API 重放 `after` 并设回 `minimal_groups=true`，恢复 24 组 / 1559 条规则。
+  - 22:34–22:36 将两组改为显式 4 节点固定池并把 `now` 固定到 `[glados] TLS-T1-3`；当前运行态两组均为 `fallback`、`now=[glados] TLS-T1-3`，4 个节点健康探活 `alive=true` 且无 0 延迟。
+  - 生产代理实测 `video.twimg.com` 720p 分片 1 MiB 下载两次：`511712 B/s` / `512146 B/s`（约 4.1 Mbps，修复前 TW-Fixed-03 为 53–279 KB/s）；`healthz=ok`，Google 204 / 百度 200，重载后无新增告警。

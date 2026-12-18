@@ -356,7 +356,7 @@
         "🔻 下载-STT",
         "🧚 下载-Glados"
       ],
-      "now": "🧚 下载-Glados",
+      "now": "🔻 下载-STT",
       "url": "https://www.gstatic.com/generate_204",
       "interval": 60,
       "timeout": 5000,
@@ -473,22 +473,19 @@
       "name": "Twitter (X)",
       "type": "fallback",
       "proxies": [
+        "[glados] TLS-T1-3",
         "[glados] TW-Fixed-03",
-        "[glados] TW-Fixed-02",
-        "[glados] TW-Fixed-01"
+        "[glados] Fast-B2-3",
+        "[glados] TW-Balancer-04"
       ],
-      "now": "[glados] TW-Fixed-03",
+      "now": "[glados] TLS-T1-3",
       "url": "https://www.gstatic.com/generate_204",
       "interval": 60,
       "timeout": 5000,
       "icon": "twitter",
       "category": "business",
       "policy": "fallback",
-      "is_custom": true,
-      "filter_keywords": [
-        "[glados] TW-Fixed"
-      ],
-      "filter_logic": "OR"
+      "is_custom": true
     },
     {
       "name": "Apple 官方服务",
@@ -506,22 +503,19 @@
       "name": "Instagram & Meta",
       "type": "fallback",
       "proxies": [
+        "[glados] TLS-T1-3",
         "[glados] TW-Fixed-03",
-        "[glados] TW-Fixed-02",
-        "[glados] TW-Fixed-01"
+        "[glados] Fast-B2-3",
+        "[glados] TW-Balancer-04"
       ],
-      "now": "[glados] TW-Fixed-03",
+      "now": "[glados] TLS-T1-3",
       "url": "https://www.gstatic.com/generate_204",
       "interval": 60,
       "timeout": 5000,
       "icon": "default",
       "category": "business",
       "policy": "fallback",
-      "is_custom": true,
-      "filter_keywords": [
-        "[glados] TW-Fixed"
-      ],
-      "filter_logic": "OR"
+      "is_custom": true
     }
   ],
   "rules": [
