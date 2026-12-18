@@ -1,0 +1,29 @@
+# PC VLAN pilot (proxy20).  Installed to /etc/nftables.d/vlan-pilot.nft;
+# /etc/nftables.conf includes this file last, after the rp_filter tables exist.
+insert rule inet rp_filter input iifname "proxy20" meta nfproto ipv6 counter drop comment "rp5-pc-vlan-pilot"
+insert rule inet rp_filter forward iifname "proxy20" meta nfproto ipv6 counter drop comment "rp5-pc-vlan-pilot"
+add rule inet rp_filter input iifname "proxy20" udp sport 68 udp dport 67 counter accept comment "rp5-pc-vlan-pilot"
+add rule inet rp_filter input iifname "proxy20" ip saddr 192.168.20.0/24 meta l4proto { tcp, udp } th dport 53 counter accept comment "rp5-pc-vlan-pilot"
+add rule inet rp_filter input iifname "proxy20" ip saddr 192.168.20.0/24 ct status dnat counter accept comment "rp5-pc-vlan-pilot"
+# Management on the pilot VLAN: a laptop that roams onto this SSID would
+# otherwise lose SSH to the gateway (the input policy drops everything except
+# DHCP/DNS/dnat), which is exactly how the 2026-10-25 lockout happened.
+add rule inet rp_filter input iifname "proxy20" ip saddr 192.168.20.0/24 tcp dport 22 counter accept comment "rp5-pc-vlan-pilot-mgmt"
+add rule inet rp_filter forward iifname "proxy20" oifname "wan0" ip saddr 192.168.20.0/24 ip daddr 192.168.0.0/24 counter accept comment "rp5-pc-vlan-pilot"
+add rule ip rp_nat postrouting ip saddr 192.168.20.0/24 oifname "wan0" ip daddr 192.168.0.0/24 counter masquerade comment "rp5-pc-vlan-pilot"
+# CubeX era: the TUN device is cubex-tun; the old Mihomo-only drop is gone.
+add rule inet rp_filter forward iifname "proxy20" ip saddr 192.168.20.0/24 counter accept comment "rp5-pc-vlan-pilot-cubex"
+add rule inet rp_filter forward iifname "cubex-tun" counter accept comment "rp5-pc-vlan-pilot-cubex"
+# Guard the panel before established/DNAT exceptions; keep loopback for CubeX itself.
+add chain inet rp_filter cubex_panel_clients
+add rule inet rp_filter cubex_panel_clients ct state invalid counter drop
+add rule inet rp_filter cubex_panel_clients iifname "wan0" ip saddr 192.168.0.207 ether saddr f4:d4:88:69:b1:e6 counter accept
+add rule inet rp_filter cubex_panel_clients iifname "proxy20" ip saddr 192.168.20.144 ether saddr 80:f9:b7:00:03:3d counter accept
+add rule inet rp_filter cubex_panel_clients counter drop
+insert rule inet rp_filter input iifname != "lo" tcp dport 2026 jump cubex_panel_clients
+# Forwarded traffic only. Interface-name matches survive recreation of cubex-tun.
+insert rule inet rp_filter forward oifname "cubex-tun" ip saddr != 192.168.20.0/24 counter drop comment "cubex-tun-source"
+insert rule inet rp_filter forward oifname "cubex-tun" iifname != "proxy20" counter drop comment "cubex-tun-ingress"
+
+
+add chain inet rp_filter quic_guard { type filter hook prerouting priority -10 ; policy accept ; }

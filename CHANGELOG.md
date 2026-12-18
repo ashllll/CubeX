@@ -4,6 +4,15 @@
 
 ---
 
+## [Unreleased]
+### Pi 5 现网分流策略与面板 ACL 改动备份（2026-12-18，仅现网 IR/宿主配置，未改仓库运行代码）
+* **X / Instagram / Meta 视频稳定出口（复用现有 IR `fallback` + `filter_keywords` 机制）**：Pi 5 现网 `Twitter (X)` 由 `urltest`（`🧚 代理-Glados`/`🔻 下载-STT` 每 120s 重选）改为 `fallback`；新增自定义组 `Instagram & Meta`（同为 `fallback`）；12 条既有 Meta/Instagram 规则目标由 `⚡ 延迟优选` 改为 `Instagram & Meta`，新增 `threads.net`/`threads.com`/`meta.com` 3 条规则指向该组；其余 1544 条规则、`Download`/`AI 专线`/Apple 直连/`⚡ 延迟优选` 保持。稳定节点池最终收敛为 `filter_keywords=["[glados] TW-Fixed"]`（匹配 `[glados] TW-Fixed-03/02/01`，当前活动节点 `TW-Fixed-03`）：初版把 STT 台湾节点一并纳入后，实测 STT 节点对 `https://www.gstatic.com/generate_204` 探活间歇失败导致 fallback 每分钟在 STT/Glados 间切换，已排除 STT 节点避免视频再次抖动。
+* **离线备份入库（脱敏，可回滚/重放）**：新增 `docs/backups/pi5-20261218/`，保存改动前后策略快照（仅 `groups` + `rules`，23 组/1556 规则 → 24 组/1559 规则）与面板 nftables 前后快照及回退说明；因 `config.ir.json` 含订阅访问口令与节点凭据，原始含密文件不入库，回滚通过官方 `PUT /api/v1/config/ir` + `POST /api/v1/system/reload-config` 合并快照完成。
+* **Pi 面板访问防火墙备份**：`/etc/nftables.d/vlan-pilot.nft` 的 `cubex_panel_clients` 链接入 LAN 放行（`wan0`/`wlan0` 来源 `192.168.0.0/24`）并保留 `proxy20` 管理员白名单；备份前/后完整文件在 `docs/backups/pi5-20261218/vlan-pilot.{before,after}.nft`，未改动转发/NAT/DNS/TUN 规则。
+* **验证与回滚**：第一轮本地自检：策略快照与 Pi 备份/现网页逐字段比对及规范哈希对齐，合并快照后用 Go 双核编译器（`schema.SyncAllStrategyGroups` + `compiler.BuildMihomo` + `compiler.BuildSingBox`）验证回滚前后两态均通过；nftables 快照 `nft -c -f` 校验通过且哈希与 Pi 一致。第二轮独立复核：本地小模型 `grunt` 只读复跑 JSON 结构与差异断言、敏感词扫描、4 个快照文件哈希与 `git diff` 检查，返回 `passed=true`（0 issues）。第三轮 Pi 真机验收：按备份文档实际执行 `before` 回滚 → `after` 重放（每次热重载 ~0.5–1.5s，`status=ok`），回滚后 23 组/1556 规则、`Twitter (X)=urltest/auto`、健康与代理访问正常；重放后 24 组/1559 规则、两组 `fallback` 3 节点池且 `now=[glados] TW-Fixed-03` 跨多个 60s 探活周期保持稳定，`healthz=ok`、Google 204/百度 200/X/Instagram/Meta/Threads 正常、无新增错误日志。风险/回滚：备份只覆盖策略层与 nft 文件，恢复策略后节点仍由 Pi 订阅同步维护；本改动仅存在 Pi 现网，不改变新装默认配置与发版二进制；如需回退使用 `docs/backups/pi5-20261218/README.md` 的 `before` 快照，nft 回退会恢复面板仅允许 `.207`/VLAN 管理员的旧限制（当前 Mac 将无法访问面板）；恢复前已留 Pi 备份 `/root/config.ir.json.bak-x-ig-20261218-214034`、`/root/config.ir.json.bak-rollback-drill-20261218-215250`、`/root/config.ir.json.bak-x-ig-fix-20261218-215741` 及对应 `config.yaml` 备份。
+
+---
+
 ## [v10.2.9] - 2026-12-18
 ### 本版更新重点
 * **基于上游 v10.2.8 的个人 fork 正式发布版**：完整保留既有的树莓派 5 × UniFi UCG Max 优化（Apple 直连、核心组排除 Download、DNS 缓存 4096、规则/策略优化、默认引擎 mihomo、Pi 监控与安全修复）及上游 v10.2.8 的 RouterOS 非标端口协议自适应、v10.2.7~v10.2.8 宿主联动/双核防断网/跨 VLAN 设备发现能力，并将正式版本号统一推进至 `v10.2.9`（与上游已发布的 `v10.2.8` 隔离，避免标签冲突）。

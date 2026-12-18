@@ -1,0 +1,8283 @@
+{
+  "groups": [
+    {
+      "name": "🎯 国内流量",
+      "type": "select",
+      "proxies": [
+        "DIRECT"
+      ],
+      "now": "DIRECT",
+      "icon": "direct",
+      "category": "business"
+    },
+    {
+      "name": "🌐 国外流量",
+      "type": "urltest",
+      "proxies": [
+        "[STT] HY 美国-05 电信联通优化",
+        "[STT] VLESS 台湾-04",
+        "[STT] VLESS 新加坡-01",
+        "[STT] VLESS 日本-05",
+        "[STT] VLESS 美国-01",
+        "[STT] VLESS 日本-02",
+        "[STT] HY 台湾-01 *原生 *AI",
+        "[STT] ATLS 香港-04 *NF *原生",
+        "[STT] ATLS 香港-02 *原生",
+        "[STT] ATLS 香港-05 *NF *原生",
+        "[STT] ATLS 香港-03 *原生",
+        "[STT] ATLS 香港-01 *原生",
+        "[glados] Fast-B2-4",
+        "[glados] TLS-T1-3",
+        "[glados] TW-Fixed-03",
+        "[glados] Fast-B2-2",
+        "[glados] Fast-B2-3",
+        "[glados] Fast-B1-1",
+        "[glados] Fast-B1-2",
+        "[glados] Fast-B1-3",
+        "[glados] Balancer-B1-1",
+        "[glados] TW-Balancer-02",
+        "[glados] TW-Balancer-03",
+        "[glados] TLS-T1-2",
+        "[glados] TLS-T1-4",
+        "[glados] TW-Balancer-01",
+        "[glados] TLS-T1-1",
+        "[glados] Balancer-B1-3",
+        "[glados] TW-Balancer-04",
+        "[glados] TW-Fixed-02",
+        "[glados] JP-Express-X5-4",
+        "[glados] JP-Express-X5-1",
+        "[glados] JP-Express-X5-2",
+        "[glados] JP-Balancer-01",
+        "[glados] SG-Express-X5-3",
+        "[glados] SG-Express-X5-2",
+        "[glados] SG-Express-X5-4",
+        "[glados] SG-Express-X5-1",
+        "[STT] HY 新加坡-02",
+        "[STT] ATLS 新加坡-06",
+        "[glados] TW-Fixed-01",
+        "[STT] HY 日本-03 GCP",
+        "[glados] Balancer-B1-2",
+        "[glados] JP-Fixed-03",
+        "[glados] Fast-B1-4",
+        "[glados] JP-Balancer-02",
+        "[glados] JP-Express-X5-3",
+        "[glados] JP-Fixed-02",
+        "[STT] VMess 美国-01",
+        "[STT] HY 日本-04",
+        "[STT] HY 美国-02",
+        "[STT] HY 美国-04 *AI",
+        "[glados] Fast-B2-1",
+        "[glados] US-Balancer-03",
+        "[glados] US-Fixed-01",
+        "[glados] US-Balancer-04",
+        "[glados] US-Fixed-02",
+        "[glados] US-Balancer-01",
+        "[glados] JP-Balancer-04",
+        "[glados] JP-Balancer-03",
+        "[glados] US-Fixed-03",
+        "[STT] HY 美国-01",
+        "[glados] Balancer-B1-4",
+        "[glados] US-Balancer-02",
+        "[glados] JP-Fixed-01",
+        "[STT] HY 台湾-06 *原生 *AI 电信联通优化",
+        "[STT] VLESS 大阪-03",
+        "[STT] VLESS 日本-04",
+        "[STT] VLESS 美国-02 洛杉矶",
+        "[STT] ATLS 日本-02 *原生",
+        "[STT] HY 新加坡-01"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 120,
+      "timeout": 5000,
+      "icon": "globe",
+      "category": "business",
+      "policy": "auto",
+      "exclude_keywords": [
+        "Download"
+      ]
+    },
+    {
+      "name": "🐟 漏网之鱼",
+      "type": "urltest",
+      "proxies": [
+        "🌐 国外流量"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300,
+      "timeout": 5000,
+      "icon": "fish",
+      "category": "business",
+      "policy": "auto"
+    },
+    {
+      "name": "🧚 代理-Glados",
+      "type": "urltest",
+      "proxies": [
+        "[glados] Fast-B2-4",
+        "[glados] TLS-T1-3",
+        "[glados] TW-Fixed-03",
+        "[glados] Fast-B2-2",
+        "[glados] Fast-B2-3",
+        "[glados] Fast-B1-1",
+        "[glados] Fast-B1-2",
+        "[glados] Fast-B1-3",
+        "[glados] Balancer-B1-1",
+        "[glados] TW-Balancer-02",
+        "[glados] TW-Balancer-03",
+        "[glados] TLS-T1-2",
+        "[glados] TLS-T1-4",
+        "[glados] TW-Balancer-01",
+        "[glados] TLS-T1-1",
+        "[glados] Balancer-B1-3",
+        "[glados] TW-Balancer-04",
+        "[glados] TW-Fixed-02",
+        "[glados] JP-Express-X5-4",
+        "[glados] JP-Express-X5-1",
+        "[glados] JP-Express-X5-2",
+        "[glados] JP-Balancer-01",
+        "[glados] SG-Express-X5-3",
+        "[glados] SG-Express-X5-2",
+        "[glados] SG-Express-X5-4",
+        "[glados] SG-Express-X5-1",
+        "[glados] TW-Fixed-01",
+        "[glados] Balancer-B1-2",
+        "[glados] JP-Fixed-03",
+        "[glados] Fast-B1-4",
+        "[glados] JP-Balancer-02",
+        "[glados] JP-Express-X5-3",
+        "[glados] JP-Fixed-02",
+        "[glados] Fast-B2-1",
+        "[glados] US-Balancer-03",
+        "[glados] US-Fixed-01",
+        "[glados] US-Balancer-04",
+        "[glados] US-Fixed-02",
+        "[glados] US-Balancer-01",
+        "[glados] JP-Balancer-04",
+        "[glados] JP-Balancer-03",
+        "[glados] US-Fixed-03",
+        "[glados] Balancer-B1-4",
+        "[glados] US-Balancer-02",
+        "[glados] JP-Fixed-01"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 120,
+      "timeout": 5000,
+      "icon": "globe",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true,
+      "filter_keywords": [
+        "[glados]"
+      ],
+      "exclude_keywords": [
+        "Download"
+      ],
+      "filter_logic": "OR"
+    },
+    {
+      "name": "🔻 下载-STT",
+      "type": "urltest",
+      "proxies": [
+        "[STT] HY 美国-05 电信联通优化",
+        "[STT] VLESS 台湾-04",
+        "[STT] VLESS 新加坡-01",
+        "[STT] VLESS 日本-05",
+        "[STT] VLESS 美国-01",
+        "[STT] VLESS 日本-02",
+        "[STT] HY 台湾-01 *原生 *AI",
+        "[STT] ATLS 香港-04 *NF *原生",
+        "[STT] ATLS 香港-02 *原生",
+        "[STT] ATLS 香港-05 *NF *原生",
+        "[STT] ATLS 香港-03 *原生",
+        "[STT] ATLS 香港-01 *原生",
+        "[STT] HY 新加坡-02",
+        "[STT] ATLS 新加坡-06",
+        "[STT] HY 日本-03 GCP",
+        "[STT] VMess 美国-01",
+        "[STT] HY 日本-04",
+        "[STT] HY 美国-02",
+        "[STT] HY 美国-04 *AI",
+        "[STT] HY 美国-01",
+        "[STT] HY 台湾-06 *原生 *AI 电信联通优化",
+        "[STT] VLESS 大阪-03",
+        "[STT] VLESS 日本-04",
+        "[STT] VLESS 美国-02 洛杉矶",
+        "[STT] ATLS 日本-02 *原生",
+        "[STT] HY 新加坡-01"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 120,
+      "timeout": 5000,
+      "icon": "download",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true,
+      "filter_keywords": [
+        "[stt]"
+      ],
+      "filter_logic": "OR"
+    },
+    {
+      "name": "🧚 下载-Glados",
+      "type": "urltest",
+      "proxies": [
+        "[glados] Download-02",
+        "[glados] Download-03",
+        "[glados] Download-01"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 120,
+      "timeout": 5000,
+      "icon": "download",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true,
+      "filter_keywords": [
+        "[glados]",
+        "Download"
+      ],
+      "filter_logic": "AND"
+    },
+    {
+      "name": "🧚 AI-Glados",
+      "type": "urltest",
+      "proxies": [
+        "🧚 代理-Glados"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300,
+      "timeout": 5000,
+      "icon": "openai",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true
+    },
+    {
+      "name": "AI 专线",
+      "type": "urltest",
+      "proxies": [
+        "🧚 AI-Glados"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300,
+      "timeout": 5000,
+      "icon": "openai",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true
+    },
+    {
+      "name": "Gemini & Antigravity",
+      "type": "urltest",
+      "proxies": [
+        "AI 专线"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300,
+      "timeout": 5000,
+      "icon": "gemini",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true
+    },
+    {
+      "name": "⚡ 延迟优选",
+      "type": "urltest",
+      "proxies": [
+        "🧚 代理-Glados",
+        "🔻 下载-STT"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 120,
+      "timeout": 5000,
+      "icon": "default",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true
+    },
+    {
+      "name": "YouTube",
+      "type": "urltest",
+      "proxies": [
+        "Streaming"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300,
+      "timeout": 5000,
+      "icon": "youtube",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true
+    },
+    {
+      "name": "Netflix & 流媒体",
+      "type": "urltest",
+      "proxies": [
+        "Streaming"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300,
+      "timeout": 5000,
+      "icon": "netflix",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true
+    },
+    {
+      "name": "Steam 游戏",
+      "type": "urltest",
+      "proxies": [
+        "Streaming"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300,
+      "timeout": 5000,
+      "icon": "steam",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true
+    },
+    {
+      "name": "Download",
+      "type": "fallback",
+      "proxies": [
+        "🔻 下载-STT",
+        "🧚 下载-Glados"
+      ],
+      "now": "🧚 下载-Glados",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 60,
+      "timeout": 5000,
+      "icon": "download",
+      "category": "business",
+      "policy": "fallback",
+      "is_custom": true
+    },
+    {
+      "name": "Streaming",
+      "type": "urltest",
+      "proxies": [
+        "🔻 下载-STT",
+        "🧚 代理-Glados"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 120,
+      "timeout": 5000,
+      "icon": "default",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true
+    },
+    {
+      "name": "Google",
+      "type": "urltest",
+      "proxies": [
+        "🧚 代理-Glados"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300,
+      "timeout": 5000,
+      "icon": "google",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true
+    },
+    {
+      "name": "Microsoft",
+      "type": "urltest",
+      "proxies": [
+        "🧚 代理-Glados"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300,
+      "timeout": 5000,
+      "icon": "microsoft",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true
+    },
+    {
+      "name": "Apple 服务",
+      "type": "select",
+      "proxies": [
+        "DIRECT"
+      ],
+      "now": "DIRECT",
+      "icon": "apple",
+      "category": "business",
+      "is_custom": true
+    },
+    {
+      "name": "Spotify",
+      "type": "urltest",
+      "proxies": [
+        "🧚 代理-Glados",
+        "🔻 下载-STT"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 120,
+      "timeout": 5000,
+      "icon": "spotify",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true
+    },
+    {
+      "name": "GitHub & Docker",
+      "type": "urltest",
+      "proxies": [
+        "🧚 代理-Glados"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 300,
+      "timeout": 5000,
+      "icon": "github",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true
+    },
+    {
+      "name": "Telegram",
+      "type": "urltest",
+      "proxies": [
+        "🧚 代理-Glados",
+        "🔻 下载-STT"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 120,
+      "timeout": 5000,
+      "icon": "telegram",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true
+    },
+    {
+      "name": "Twitter (X)",
+      "type": "urltest",
+      "proxies": [
+        "🧚 代理-Glados",
+        "🔻 下载-STT"
+      ],
+      "now": "",
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": 120,
+      "timeout": 5000,
+      "icon": "twitter",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true
+    },
+    {
+      "name": "Apple 官方服务",
+      "type": "urltest",
+      "proxies": [
+        "DIRECT"
+      ],
+      "now": "",
+      "icon": "apple",
+      "category": "business",
+      "policy": "auto",
+      "is_custom": true
+    }
+  ],
+  "rules": [
+    {
+      "type": "geosite",
+      "value": "rule-set:apple",
+      "target": "Apple 官方服务"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ts.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "ip_cidr",
+      "value": "100.64.0.0/10",
+      "target": "DIRECT"
+    },
+    {
+      "type": "process_name",
+      "value": "tailscaled",
+      "target": "DIRECT"
+    },
+    {
+      "type": "process_name",
+      "value": "tailscaled.exe",
+      "target": "DIRECT"
+    },
+    {
+      "type": "process_name",
+      "value": "tailscale-ipn.exe",
+      "target": "DIRECT"
+    },
+    {
+      "type": "process_name",
+      "value": "Tailscale",
+      "target": "DIRECT"
+    },
+    {
+      "type": "process_name",
+      "value": "IPNExtension",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain",
+      "value": "edgedl.me.gvt1.com",
+      "target": "REJECT"
+    },
+    {
+      "type": "ip_cidr",
+      "value": "10.0.0.0/8",
+      "target": "DIRECT"
+    },
+    {
+      "type": "ip_cidr",
+      "value": "172.16.0.0/12",
+      "target": "DIRECT"
+    },
+    {
+      "type": "ip_cidr",
+      "value": "192.168.0.0/16",
+      "target": "DIRECT"
+    },
+    {
+      "type": "port",
+      "value": "8080",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "localhost",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "localhost.localdomain",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "local",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": ".internal",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": ".intranet",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": ".corp",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": ".private",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "router.asus.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tplinkwifi.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tplogin.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tendawifi.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "miwifi.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "router.ctc",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "my.router",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fritz.box",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "myrouter.local",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "netgear.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "routerlogin.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "linksyssmartwifi.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "synology.me",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "myqnapcloud.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": ".test",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": ".example",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": ".invalid",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": ".localhost",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": ".dev.local",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": ".test.local",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "localdomain",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_keyword",
+      "value": ".local",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "localhost",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "test-01-cn.gladns.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "test-01-cn.gladns.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bsclink.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qingcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "trpcdn.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "baishancdnx.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "51cdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "8686c.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdn20.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdn30.org",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdnmg.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "chinanetcenter.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lxdns.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lxdns.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lxdns.info",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lxdns.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lxdns.org",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mwcdns.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mwcloudcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "npsv6.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ourdvsss.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qtlcdn.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qtlcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qtlcdn.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "speedws.info",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "speedws.org",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wangsu.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wscdns.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wscdns.info",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wscdns.org",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wsdvs.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wsglb.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wsglb.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wswebcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wswebpic.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qbox.me",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qiniu.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qiniucdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qiniudn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qiniudns.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qiniup.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qnsdk.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qnssl.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "staticfile.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "staticfile.org",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aicdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "upai.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "upaiyun.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "upcdn.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "upyun.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "oncdp.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bootcdn.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bootcdn.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bootcss.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "phpcomposer.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "acadn.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "acadn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bbbcdns.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dlgslb.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dlgslb.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dwion.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fastcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fastcdn.com.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "flxdns.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "flxdns.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "globalcdn.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mcadn.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tlgslb.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tlgslb.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aocde.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "chuangcache.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "chuangcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dfyun.com.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "funcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hydun.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jiashule.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jiasule.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "volccdn.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "volccdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "volccdn1.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "volccdn2.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "volcfcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "volcfcdnbyte.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "opencode.ai",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "glados.vip",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "glados.work",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ipinfo.io",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ip-api.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ipapi.co",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ipify.org",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "api.ipify.org",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "icanhazip.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ifconfig.me",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ifconfig.co",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "checkip.amazonaws.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "www.cloudflare.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ipecho.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "myip.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "whatismyip.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "whatismyipaddress.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "whoer.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ipleak.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ipleak.org",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ip.me",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ip.sb",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ip.gs",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ip138.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ipip.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cip.cc",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "myip.la",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ip.skk.moe",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ip.tool.lu",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dnsleaktest.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dnsleak.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "browserleaks.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bash.ws",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "webrtc-leak.glitch.me",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ip2location.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "maxmind.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "geoiplookup.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "db-ip.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ipgeolocation.io",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ipstack.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ipdata.co",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "abstractapi.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ip-score.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "speedtest.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fast.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "speedof.me",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "whatismyip",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "myipaddress",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "ipleak",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "ipcheck",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "checkip",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "windowsupdate.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "update.microsoft.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "download.microsoft.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "delivery.mp.microsoft.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "emdl.ws.microsoft.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "download.windowsupdate.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "officecdn.microsoft.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "assets1.xboxlive.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "assets2.xboxlive.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xvcf1.xboxlive.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xvcf2.xboxlive.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "d1.xboxlive.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "msftconnecttest.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "msftncsi.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gallerycdn.vsassets.io",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "objects.githubusercontent.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "release-assets.githubusercontent.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "openaipublic.blob.core.windows.net",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "microsoft.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "microsoftonline.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "msftauth.net",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "msauth.net",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "msauthimages.net",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "msftauthimages.net",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "msn.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "live.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "office.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "office365.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sharepoint.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "outlook.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hotmail.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "windows.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "windows.net",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "azure.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "azure.net",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "azureedge.net",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "azurewebsites.net",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bing.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bing.net",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "skype.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "linkedin.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "licdn.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "onenote.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "onenote.net",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "onedrive.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "onedrive.live.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "teams.microsoft.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "visualstudio.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xbox.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xboxlive.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "msedge.net",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "exp-tas.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "copilot.microsoft.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "copilot.cloud.microsoft",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "copilot.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "copilot-stg.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sydney.bing.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xboxservices.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xbl.io",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gamepass.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xboxgamepass.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xboxgamestudios.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xboxplayanywhere.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "minecraft.net",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "minecraftservices.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "minecraft-services.net",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mojang.com",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "github.com",
+      "target": "GitHub & Docker"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "github.io",
+      "target": "GitHub & Docker"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "githubusercontent.com",
+      "target": "GitHub & Docker"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "githubassets.com",
+      "target": "GitHub & Docker"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ghcr.io",
+      "target": "GitHub & Docker"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "github.dev",
+      "target": "GitHub & Docker"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "copilot.github.com",
+      "target": "GitHub & Docker"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ghe.com",
+      "target": "GitHub & Docker"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "githubsupport.com",
+      "target": "GitHub & Docker"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "microsoft",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "msft",
+      "target": "Microsoft"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "github",
+      "target": "GitHub & Docker"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "apple.com.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdn-apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "icloud.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "icloud-content.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "me.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "appsto.re",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "apps.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mzstatic.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "itunes.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "iosapps.itunes.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "osxapps.itunes.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "music.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "apple-cloudkit.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "apple-livephotoskit.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "appleid.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "appleid.cdn-apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "appleiphonecell.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "apzones.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "swcdn.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "swdist.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "swdownload.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "updates.cdn-apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "updates-http.cdn-apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "appldnld.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xp.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gdmf.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mesu.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "osrecovery.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tv.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "news.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "apple.news",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "push.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "setup.icloud.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "www.apple.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aaplimg.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "apple.co",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "applimg.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "apple",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "icloud",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "itunes",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "telegram.org",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "t.me",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "telegram.me",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "telegra.ph",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "telesco.pe",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "discord.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "discord.gg",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "discordapp.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "discordapp.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "discord.media",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "whatsapp.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "whatsapp.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wa.me",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "telegram",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "discord",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twitter.com",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "x.com",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twimg.com",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "t.co",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twittercdn.com",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ads-twitter.com",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tellapart.com",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twitteroauth.com",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twtrdns.net",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twitter.biz",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twitter.jp",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twittercommunity.com",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twitterflightschool.com",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twitterinc.com",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twitterstat.us",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cms-twdigitalassets.com",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twttr.com",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twttr.net",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twvid.com",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twitter.map.fastly.net",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tweetdeck.com",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twitpic.com",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "periscope.tv",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pscp.tv",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "vine.co",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "x.ai",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "grok.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "grokbot.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "grokipedia.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "spacex.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "starlink.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tesla.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "teslamotors.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tesla.services",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "teslaenergy.services",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "teslazta.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "solarcity.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ts.la",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "twitter",
+      "target": "Twitter (X)"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cursor.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cursor.sh",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cursorapi.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cursor-cdn.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "cursor",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "facebook.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fbcdn.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fb.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fb.me",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fbsbx.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "facebook.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tfbnw.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "instagram.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdninstagram.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "instagr.am",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "reddit.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "redd.it",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "redditmedia.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "redditstatic.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "facebook",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "instagram",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "longbridge.global",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lbctrl.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lbkrs.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wbrks.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lbkg.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lb-static.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "longportapp.cn",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "longportapp.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "longportapp.hk",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "longbridgeapp.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "longbridge.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "longbridge.cloud",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "longbridge.cn",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "longbridgehk.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "longbridge.hk",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "longbridge.sg",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "longbridge-inc.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futuhk.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futusg.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futu.link",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futunn.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futunn.cn",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futuhn.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futusign.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futuinc.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futu.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futu0.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futu1.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futu2.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futu3.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futu4.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futu5.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futu6.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futu7.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futu8.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futu9.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futuniuniu.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futu.cn",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futufin.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futuhk2.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futuholdings.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futuesop.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futuau.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futuhk1.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futuhkapp.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futuoa.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futubull.cn",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futuchain.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futuone.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futuclean.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ftnndn.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futuweb.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futures.hk",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "moomoo.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "moomoo-us.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "moomooequity.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "moomootrustee.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fututrade.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futusecurities.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futumkt.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futu.sg",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futu.au",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "futustatic.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "atigrpulse.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "atigrzen.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "itigergrowth.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "itigergrowtha.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "skytigris.cn",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "skytigris.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tigrdw.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tigrwd.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tigerbrokers.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tigerbrokers.com.au",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tigerbrokers.com.hk",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tigerbrokers.com.sg",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tigerbrokers.nz",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tigersecurities.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tradeup.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "laohu8.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tigerbbs.cn",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tigerbbs.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xiaohu8.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "zhijianfengyi.cn",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "zhijianfengyi.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "futunn",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "futubull",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "futuhk",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "futufin",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "futuholdings",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "futuniuniu",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "futuesop",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "moomoo",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "tigerbrokers",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "huggingface.co",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdn-lfs.huggingface.co",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdn-lfs-us-1.huggingface.co",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdn-lfs-eu-1.huggingface.co",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "s3.amazonaws.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hf.co",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cas-bridge.xethub.hf.co",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdn.openai.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "civitai.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "image.civitai.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "model.civitai.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "replicate.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "replicate.delivery",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wandb.ai",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "api.wandb.ai",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "kaggle.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "storage.googleapis.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "modelzoo.co",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "download.pytorch.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "download-r2.pytorch.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "download.tensorflow.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dl.fbaipublicfiles.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "download.nvidia.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pypi.nvidia.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ngc.nvidia.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "api.ngc.nvidia.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "nvcr.io",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ollama.ai",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ollama.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "registry.ollama.ai",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lmstudio.ai",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "store.steampowered.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steampowered.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamgames.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "valvesoftware.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "s.team",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamcommunity.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamusercontent.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamstatic.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamcdn-a.akamaihd.net",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdn.cloudflare.steamstatic.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdn.akamai.steamstatic.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steam-chat.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamcontent.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steampipe.akamaized.net",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lancache.steamcontent.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "edgecast.steamstatic.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steambroadcast.akamaized.net",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamtv.cloud",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamos.cloud",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "api.steampowered.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "partner.steamgames.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "help.steampowered.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "support.steampowered.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "login.steampowered.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "checkout.steampowered.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamuserimages-a.akamaihd.net",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamvideo-a.akamaihd.net",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamcommunity-a.akamaihd.net",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamstore-a.akamaihd.net",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "media.steampowered.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "video.steampowered.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "workshop.steampowered.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cloud.steampowered.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamcloud-us-west1.storage.googleapis.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamcloud-eu-west1.storage.googleapis.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cache.steamcontent.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "content-origin.steampowered.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "valve.net",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamconnecttest.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dota2.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "steamchina.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "csgo.wmsj.cn",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wmsjsteam.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "epicgames.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "epicgames.dev",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "unrealengine.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fortnite.com",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fortnite-vod.akamaized.net",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "steamcdn",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "steamcontent",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "steampowered",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "steamcommunity",
+      "target": "Steam 游戏"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gemini.google.com",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gemini.google",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bard.google.com",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "chat.google.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aistudio.google.com",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "makersuite.google.com",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ai.studio",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "generativeai.google",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "generativelanguage.googleapis.com",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ai.google.dev",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aiplatform.googleapis.com",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aicode.googleapis.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ai.google",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ai.google.com",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gemini.gstatic.com",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "labs.google.com",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "labs.google",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jules.google",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jules.google.com",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "antigravity.google",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "flow.google",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "flow.google.com",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "stitch.withgoogle.com",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cloud.google.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "notebooklm.google.com",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "notebooklm.google",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "notebook.google",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "notebook.google.com",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "labstailwind.pa.googleapis.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "gemini.google",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "generativelanguage",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "deepmind.com",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "deepmind.google",
+      "target": "Gemini & Antigravity"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "oaistatic.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "chat.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "chatgpt.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "chatgpt.site",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "crixet.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "oaistatsig.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "oaiusercontent.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "openai.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "onorca.dev",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "orca.dev",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sora.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "openai",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "anthropic.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "claude.ai",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "claude.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "clau.de",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "claude.dev",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "claudeusercontent.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "claudemcpclient.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "claudemcpcontent.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ant.dev",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "antspace.dev",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "claude",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "anthropic",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "perplexity.ai",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mistral.ai",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cohere.ai",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cohere.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "groq.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "together.ai",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "stability.ai",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "midjourney.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "poe.com",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "character.ai",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "inflection.ai",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pi.ai",
+      "target": "AI 专线"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "youtube.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ytimg.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "googlevideo.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "youtu.be",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "youtube-nocookie.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "yt.be",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "youtube",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "google.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "google.com.hk",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "google.co.jp",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "googleapis.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "googleapis.cn",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gstatic.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ggpht.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "googleusercontent.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "googlesyndication.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "googleadservices.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "google-analytics.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "play.google.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "play.googleapis.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "android.clients.google.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "android.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "googleplay.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "play-fe.googleapis.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "play-games.googleusercontent.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "play-lh.googleusercontent.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xn--ngstr-lra8j.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "arxiv.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "biorxiv.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "medrxiv.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ssrn.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "philpapers.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "zenodo.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "figshare.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "osf.io",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "springer.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "springerlink.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "link.springer.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sciencedirect.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "elsevier.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "nature.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "science.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sciencemag.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wiley.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "onlinelibrary.wiley.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tandfonline.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sagepub.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cambridge.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "oxfordjournals.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "academic.oup.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "oup.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pnas.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cell.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "thelancet.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bmj.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "nejm.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "acs.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pubs.acs.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "rsc.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "iop.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "iopscience.iop.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aip.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aps.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mdpi.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "frontiersin.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "plos.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "plosone.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hindawi.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "degruyter.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "karger.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "emerald.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ingentaconnect.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "annualreviews.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ieee.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ieeexplore.ieee.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "acm.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dl.acm.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jstor.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "muse.jhu.edu",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "projecteuclid.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mathscinet.ams.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ams.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "siam.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "doi.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "crossref.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "orcid.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "scopus.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "webofscience.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "clarivate.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dimensions.ai",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lens.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "nih.gov",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ncbi.nlm.nih.gov",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pubmed.gov",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pubmedcentral.nih.gov",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "clinicaltrials.gov",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cochranelibrary.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "uptodate.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "medscape.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "webmd.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "scholar.google.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "semanticscholar.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "academia.edu",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "researchgate.net",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mendeley.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "zotero.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "connectedpapers.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "scite.ai",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "litmaps.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "inciteful.xyz",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "base-search.net",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "core.ac.uk",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "worldcat.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "loc.gov",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "proquest.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ebsco.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ebscohost.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gale.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dblp.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "paperswithcode.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "openreview.net",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aclweb.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aclanthology.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "neurips.cc",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "icml.cc",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "iclr.cc",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cvpr.org",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "thecvf.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wolfram.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wolframalpha.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mathworld.wolfram.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "overleaf.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sharelatex.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "authorea.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hypothes.is",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gmail.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "googlemail.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mail.google.com",
+      "target": "Google"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "google",
+      "target": "Google"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "scholar.google",
+      "target": "Google"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "netflix.com.edgesuite.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "us-west-2.amazonaws.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "netflix.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "netflix.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "nflximg.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "nflximg.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "nflxvideo.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "nflxso.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "nflxext.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twitch.tv",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twitchcdn.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twitchsvc.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jtvnw.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "twitchcon.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "spotify.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "spotifycdn.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "scdn.co",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "spoti.fi",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "spotify.link",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "spotify.com.edgesuite.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "disneyplus.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "disney-plus.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dssott.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bamgrid.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "disney.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "disneystreaming.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "disneyaccount.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "disneyplus.bn5x.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hulu.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "huluim.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hulustream.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pornhub.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pornhubpremium.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "phncdn.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xvideos.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xvideos-cdn.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xnxx.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xhamster.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xhamsterlive.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xhcdn.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "redtube.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "redtubefiles.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "youporn.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ypncdn.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tube8.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "spankbang.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "spankbang.party",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sb-cd.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "eporner.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "eporner.sex",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tnaflix.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "empflix.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "txxx.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hdzog.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hclips.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "upornia.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "vjav.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jav.guru",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "javhd.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "javlibrary.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "r18.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dmm.co.jp",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "stripchat.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "chaturbate.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cam4.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "livejasmin.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bongacams.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "myfreecams.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "camsoda.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "streamate.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "flirt4free.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "imlive.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "rule34.xxx",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "rule34.paheal.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "e-hentai.org",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "exhentai.org",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ehgt.org",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "nhentai.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hitomi.la",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gelbooru.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "danbooru.donmai.us",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sankakucomplex.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "konachan.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "yande.re",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sex.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "imagefap.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fapello.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "coomer.party",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "kemono.party",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "simpcity.su",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "f95zone.to",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lewdzone.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "leakedbb.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "avgle.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "thisav.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "missav.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "supjav.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jable.tv",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "91porn.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "caoliu.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sexinsex.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "t66y.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xart.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "brazzers.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "realitykings.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mofos.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bangbros.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "naughtyamerica.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "digitalplayground.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fakehub.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "teamskeet.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "vixen.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "blacked.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tushy.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "vixengroup.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "blackedraw.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tushyraw.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "deeper.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "milfy.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "slayed.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "onlyfans.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fansly.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fanvue.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "patreon.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gumroad.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "loyalfans.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "justfor.fans",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "manyvids.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "clips4sale.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "iwantclips.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pstatp.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "rncdn1.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "rncdn2.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "rncdn3.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "rncdn7.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hbomax.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "max.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hbo.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hbo",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "h264.io",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "netflix",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "twitch",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "porn",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "xxx",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "xnxx",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "hentai",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "adult",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gitlab.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gitlab.io",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "npmjs.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "npmjs.org",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "yarnpkg.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "unpkg.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jsdelivr.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "esm.sh",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pypi.org",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pythonhosted.org",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "python.org",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "docker.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "docker.io",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dockerhub.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "registry-1.docker.io",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "auth.docker.io",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "index.docker.io",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "production.cloudflare.docker.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "vercel.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "vercel.app",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "netlify.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "netlify.app",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "heroku.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "railway.app",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "render.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fly.io",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "replit.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "glitch.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "supabase.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "supabase.co",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "planetscale.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "neon.tech",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "codepen.io",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "codesandbox.io",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jsfiddle.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "stackblitz.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "v2ex.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "stackoverflow.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "stackexchange.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dev.to",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hashnode.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "medium.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "figma.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "notion.so",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "notion.site",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "linear.app",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "trello.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "asana.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "slack.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "atlassian.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "atlassian.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jira.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "confluence.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "airtable.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "clickup.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "monday.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wustat.windows.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ntservicepack.microsoft.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "go.microsoft.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dl.delivery.mp.microsoft.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ccmdl.adobe.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ccmdls.adobe.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "adobedownloads.edgesuite.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ardownload.adobe.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "armdl.adobe.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "download.jetbrains.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "plugins.jetbrains.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "update.code.visualstudio.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "az764295.vo.msecnd.net",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "vscode.download.prss.microsoft.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dl.google.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "edgedl.me.gvt1.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "redirector.gvt1.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "update.googleapis.com",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "download.mozilla.org",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "archive.mozilla.org",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aus5.mozilla.org",
+      "target": "Streaming"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "drive.google.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "docs.google.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sheets.google.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "slides.google.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "forms.google.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "storage.live.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "1drv.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "1drv.ms",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mypikpak.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mypikpak.net",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pickpackapp.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pikpak.io",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pikpak.me",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pikpakdrive.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dropbox.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dropboxstatic.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dropboxusercontent.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dropboxapi.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "box.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "boxcdn.net",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "boxcloud.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mega.nz",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mega.io",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mega.co.nz",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mediafire.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pcloud.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sync.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "icedrive.net",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "koofr.eu",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "degoo.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wetransfer.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "we.tl",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "send-anywhere.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sendgb.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "transfer.sh",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "file.io",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gofile.io",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "anonfiles.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bayfiles.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fileditch.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "archive.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ia600.us.archive.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ia800.us.archive.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ia900.us.archive.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "web.archive.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "catbox.moe",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "files.catbox.moe",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "litter.catbox.moe",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "imgur.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "i.imgur.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "streamable.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ufile.io",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "uploadfiles.io",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "zippyshare.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "1fichier.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "rapidgator.net",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "uploaded.net",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ul.to",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "turbobit.net",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "nitroflare.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pikpak.site",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pixeldrain.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "patreonusercontent.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ncdn.ec",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "trashbytes.to",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "snapcdn.app",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "touchgaldownload.xyz",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "nexus-cdn.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "download.dlsite.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "play.dl.dlsite.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "r2.cloudflarestorage.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "downloads.isaacsim.nvidia.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "download-cdn.jetbrains.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "downloads.marketplace.jetbrains.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ardownload2.adobe.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ardownload3.adobe.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ssd.mathworks.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "esd.mathworks.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "download.unity3d.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "assetstorev1-prd-cdn.unity3d.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "repo.anaconda.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "conda.anaconda.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "desktop-assets.comfy.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cache.nixos.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "channels.nixos.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "releases.diabrowser.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "epicgamescdn.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "egdownload.fastly-edge.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "d4c.srv.nintendo.net",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cod-assets.cdn.callofduty.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dl.bd2.pmang.cloud",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "limbuscompanycdn.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "securecdn.oculus.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "samsungdm.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "surrit.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hembed.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mushroomtrack.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "djhdhs.us",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "11img.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "imgly.net",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "urlimage.cc",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "kiko-play-niptan.one",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "avjoy.me",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "duanju.one",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qy0.ru",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jav.si",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "doppiocdn.net",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "doppiocdn.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "growcdnssedge.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "saawsedge.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "uhdnow.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wcdn.date",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ahcdn.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "boomio-cdn.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hersav.me",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "avking.xyz",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hdcdn.store",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "alonestreaming.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pipecdn.vip",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fengbao14.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "11yun.space",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "picjs.xyz",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wnimg2.cfd",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cossora.stream",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pvvstream.pro",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pimpbunny.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "javday.homes",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "asmrmoon.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jiuse3.cloud",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ubuntu.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "archive.ubuntu.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "releases.ubuntu.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "security.ubuntu.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "changelogs.ubuntu.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cloud-images.ubuntu.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "launchpad.net",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ppa.launchpad.net",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "debian.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ftp.debian.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "deb.debian.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "security.debian.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdimage.debian.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fedoraproject.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dl.fedoraproject.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "download.fedoraproject.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mirrors.fedoraproject.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "centos.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mirror.centos.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "vault.centos.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "redhat.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdn.redhat.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "access.redhat.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "archlinux.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mirror.archlinux.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aur.archlinux.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "alpinelinux.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dl-cdn.alpinelinux.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "opensuse.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "download.opensuse.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "linuxmint.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "packages.linuxmint.com",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "manjaro.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mirror.manjaro.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "kernel.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdn.kernel.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "git.kernel.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gnu.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ftp.gnu.org",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sourceforge.net",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "downloads.sourceforge.net",
+      "target": "Download"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "akamai.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "akamaized.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "akamaihd.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "akamaitechnologies.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "akadns.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "akam.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "edgesuite.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "edgekey.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cloudflare.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cloudflare-dns.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdnjs.cloudflare.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cloudflareinsights.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fastly.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fastlylb.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fastly.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cloudfront.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "msecnd.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "blob.core.windows.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "vo.msecnd.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "stackpath.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "stackpathdns.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "maxcdn.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "netdna-cdn.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "netdna-ssl.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "kxcdn.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "keycdn.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdn77.org",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdn77.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "limelight.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "llnwd.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "llnw.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hwcdn.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cachefly.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "b-cdn.net",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bunnycdn.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdnjs.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bootstrapcdn.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ajax.googleapis.com",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "cloudflare",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "fastly",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "jsdelivr",
+      "target": "⚡ 延迟优选"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tiktok.com",
+      "target": "🌐 国外流量"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tiktokcdn.com",
+      "target": "🌐 国外流量"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tiktokv.com",
+      "target": "🌐 国外流量"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "byteoversea.com",
+      "target": "🌐 国外流量"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "muscdn.com",
+      "target": "🌐 国外流量"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "musical.ly",
+      "target": "🌐 国外流量"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tiktokcdn-us.com",
+      "target": "🌐 国外流量"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ttcdn-us.com",
+      "target": "🌐 国外流量"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ibytedtos.com",
+      "target": "🌐 国外流量"
+    },
+    {
+      "type": "domain_keyword",
+      "value": "tiktok",
+      "target": "🌐 国外流量"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "com.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "net.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "org.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gov.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "edu.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ip111.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ip.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qq.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tencent.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "weixin.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wechat.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wx.qq.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "weixin.qq.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qpic.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gtimg.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gtimg.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "idqqimg.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qlogo.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "myqcloud.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tenpay.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tengxun.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "taobao.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tmall.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "alipay.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aliyun.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "alicdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "alibaba.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "alibabacloud.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aliyuncs.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "1688.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aliexpress.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "alimama.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "alipayobjects.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mmstat.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tbcdn.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "taobaocdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cainiao.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ele.me",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "elemecdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "amap.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "autonavi.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dingtalk.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dingtalkapps.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xiami.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "youku.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ykimg.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tudou.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cibntv.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ucweb.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "baidu.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "baidubce.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "baidustatic.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bdstatic.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bdimg.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bcebos.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "baiducontent.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "baidupcs.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "baifubao.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hao123.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "nuomi.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tieba.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pan.baidu.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bytedance.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bytedance.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bytecdn.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "byteimg.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bytegoofy.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "douyin.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "douyincdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "douyinpic.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "douyinstatic.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "amemv.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "snssdk.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "toutiao.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "toutiaocdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "toutiaoimg.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ixigua.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ixiguavideo.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "huoshan.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "huoshanzhibo.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "feiliao.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "zjurl.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "zijieapi.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "feishu.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "feishucdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "larkoffice.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bilibili.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bilivideo.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bilivideo.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "biliapi.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "biliapi.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hdslb.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "acgvideo.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "im9.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "163.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "126.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "netease.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "netease.im",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ntes.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ydstatic.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "youdao.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "163yun.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "neteasegames.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "nie.netease.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "yeah.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jd.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jd.hk",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jdcloud.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jdpay.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "360buyimg.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jcloudcache.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jcloudcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jddebug.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jdcache.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "iqiyi.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "iqiyipic.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qiyi.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qiyipic.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pps.tv",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ppstream.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qy.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sina.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sina.com.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sinaimg.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sinajs.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sina.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "weibo.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "weibo.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "weibocdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "miaopai.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "zhihu.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "zhimg.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xiaomi.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xiaomi.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mi.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "miui.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xiaomiyoupin.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "duokan.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "huawei.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "vmall.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "huaweicloud.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hicloud.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hichina.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dbankcloud.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "kuaishou.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gifshow.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "yxixy.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "kwimgs.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "kuaishouzt.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pinduoduo.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "yangkeduo.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "pinduoduo.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "meituan.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "meituan.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dianping.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dpfile.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "maoyan.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "didiglobal.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "didialift.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xiaojukeji.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "udache.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sohu.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sogou.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sogoucdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sogo.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "so.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "360.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "360.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qihoo.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qhimg.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qhimgs.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "douban.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "doubanio.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ctrip.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "c-ctrip.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ly.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qunar.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fliggy.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tuniu.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "suning.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "suning.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "vip.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "vipstatic.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gome.com.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xunlei.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "sandai.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wandoujia.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "coolapk.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "oppo.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "vivo.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "meizu.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "flyme.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lenovo.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "zol.com.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ccb.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "icbc.com.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "boc.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "abchina.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "psbc.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cmbchina.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "unionpay.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bankcomm.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "spdb.com.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cebbank.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cmbc.com.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ifeng.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "thepaper.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "caixin.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "yicai.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jiemian.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cctv.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cctv.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xinhuanet.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "people.com.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "chinadaily.com.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "huanqiu.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "guancha.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cankaoxiaoxi.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bjnews.com.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "csdn.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "oschina.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gitee.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "iteye.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "infoq.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "51cto.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cnblogs.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jianshu.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "juejin.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "segmentfault.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xuetangx.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "icourse163.org",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mooc.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "study.163.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "yuketang.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "taptap.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "taptapdada.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "37.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "4399.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "7k7k.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "yy.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "duowan.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "huya.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "douyu.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "douyucdn.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "douyutv.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aliyuncdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "alikunlun.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "kunlunaq.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "kunlunca.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "kunlunsl.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "kunlunpi.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "kunlungr.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdnhwc2.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdnhwc3.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hwcloudcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "baishan.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "baishancloud.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "clouddn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ksyuncdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ksyun.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ks-cdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "kscdnx.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wsglb0.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdn30.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "staticdn.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bdydns.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bdydns.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tencentcloudcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dnsv1.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tdnsv5.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tdnsv6.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdntip.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdntips.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cdnle.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "txcdns.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qcloud.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qcloudcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qcloudimg.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qcloudcos.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "myqcloud.cos",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cloudfront.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mtyun.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ctcdn.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ctyun.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ctyunapi.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "chinacache.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "chinacache.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ccgslb.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ccgslb.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lxcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fastweb.com.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cloudglb.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cloudgslb.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "myhuaweicloud.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "myhuaweicloud.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "viphuawei.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dbankcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "dbankcdn.cn",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "hihonorcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "doubao.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "vlabstatic.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "vlabvod.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "zjcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bytefcdnrd.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "bytetos.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "douyinliving.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "douyinvod.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wxlivecdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "gdtimg.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tencent-cloud.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "smtcdns.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "smtcdns.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aliyunfile.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "qianwen.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "antpcdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "126.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "yximgs.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xhscdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xiaohongshu.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "115cdn.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "jianguoyun.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "guangyacdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fnos.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "fnnas.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "daocloud.vip",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ddooo.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "allawnfs.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "heytapdownload.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "djicdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "lenovomm.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xiaomiev.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "coros.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "mgtv.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "xyzcdn.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "videocc.net",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "tapimg.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "yuanshen.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "aki-game.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "ldmnq.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "suu-fun.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "chujingapp.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "landian.news",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "deepseek.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "wpscdn.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "kingdee.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "todesk.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "cxmt.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "zxxk.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "domain_suffix",
+      "value": "neoscholar.com",
+      "target": "DIRECT"
+    },
+    {
+      "type": "geoip",
+      "value": "CN",
+      "target": "DIRECT"
+    },
+    {
+      "type": "geoip",
+      "value": "PRIVATE",
+      "target": "DIRECT"
+    },
+    {
+      "type": "geosite",
+      "value": "category-ads-all",
+      "target": "REJECT"
+    },
+    {
+      "type": "geosite",
+      "value": "cn",
+      "target": "DIRECT"
+    }
+  ]
+}
