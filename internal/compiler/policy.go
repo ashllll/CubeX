@@ -23,8 +23,10 @@ type CompilerPolicy struct {
 	MihomoFakeIPRange  string
 	SingboxFakeIPRange string
 	DNSRewrites        []schema.DNSRewriteRule
-	MediaKeywords      []string
-	MediaSuffixes      []string
+	MediaKeywords         []string
+	MediaSuffixes         []string
+	MediaMetadataSuffixes []string
+	MediaBulkSuffixes     []string
 	HealthSentinelHost string
 	HealthSentinelIPv4 string
 	hadOriginalProxies bool
@@ -74,7 +76,10 @@ func CompilePolicy(ir *schema.ConfigIR, slot *SlotCompileOptions, opts PolicyOpt
 	if prepared.FamilyScenes != nil {
 		extraMedia = prepared.FamilyScenes.CustomMediaDomains
 	}
-	keywords, suffixes := ResolveMediaDomains(extraMedia)
+	keywords, metadataSuffixes, bulkSuffixes := ResolveMediaDomainsSplit(extraMedia)
+	suffixes := make([]string, 0, len(metadataSuffixes)+len(bulkSuffixes))
+	suffixes = append(suffixes, metadataSuffixes...)
+	suffixes = append(suffixes, bulkSuffixes...)
 	var slotOptions SlotCompileOptions
 	if slot != nil {
 		slotOptions = *slot
@@ -102,8 +107,10 @@ func CompilePolicy(ir *schema.ConfigIR, slot *SlotCompileOptions, opts PolicyOpt
 		MihomoFakeIPRange:  ResolveCoreFakeIPRange(prepared.DNS.FakeIPRange, schema.EngineMihomo),
 		SingboxFakeIPRange: ResolveCoreFakeIPRange(prepared.DNS.FakeIPRange, schema.EngineSingbox),
 		DNSRewrites:        rewrites,
-		MediaKeywords:      keywords,
-		MediaSuffixes:      suffixes,
+		MediaKeywords:         keywords,
+		MediaSuffixes:         suffixes,
+		MediaMetadataSuffixes: metadataSuffixes,
+		MediaBulkSuffixes:     bulkSuffixes,
 		HealthSentinelHost: CubexHealthSentinelHost,
 		HealthSentinelIPv4: CubexHealthSentinelIPv4,
 		hadOriginalProxies: hadOrigProxies,
@@ -237,4 +244,26 @@ func (p *CompilerPolicy) OverrideProxyTarget(validTargets map[string]bool) RuleT
 		return RuleTarget{Kind: RuleTargetDirect}
 	}
 	return RuleTarget{Kind: RuleTargetGroup, Group: p.ForeignGroup}
+}
+
+// ResolveMediaBulkTarget resolves the target group for NAS/Media container registry and GitHub
+// bulk download domains. It validates both group existence in IR (not disabled) and presence in
+// validTargets so generated configs never reference non-existent groups.
+// Resolution priority: "⚖️ 三机场均衡" -> "💻 GitHub & Docker" -> "GitHub & Docker" -> fallbackTarget.
+func (p *CompilerPolicy) ResolveMediaBulkTarget(validTargets map[string]bool, fallbackTarget string) string {
+	if p == nil || p.IR == nil {
+		return fallbackTarget
+	}
+	enabledGroups := make(map[string]bool, len(p.IR.Groups))
+	for _, g := range p.IR.Groups {
+		if !g.Disabled && g.Name != "" {
+			enabledGroups[g.Name] = true
+		}
+	}
+	for _, cand := range []string{"⚖️ 三机场均衡", "💻 GitHub & Docker", "GitHub & Docker"} {
+		if enabledGroups[cand] && validTargets[cand] {
+			return cand
+		}
+	}
+	return fallbackTarget
 }

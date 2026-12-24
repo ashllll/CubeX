@@ -1770,7 +1770,13 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 			} else if target == "" || !validOutbounds[target] {
 				target = "direct"
 			}
-			mediaKeywords, mediaSuffixes := policy.MediaKeywords, policy.MediaSuffixes
+			bulkTarget := target
+			if (dev.BoundNode == "" || !validOutbounds[dev.BoundNode]) && target != "direct" {
+				bulkTarget = policy.ResolveMediaBulkTarget(validOutbounds, target)
+			}
+			mediaKeywords := policy.MediaKeywords
+			mediaMetadataSuffixes := policy.MediaMetadataSuffixes
+			mediaBulkSuffixes := policy.MediaBulkSuffixes
 			// 影音/NAS 专属模式：拆分为独立 domain_keyword 与 domain_suffix 规则，确保 sing-box 语义为逻辑 OR
 			if len(mediaKeywords) > 0 {
 				routeRules = append(routeRules, map[string]any{
@@ -1779,12 +1785,29 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 					"outbound":       target,
 				})
 			}
-			if len(mediaSuffixes) > 0 {
-				routeRules = append(routeRules, map[string]any{
-					"source_ip_cidr": []string{cidr},
-					"domain_suffix":  mediaSuffixes,
-					"outbound":       target,
-				})
+			if bulkTarget == target {
+				if len(policy.MediaSuffixes) > 0 {
+					routeRules = append(routeRules, map[string]any{
+						"source_ip_cidr": []string{cidr},
+						"domain_suffix":  policy.MediaSuffixes,
+						"outbound":       target,
+					})
+				}
+			} else {
+				if len(mediaMetadataSuffixes) > 0 {
+					routeRules = append(routeRules, map[string]any{
+						"source_ip_cidr": []string{cidr},
+						"domain_suffix":  mediaMetadataSuffixes,
+						"outbound":       target,
+					})
+				}
+				if len(mediaBulkSuffixes) > 0 {
+					routeRules = append(routeRules, map[string]any{
+						"source_ip_cidr": []string{cidr},
+						"domain_suffix":  mediaBulkSuffixes,
+						"outbound":       bulkTarget,
+					})
+				}
 			}
 			// 紧随其后：该设备所有其他流量（PT/BT 下载、P2P 保种与大流量媒体传输）100% 直连
 			routeRules = append(routeRules, map[string]any{
