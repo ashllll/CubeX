@@ -5,6 +5,11 @@
 ---
 
 ## [Unreleased]
+### 订阅超额不再剔除节点，改为非阻塞提醒（2026-12-25，分支 `fix/subscription-overquota-keep-nodes`）
+* **改动**：移除 `internal/schema/groups.go`、`internal/compiler/mihomo.go`、`internal/compiler/singbox.go` 中 `TotalBytes > 0 && UsedBytes >= TotalBytes` 的订阅禁用条件；仅显式 `Enabled: false` 的订阅会被排除，其余节点过滤规则保持不变（`portable.go` 原本仅按 `Enabled` 排除）。新增 `internal/schema/quota.go` 提供 `IsOverQuota` / `OverQuotaSubscriptions` / 人类可读超额提醒文案；订阅刷新（手动/批量/00:00 自动同步）、批量导入、编辑链接与回滚在检测到已启用订阅超额时写入 `WARN` 级 `SUB_QUOTA` 日志（现有环形日志缓冲区/UI 日志可见）与标准日志；`/api/v1/system/status` 新增只读字段 `subscription_quota_warnings` 列出超额订阅 `id/name/used_bytes/total_bytes` 与提醒文案。未新增外部网络调用、凭据或依赖。
+* **验证**：新增单测与随机属性测试 `internal/schema/quota_test.go`、`internal/compiler/overquota_test.go`（覆盖 Mihomo/sing-box 网关与便携输出中超额启用订阅全部节点保留、禁用订阅仍排除）、`cmd/cubexd/subscription_overquota_test.go`（单订阅/批量/边界超额保留节点并告警、状态接口字段）；`go vet ./...`、`GOOS=linux GOARCH=arm64 go vet ./...`、`go test -count=1 ./...` 全部通过；静态交叉编译 `dist/cubexd-linux-arm64-overquota`（ELF 64-bit LSB executable, ARM aarch64, statically linked, stripped，v10.2.9）。
+* **风险/回滚**：超额后订阅节点会继续使用，上游是否按量计费/限速由机场侧决定（Glados 当前为超额计费，2500GB 限速/3000GB 停用）；本改动只保留节点并提醒，不改变计费策略。回滚还原本次提交即可恢复旧行为。
+
 ### OpenCode（Go）流量改直连（2026-12-19，仅 Pi 5 现网 IR 配置，未改仓库运行代码）
 * **改动**：Pi 5 现网 IR 规则 `rules[126]`（`domain_suffix opencode.ai`）目标由 `AI 专线` 改为 `DIRECT`，经官方 `PUT /api/v1/config/ir` + `POST /api/v1/system/reload-config` 生效（热重载 1546ms，`active_rules=1559`）；数据面 `config.yaml` 生成 `DOMAIN-SUFFIX,opencode.ai,DIRECT`（第 2847 行）。其余 1558 条规则、24 个分组与订阅未动。
 * **动机与实测**：OpenCode（Go）API 经 CubeX 代理出口（Glados 机场）实测 `models.opencode.ai` 大 JSON 下载仅 ~31.5KB/s，导致 opencode 客户端 10s 拉取 models.dev 超时并反复重试；直连（en0，真实 DNS 104.18.11.66）鉴权接口 `/inference/go/v1/usage` 两个账号 key 均 200（1.0–2.7s），无 key 均 401，证明直连可用且 key 有效。改 DIRECT 后运行态验证：mihomo 日志 `opencode.ai:443 match DomainSuffix(opencode.ai) using DIRECT`，经 TUN 代理访问 `/usage` 带 key 均 200（0.89/0.99s），无 AI 专线残留命中；`healthz=ok`。

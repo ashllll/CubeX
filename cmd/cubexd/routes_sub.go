@@ -318,6 +318,7 @@ func (s *Server) handleSubBatchAdd(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.logOverQuotaSubs(ir.Subscriptions)
 		s.reloadActiveEngineWithNotice("批量订阅已保存", resp)
 		s.scheduleBackgroundSubNodesProbe(addedIDs)
 	}
@@ -530,6 +531,19 @@ func (s *Server) handleNodeDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sendJSON(w, map[string]any{"ok": true, "deleted_name": req.Name})
+}
+
+// logOverQuotaSubs emits a non-blocking reminder; it never alters subscriptions or node membership.
+func (s *Server) logOverQuotaSubs(subs []schema.Subscription) {
+	if s == nil {
+		return
+	}
+	for _, w := range schema.OverQuotaSubscriptions(subs) {
+		log.Printf("⚠️ [SubQuota] %s", w.Message)
+		if s.logBuffer != nil {
+			s.logBuffer.Add("WARN", "SUB_QUOTA", w.Message)
+		}
+	}
 }
 
 func applySubDisabledState(sub schema.Subscription, node *schema.ProxyNode) {
@@ -1041,6 +1055,7 @@ func (s *Server) handleSubEdit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.logOverQuotaSubs(ir.Subscriptions)
 	resp := map[string]any{
 		"ok":         true,
 		"node_count": res.NodeCount,
@@ -1268,6 +1283,7 @@ func (s *Server) handleSubRollback(w http.ResponseWriter, r *http.Request) {
 	if s.logBuffer != nil {
 		s.logBuffer.Add("INFO", "SUB_ROLLBACK", fmt.Sprintf("订阅「%s」已一键回退至 %s 快照（恢复 %d 个节点）", subName, snap.SavedAt, len(snap.Nodes)))
 	}
+	s.logOverQuotaSubs(ir.Subscriptions)
 	runtime.GC()
 	debug.FreeOSMemory()
 	resp := map[string]any{

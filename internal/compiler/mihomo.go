@@ -418,10 +418,10 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		hostsMap[rw.Domain] = rw.Target
 	}
 	cfg["hosts"] = hostsMap
-	// Build map of disabled or exhausted subscriptions
+	// Build map of disabled subscriptions (over-quota subscriptions stay enabled)
 	disabledSubIDs := make(map[string]bool)
 	for _, sub := range ir.Subscriptions {
-		if !sub.Enabled || (sub.TotalBytes > 0 && sub.UsedBytes >= sub.TotalBytes) {
+		if !sub.Enabled {
 			disabledSubIDs[sub.ID] = true
 		}
 	}
