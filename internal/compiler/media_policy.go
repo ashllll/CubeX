@@ -49,9 +49,9 @@ var BuiltinMediaKeywords = []string{
 	"trakt",
 }
 
-// BuiltinMediaSuffixes lists metadata scraping, subtitle, and container/plugin registry suffixes
-// accelerated for NAS / Media mode devices while keeping all PT/BT/bulk downloads strictly DIRECT.
-var BuiltinMediaSuffixes = []string{
+// BuiltinMediaMetadataSuffixes lists media metadata scraping and subtitle suffixes
+// accelerated via the stable overseas route for NAS / Media mode devices.
+var BuiltinMediaMetadataSuffixes = []string{
 	"themoviedb.org",
 	"tmdb.org",
 	"thetvdb.com",
@@ -67,12 +67,27 @@ var BuiltinMediaSuffixes = []string{
 	"bangumi.tv",
 	"anidb.net",
 	"musicbrainz.org",
+	"sonarr.tv",
+}
+
+// BuiltinMediaBulkSuffixes lists container registry and GitHub bulk download suffixes
+// accelerated via the high-throughput balanced / GitHub group for NAS / Media mode devices.
+var BuiltinMediaBulkSuffixes = []string{
 	"docker.io",
 	"docker.com",
 	"ghcr.io",
+	"quay.io",
+	"lscr.io",
 	"github.com",
 	"githubusercontent.com",
 }
+
+// BuiltinMediaSuffixes lists all built-in metadata scraping, subtitle, and container/plugin
+// registry suffixes accelerated for NAS / Media mode devices while keeping all PT/BT/bulk downloads strictly DIRECT.
+var BuiltinMediaSuffixes = append(
+	append([]string(nil), BuiltinMediaMetadataSuffixes...),
+	BuiltinMediaBulkSuffixes...,
+)
 
 // BuiltinGameConsoleSuffixes lists core console online matchmaking / NAT / lobby domains
 // prioritized under the Household Gaming Low-Latency scene.
@@ -93,18 +108,29 @@ var BuiltinGameConsoleSuffixes = []string{
 	"riotgames.com",
 }
 
-// ResolveMediaDomains merges built-in media scraping suffixes with optional user custom domains.
-func ResolveMediaDomains(extraSuffixes []string) (keywords []string, suffixes []string) {
+// ResolveMediaDomainsSplit merges built-in media metadata scraping suffixes, container/GitHub
+// bulk download suffixes, and optional user custom domains without cross-list duplicates.
+func ResolveMediaDomainsSplit(extraSuffixes []string) (keywords []string, metadataSuffixes []string, bulkSuffixes []string) {
 	keywords = append([]string(nil), BuiltinMediaKeywords...)
-	seen := make(map[string]struct{}, len(BuiltinMediaSuffixes)+len(extraSuffixes))
-	for _, s := range BuiltinMediaSuffixes {
+	seen := make(map[string]struct{}, len(BuiltinMediaMetadataSuffixes)+len(BuiltinMediaBulkSuffixes)+len(extraSuffixes))
+	for _, s := range BuiltinMediaMetadataSuffixes {
 		clean := normalizeBaseDomain(s)
 		if clean == "" {
 			continue
 		}
 		if _, dup := seen[clean]; !dup {
 			seen[clean] = struct{}{}
-			suffixes = append(suffixes, clean)
+			metadataSuffixes = append(metadataSuffixes, clean)
+		}
+	}
+	for _, s := range BuiltinMediaBulkSuffixes {
+		clean := normalizeBaseDomain(s)
+		if clean == "" {
+			continue
+		}
+		if _, dup := seen[clean]; !dup {
+			seen[clean] = struct{}{}
+			bulkSuffixes = append(bulkSuffixes, clean)
 		}
 	}
 	for _, raw := range extraSuffixes {
@@ -114,9 +140,18 @@ func ResolveMediaDomains(extraSuffixes []string) (keywords []string, suffixes []
 		}
 		if _, dup := seen[clean]; !dup {
 			seen[clean] = struct{}{}
-			suffixes = append(suffixes, clean)
+			metadataSuffixes = append(metadataSuffixes, clean)
 		}
 	}
+	return keywords, metadataSuffixes, bulkSuffixes
+}
+
+// ResolveMediaDomains merges built-in media scraping suffixes with optional user custom domains.
+func ResolveMediaDomains(extraSuffixes []string) (keywords []string, suffixes []string) {
+	keywords, metadataSuffixes, bulkSuffixes := ResolveMediaDomainsSplit(extraSuffixes)
+	suffixes = make([]string, 0, len(metadataSuffixes)+len(bulkSuffixes))
+	suffixes = append(suffixes, metadataSuffixes...)
+	suffixes = append(suffixes, bulkSuffixes...)
 	return keywords, suffixes
 }
 

@@ -81,6 +81,17 @@ func (r *subscriptionRefresher) gcNow() {
 	}
 }
 
+// warnOverQuotaSubs emits a non-blocking reminder; it never alters subscriptions or node membership.
+func (r *subscriptionRefresher) warnOverQuotaSubs(subs []schema.Subscription) {
+	if r == nil {
+		return
+	}
+	for _, w := range schema.OverQuotaSubscriptions(subs) {
+		r.printf("⚠️ [SubQuota] %s", w.Message)
+		r.logAdd("WARN", "SUB_QUOTA", w.Message)
+	}
+}
+
 func (r *subscriptionRefresher) saveSnapshot(subRec schema.Subscription, oldNodes []schema.ProxyNode, reason string) {
 	if r == nil || r.snapshots == nil || len(oldNodes) == 0 || subRec.ID == "" {
 		return
@@ -206,6 +217,7 @@ func (r *subscriptionRefresher) updateOneLocked(ctx context.Context, id string, 
 	if !subFound {
 		return singleSubscriptionRefreshResult{NotFound: true}
 	}
+	r.warnOverQuotaSubs(nextSubs)
 	if singleDropMsg != "" {
 		ir.Subscriptions = nextSubs
 		if err := r.apply(ir); err != nil {
@@ -429,6 +441,7 @@ func (r *subscriptionRefresher) updateAllLocked(ctx context.Context, autoOnly bo
 			}
 		}
 	}
+	r.warnOverQuotaSubs(nextSubs)
 	writePendingSnaps := func() {
 		for _, sn := range snapsToWrite {
 			r.saveSnapshot(sn.subMeta, sn.nodes, "订阅更新前自动备份")

@@ -418,10 +418,10 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		hostsMap[rw.Domain] = rw.Target
 	}
 	cfg["hosts"] = hostsMap
-	// Build map of disabled or exhausted subscriptions
+	// Build map of disabled subscriptions (over-quota subscriptions stay enabled)
 	disabledSubIDs := make(map[string]bool)
 	for _, sub := range ir.Subscriptions {
-		if !sub.Enabled || (sub.TotalBytes > 0 && sub.UsedBytes >= sub.TotalBytes) {
+		if !sub.Enabled {
 			disabledSubIDs[sub.ID] = true
 		}
 	}
@@ -1203,13 +1203,22 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			} else if target == "" || !validTargets[target] {
 				target = "DIRECT"
 			}
-			mediaKeywords, mediaSuffixes := policy.MediaKeywords, policy.MediaSuffixes
-			// 影音/NAS 专属模式：海报刮削/字幕/Docker/GitHub 白名单精准走加速通道
+			bulkTarget := target
+			if (dev.BoundNode == "" || !validTargets[dev.BoundNode]) && target != "DIRECT" {
+				bulkTarget = policy.ResolveMediaBulkTarget(validTargets, target)
+			}
+			mediaKeywords := policy.MediaKeywords
+			mediaMetadataSuffixes := policy.MediaMetadataSuffixes
+			mediaBulkSuffixes := policy.MediaBulkSuffixes
+			// 影音/NAS 专属模式：海报刮削/字幕元数据走外网稳态组，容器镜像与 GitHub 大流量走高吞吐均衡/GitHub 组
 			for _, kw := range mediaKeywords {
 				rulesList = append(rulesList, fmt.Sprintf("AND,((SRC-IP-CIDR,%s),(DOMAIN-KEYWORD,%s)),%s", cidr, kw, target))
 			}
-			for _, suf := range mediaSuffixes {
+			for _, suf := range mediaMetadataSuffixes {
 				rulesList = append(rulesList, fmt.Sprintf("AND,((SRC-IP-CIDR,%s),(DOMAIN-SUFFIX,%s)),%s", cidr, suf, target))
+			}
+			for _, suf := range mediaBulkSuffixes {
+				rulesList = append(rulesList, fmt.Sprintf("AND,((SRC-IP-CIDR,%s),(DOMAIN-SUFFIX,%s)),%s", cidr, suf, bulkTarget))
 			}
 			// 紧随其后：该设备所有其他流量（含 PT/BT 下载、P2P 保种与本地大流量传输）100% 物理直连
 			rulesList = append(rulesList, fmt.Sprintf("SRC-IP-CIDR,%s,DIRECT", cidr))

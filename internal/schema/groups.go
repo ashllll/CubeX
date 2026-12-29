@@ -197,11 +197,11 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 	}
 	// 1. Ensure all nodes have airport prefixes
 	AlignNodeAirportPrefixes(ir)
-	// Build map of disabled or exhausted subscriptions
+	// Build map of disabled subscriptions (over-quota subscriptions stay enabled)
 	disabledSubIDs := make(map[string]bool)
 	disabledSubPrefixes := make([]string, 0)
 	for _, sub := range ir.Subscriptions {
-		if !sub.Enabled || (sub.TotalBytes > 0 && sub.UsedBytes >= sub.TotalBytes) {
+		if !sub.Enabled {
 			if sub.ID != "" {
 				disabledSubIDs[sub.ID] = true
 			}

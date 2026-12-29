@@ -70,8 +70,8 @@ func TestV1010_DeviceVerifyInspectsBothMihomoAndSingboxMediaRules(t *testing.T) 
 	// Verify sing-box inspection helper directly
 	var sbRep deviceVerifyReport
 	srv.inspectSingboxDeviceRules(sbBytes, "192.168.60.50/32", &sbRep)
-	if sbRep.MediaAccelRuleCount != 2 || !sbRep.DirectFallbackFound {
-		t.Fatalf("expected 2 split sing-box media accel rules (keyword + suffix) + 1 direct fallback, got %+v", sbRep)
+	if sbRep.MediaAccelRuleCount != 3 || !sbRep.DirectFallbackFound {
+		t.Fatalf("expected 3 split sing-box media accel rules (keyword + metadata suffix + bulk suffix) + 1 direct fallback, got %+v", sbRep)
 	}
 }
 
