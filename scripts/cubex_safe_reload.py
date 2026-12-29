@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
 """
-CubeX 安全热更新门禁脚本 (Pre-Reload Sandbox Gate + 10s Auto-Rollback)
+CubeX Safe Reload Gate (Pre-Reload Isolated Sandbox Preflight + Auto-Rollback)
 
-强制执行防复发铁律：
-1. 静态红线校验：
-   - AI 组 (AI 专线 / Gemini & Antigravity) 严禁空组、严禁 DIRECT/REJECT、
-     严禁含 HK/CN/MO/RU/EEA/UK/CH 及已知动态漂移/坏死节点、强制 fallback + gstatic_204、清理脏 now 字段；
-   - GLaDOS 隔离红线：GLaDOS 节点严禁进入通用/下载/流媒体分组；
-   - 悬空引用校验：所有规则与策略组引用必须存在。
-2. 真机隔离沙盒预检 (--preflight / --apply)：
-   - 在目标树莓派 /tmp/cubex-safe-reload-<ts> 起独立临时 Mihomo 进程（不碰 TUN/redir/tproxy/DNS）；
-   - 逐节点实测真实出口国家代码 (排除 HK/CN/MO/RU/EEA/GB/CH)、ChatGPT/Claude 同区不漂移、
-     Antigravity (daily-cloudcode-pa) / OpenAI / Anthropic / Telegram 真实 API；
-   - 任一 AI 节点落入禁区或失败则直接中止，绝不写入线上配置。
-3. 原子备份 + 热更新 + 10 秒自动复检 + 失败秒回滚 (--apply)：
-   - 严守不重启树莓派红线，仅通过 PUT /api/v1/config/ir + POST /api/v1/system/reload-config 生效；
-   - 热更新后 10 秒内通过线上 mixed-port 实测真实业务接口与出口国家，任一失败自动还原备份并 reload。
-4. 沙盒三级故障切换演练 (--test-failover)：
-   - 在隔离沙盒内验证 T1(GLaDOS) -> T2(ByWave家宽) -> T3(JMS) 逐级断流自动切换与真实出口合规。
+Zero-hardcoding policy-driven gate:
+1. Static Policy Guardrails:
+   - AI root groups must use fallback + expected healthcheck URL, no stale `now`,
+     no dynamic `filter_keywords`/`filter_regex` that would let SyncAllStrategyGroups
+     overwrite explicit pools, no forbidden node patterns, and no dangling references.
+   - Optional provider isolation rules & subscription auto_update rules via `--policy`.
+2. Remote Isolated Sandbox Preflight (--preflight / --apply):
+   - Spins up an isolated temporary Mihomo process with dedicated HTTP listeners
+     (never touches live TUN/redir/tproxy/DNS) on the target host.
+   - Verifies real egress country codes (blocking HK/CN/MO/RU/EEA/UK/CH by default),
+     split-routing / same-IP consistency, and real AI & Telegram API responses.
+3. Atomic Backup + Hot Reload + Post-Reload Verification + Auto-Rollback (--apply):
+   - Backs up IR & compiled YAML, hot-reloads via CubeX API (no host reboot),
+     verifies live endpoints & exact group members within 10s, and auto-rolls back on failure.
+4. Multi-Tier Failover Drill (--test-failover):
+   - Simulates progressive tier outages in an isolated sandbox to verify automatic fallback.
 """
 
 import argparse
@@ -27,48 +27,46 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
-from typing import Dict, List, Set, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 EEA_REGIONS = {
     "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR",
     "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK",
     "SI", "ES", "SE", "IS", "LI", "NO",
 }
-# Antigravity Mobile explicitly excludes EEA, UK (GB), and Switzerland (CH);
-# HK/CN/MO/RU/sanctioned regions trigger User location is not supported.
-BLOCKED_AI_REGIONS = EEA_REGIONS | {
-    "HK", "CN", "MO", "RU", "BY", "IR", "KP", "CU", "SY", "GB", "UK", "CH",
-}
-
-AI_ROOT_GROUPS = ("AI 专线", "Gemini & Antigravity")
-NO_GLADOS_GROUPS = (
-    "🌐 国外流量",
-    "🐟 漏网之鱼",
-    "Download",
-    "Streaming",
-    "YouTube",
-    "Netflix & 流媒体",
-    "Steam 游戏",
-    "Microsoft",
-    "GitHub & Docker",
-    "Spotify",
-    "⚡ 延迟优选",
-    "⚖️ 三机场均衡",
-    "Google",
+DEFAULT_BLOCKED_AI_REGIONS = sorted(
+    EEA_REGIONS | {"HK", "CN", "MO", "RU", "BY", "IR", "KP", "CU", "SY", "GB", "UK", "CH"}
 )
 
-FORBIDDEN_AI_NODE_PATTERNS = [
-    r"香港|HK|Hong\s*Kong",
-    r"德国|DE丨|巴黎|FR丨|英国|UK丨|瑞士|CH丨|荷兰|NL丨|c2s5\b",
-    r"\[bywave\].*(JP丨日本|KR丨韩国|SG丨新加坡02|CN丨台湾01)",
-    r"Balancer|Fast-B1|Fast-B2|TLS-T1|Download-|TW-Fixed-01\b",
-    r"负载均衡",
-]
-
 BUILTIN_TARGETS = {"DIRECT", "REJECT", "PASS", "COMPATIBLE"}
-REQUIRED_HEALTH_URL = "https://www.gstatic.com/generate_204"
+
+DEFAULT_POLICY: Dict[str, Any] = {
+    "required_health_url": "https://www.gstatic.com/generate_204",
+    "blocked_ai_regions": DEFAULT_BLOCKED_AI_REGIONS,
+    "ai_root_groups": ["AI 专线", "Gemini & Antigravity"],
+    "telegram_group": "Telegram",
+    "forbidden_ai_node_patterns": [
+        r"香港|HK|Hong\s*Kong",
+        r"德国|DE丨|巴黎|FR丨|英国|UK丨|瑞士|CH丨|荷兰|NL丨",
+        r"Balancer|负载均衡",
+    ],
+    "isolated_provider_rules": [],
+    "subscription_auto_update_disabled": [],
+    "verify_ordered_groups": ["Gemini & Antigravity", "AI 专线", "Telegram"],
+    "verify_leaf_pools": [],
+    "failover_stages": [],
+}
+
+
+def load_policy(policy_path: str = "") -> Dict[str, Any]:
+    policy = json.loads(json.dumps(DEFAULT_POLICY))
+    if policy_path:
+        with open(policy_path, "r", encoding="utf-8") as f:
+            user_policy = json.load(f)
+        for k, v in user_policy.items():
+            policy[k] = v
+    return policy
 
 
 def expand_group_leaves(
@@ -80,7 +78,7 @@ def expand_group_leaves(
     if group_name in _visited:
         return []
     _visited.add(group_name)
-    groups_by_name = {g["name"]: g for g in ir.get("groups", [])}
+    groups_by_name = {g["name"]: g for g in ir.get("groups", []) if g.get("name")}
     g = groups_by_name.get(group_name)
     if not g:
         return [group_name]
@@ -99,14 +97,40 @@ def expand_group_leaves(
     return leaves
 
 
-def validate_ir_static(ir: dict) -> List[str]:
+def collect_descendant_groups(ir: dict, root_names: List[str]) -> List[str]:
+    groups_by_name = {g["name"]: g for g in ir.get("groups", []) if g.get("name")}
+    visited: List[str] = []
+    seen: Set[str] = set()
+
+    def walk(name: str):
+        if name in seen or name not in groups_by_name:
+            return
+        seen.add(name)
+        visited.append(name)
+        for p in groups_by_name[name].get("proxies", []):
+            if p in groups_by_name:
+                walk(p)
+
+    for r in root_names:
+        walk(r)
+    return visited
+
+
+def validate_ir_static(ir: dict, policy: Dict[str, Any] = None) -> List[str]:
     """Pure static policy guardrail validation. Returns list of violation messages."""
+    cfg = policy or DEFAULT_POLICY
+    required_health_url = cfg.get("required_health_url", DEFAULT_POLICY["required_health_url"])
+    ai_root_groups = cfg.get("ai_root_groups", DEFAULT_POLICY["ai_root_groups"])
+    forbidden_patterns = cfg.get("forbidden_ai_node_patterns", DEFAULT_POLICY["forbidden_ai_node_patterns"])
+    isolated_rules = cfg.get("isolated_provider_rules", [])
+    no_auto_update_subs = [s.lower() for s in cfg.get("subscription_auto_update_disabled", [])]
+
     errors: List[str] = []
     proxies_set = {p["name"] for p in ir.get("proxies", []) if p.get("name")}
     groups_by_name = {g["name"]: g for g in ir.get("groups", []) if g.get("name")}
     valid_targets = proxies_set | set(groups_by_name.keys()) | BUILTIN_TARGETS
 
-    # 1. Dangling reference check in groups & rules
+    # 1. Dangling reference & stale `now` checks
     for g in ir.get("groups", []):
         gname = g.get("name", "")
         members = g.get("proxies", [])
@@ -125,36 +149,26 @@ def validate_ir_static(ir: dict) -> List[str]:
             errors.append(f"Rule[{idx}] references missing target '{t}'")
 
     # 2. AI group strict checks
-    ai_checked_groups: Set[str] = set()
-
-    def collect_ai_groups(name: str):
-        if name in ai_checked_groups or name not in groups_by_name:
-            return
-        ai_checked_groups.add(name)
-        for p in groups_by_name[name].get("proxies", []):
-            if p in groups_by_name:
-                collect_ai_groups(p)
-
-    for root in AI_ROOT_GROUPS:
+    for root in ai_root_groups:
         if root not in groups_by_name:
             errors.append(f"Missing required AI root group: '{root}'")
-            continue
-        collect_ai_groups(root)
 
-    for gname in sorted(ai_checked_groups):
+    ai_groups = collect_descendant_groups(ir, [r for r in ai_root_groups if r in groups_by_name])
+    for gname in ai_groups:
         g = groups_by_name[gname]
         if g.get("type") != "fallback":
             errors.append(f"AI group '{gname}' must use type='fallback', got '{g.get('type')}'")
-        if g.get("url") != REQUIRED_HEALTH_URL:
+        if g.get("url") != required_health_url:
             errors.append(
-                f"AI group '{gname}' healthcheck url must be '{REQUIRED_HEALTH_URL}', got '{g.get('url')}'"
+                f"AI group '{gname}' healthcheck url must be '{required_health_url}', got '{g.get('url')}'"
             )
         if g.get("filter_keywords") or g.get("filter_regex"):
             errors.append(
-                f"AI fixed group '{gname}' must not set filter_keywords/filter_regex (SyncAllStrategyGroups would overwrite explicit priority order)"
+                f"AI fixed group '{gname}' must not set filter_keywords/filter_regex "
+                f"(SyncAllStrategyGroups would overwrite explicit pools)"
             )
 
-    for root in AI_ROOT_GROUPS:
+    for root in ai_root_groups:
         if root not in groups_by_name:
             continue
         leaves = expand_group_leaves(ir, root)
@@ -163,44 +177,51 @@ def validate_ir_static(ir: dict) -> List[str]:
         for leaf in leaves:
             if leaf in BUILTIN_TARGETS:
                 errors.append(f"AI group '{root}' must not contain builtin target '{leaf}'")
-            for pat in FORBIDDEN_AI_NODE_PATTERNS:
+            for pat in forbidden_patterns:
                 if re.search(pat, leaf, re.IGNORECASE):
                     errors.append(
                         f"AI group '{root}' contains forbidden node '{leaf}' (matched /{pat}/)"
                     )
 
-    # 3. GLaDOS isolation check (owner rule 2026-12-24)
-    for gname in NO_GLADOS_GROUPS:
-        if gname not in groups_by_name:
+    # 3. Configurable provider isolation rules (e.g., keep specific provider prefix out of general groups)
+    for rule in isolated_rules:
+        prefix = rule.get("node_prefix", "")
+        disallowed_groups = rule.get("disallowed_groups", [])
+        if not prefix:
             continue
-        for leaf in expand_group_leaves(ir, gname):
-            if leaf.startswith("[glados]"):
-                errors.append(
-                    f"Non-AI/general group '{gname}' must not contain GLaDOS node '{leaf}'"
-                )
+        for gname in disallowed_groups:
+            if gname not in groups_by_name:
+                continue
+            for leaf in expand_group_leaves(ir, gname):
+                if leaf.startswith(prefix):
+                    errors.append(
+                        f"Group '{gname}' violates provider isolation rule: contains '{leaf}' (prefix '{prefix}')"
+                    )
 
-    # 4. ByWave auto_update=false check (owner rule 2026-12-24)
+    # 4. Configurable subscription auto_update=false rules
     for s in ir.get("subscriptions", []):
-        if "bywave" in (s.get("name", "") or "").lower():
-            if s.get("auto_update") is True:
-                errors.append("ByWave subscription must keep auto_update=false")
+        sname = (s.get("name", "") or "").lower()
+        for target_sub in no_auto_update_subs:
+            if target_sub and target_sub in sname and s.get("auto_update") is True:
+                errors.append(f"Subscription '{s.get('name')}' must keep auto_update=false")
 
     return errors
 
 
 def evaluate_probe_results(
-    ir: dict, probe_by_node: Dict[str, dict]
+    ir: dict, probe_by_node: Dict[str, dict], policy: Dict[str, Any] = None
 ) -> Tuple[bool, List[str]]:
-    """
-    Evaluate real sandbox probe telemetry against hard AI & Telegram gates.
-    Returns (passed, failure_reasons).
-    """
+    """Evaluate real sandbox probe telemetry against hard AI & Telegram gates."""
+    cfg = policy or DEFAULT_POLICY
+    blocked_regions = {c.upper() for c in cfg.get("blocked_ai_regions", DEFAULT_BLOCKED_AI_REGIONS)}
+    ai_root_groups = cfg.get("ai_root_groups", DEFAULT_POLICY["ai_root_groups"])
+    tg_group = cfg.get("telegram_group", DEFAULT_POLICY["telegram_group"])
+
     failures: List[str] = []
     groups_by_name = {g["name"]: g for g in ir.get("groups", []) if g.get("name")}
 
-    # Check every leaf node in AI_ROOT_GROUPS
     ai_leaves: Set[str] = set()
-    for root in AI_ROOT_GROUPS:
+    for root in ai_root_groups:
         ai_leaves.update(expand_group_leaves(ir, root))
 
     for leaf in sorted(ai_leaves):
@@ -213,7 +234,7 @@ def evaluate_probe_results(
             continue
         for field in ("cf_loc", "chatgpt_loc", "claude_loc"):
             loc = (res.get(field) or "").upper()
-            if not loc or loc in BLOCKED_AI_REGIONS:
+            if not loc or loc in blocked_regions:
                 failures.append(
                     f"AI node '{leaf}' failed region gate: {field}='{loc}' is blocked/empty"
                 )
@@ -234,8 +255,8 @@ def evaluate_probe_results(
                 f"AI node '{leaf}' failed Anthropic API check (code={res.get('anthropic_code')})"
             )
 
-    # Check primary node of each AI tier has sameIP=True (ChatGPT & Claude exact IP match)
-    for root in AI_ROOT_GROUPS:
+    # Require primary node of each AI tier to satisfy sameIP (ChatGPT == Claude IP)
+    for root in ai_root_groups:
         g = groups_by_name.get(root)
         if not g:
             continue
@@ -251,15 +272,12 @@ def evaluate_probe_results(
                     f"Primary node '{primary}' of tier '{tier}' failed sameIP check (ChatGPT vs Claude IP drift)"
                 )
 
-    # Check Telegram primary group leaves
-    if "Telegram" in groups_by_name:
-        tg_first = groups_by_name["Telegram"]["proxies"][0]
+    if tg_group and tg_group in groups_by_name and groups_by_name[tg_group].get("proxies"):
+        tg_first = groups_by_name[tg_group]["proxies"][0]
         for leaf in expand_group_leaves(ir, tg_first):
             res = probe_by_node.get(leaf)
             if not res or not res.get("alive") or not res.get("tg_ok"):
-                failures.append(
-                    f"Telegram primary node '{leaf}' failed Telegram API check"
-                )
+                failures.append(f"Telegram primary node '{leaf}' failed Telegram API check")
 
     return len(failures) == 0, failures
 
@@ -267,24 +285,30 @@ def evaluate_probe_results(
 REMOTE_SANDBOX_PROBE_PY = r'''
 import os, re, sys, json, time, shutil, subprocess, urllib.request, urllib.error, concurrent.futures
 
-nodes_to_probe = json.loads(sys.stdin.read())
+payload = json.loads(sys.stdin.read())
+nodes_to_probe = payload["nodes"]
+mihomo_bin = payload["mihomo_bin"]
+etc_dir = payload["etc_dir"]
+config_yaml = os.path.join(etc_dir, "config.yaml")
+base_port = int(payload.get("sandbox_base_port", 23100))
+ctrl_port = int(payload.get("sandbox_ctrl_port", 19995))
+
 WORKDIR = f"/tmp/cubex-safe-reload-probe-{int(time.time())}"
 shutil.rmtree(WORKDIR, ignore_errors=True)
 os.makedirs(WORKDIR, exist_ok=True)
 
-with open("/opt/cubex/store/etc/config.yaml") as f:
+with open(config_yaml) as f:
     raw = f.read()
 m = re.search(r'(?m)^proxies:\n(.*?)(?=^\S|\Z)', raw, re.S)
-assert m, "proxies block not found in production config.yaml"
+assert m, f"proxies block not found in {config_yaml}"
 proxies_block = "proxies:\n" + m.group(1)
 
-BASE_PORT = 23100
 listeners = ["listeners:"]
 for idx, name in enumerate(nodes_to_probe):
     listeners.extend([
         f"  - name: p{idx}",
         f"    type: http",
-        f"    port: {BASE_PORT + idx}",
+        f"    port: {base_port + idx}",
         f"    listen: 127.0.0.1",
         f"    proxy: {json.dumps(name, ensure_ascii=False)}",
     ])
@@ -294,7 +318,7 @@ cfg = "\n".join([
     "allow-lan: false",
     "ipv6: true",
     "log-level: silent",
-    "external-controller: 127.0.0.1:19995",
+    f"external-controller: 127.0.0.1:{ctrl_port}",
     *listeners,
     proxies_block,
     "rules:",
@@ -305,7 +329,7 @@ with open(cfg_path, "w") as f:
     f.write(cfg)
 
 proc = subprocess.Popen(
-    ["/opt/cubex/bin/mihomo", "-d", "/opt/cubex/store/etc", "-f", cfg_path],
+    [mihomo_bin, "-d", etc_dir, "-f", cfg_path],
     stdout=subprocess.PIPE, stderr=subprocess.PIPE
 )
 
@@ -331,7 +355,7 @@ def fetch(port, url, method="GET", data=None, headers=None, timeout=5.5):
 
 def probe_one(idx_name):
     idx, name = idx_name
-    port = BASE_PORT + idx
+    port = base_port + idx
     out = {"name": name, "alive": False}
     st, ms, err = fetch(port, "https://www.gstatic.com/generate_204", timeout=5)
     out["gstatic_ms"] = ms
@@ -386,7 +410,7 @@ def probe_one(idx_name):
 
 try:
     time.sleep(2.5)
-    assert proc.poll() is None, proc.stderr.read().decode()
+    assert proc.poll() is None, (proc.stdout.read() + proc.stderr.read()).decode("utf-8", "replace")
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
         results = list(ex.map(probe_one, list(enumerate(nodes_to_probe))))
     print(json.dumps({r["name"]: r for r in results}, ensure_ascii=False))
@@ -401,22 +425,23 @@ finally:
 
 
 REMOTE_POST_VERIFY_PY = r'''
-import json, sys, time, urllib.request, urllib.error
+import json, os, sys, urllib.request, urllib.error
 
-expected_groups = json.loads(sys.stdin.read() or "{}")
-
-BLOCKED = {
-    "AT","BE","BG","HR","CY","CZ","DK","EE","FI","FR","DE","GR","HU","IE","IT",
-    "LV","LT","LU","MT","NL","PL","PT","RO","SK","SI","ES","SE","IS","LI","NO",
-    "HK","CN","MO","RU","BY","IR","KP","CU","SY","GB","UK","CH",
-}
+payload = json.loads(sys.stdin.read())
+expected_groups = payload["expected_groups"]
+blocked = {c.upper() for c in payload["blocked_ai_regions"]}
+api_base = payload["api_base"].rstrip("/")
+mihomo_ctrl = payload["mihomo_ctrl"].rstrip("/")
+live_proxy = payload["live_proxy"]
+config_yaml = os.path.join(payload["etc_dir"], "config.yaml")
+check_chains = payload.get("check_chains", [])
 
 def parse_trace(txt):
     return {k.strip(): v.strip() for line in txt.splitlines() if "=" in line for k, v in [line.split("=", 1)]}
 
 def fetch_live(url, method="GET", data=None, headers=None, timeout=6):
     opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"}),
+        urllib.request.ProxyHandler({"http": live_proxy, "https": live_proxy}),
     )
     hdrs = {"User-Agent": "curl/8.7"}
     if headers:
@@ -431,39 +456,38 @@ def fetch_live(url, method="GET", data=None, headers=None, timeout=6):
     except Exception as e:
         return -1, int((time.time()-t0)*1000), str(e)[:140]
 
+import time
 errors = []
 report = {}
 
-# 1. CubeX health
 try:
-    h = urllib.request.urlopen("http://127.0.0.1:2026/api/health", timeout=4).read().decode()
+    h = urllib.request.urlopen(f"{api_base}/api/health", timeout=4).read().decode()
     report["cubex_health"] = h[:120]
 except Exception as e:
     errors.append(f"cubex /api/health failed: {e}")
 
-# 2. Mihomo live proxy group state & exact member list check (prevents SyncAllStrategyGroups silent overwrite)
-with open("/opt/cubex/store/etc/config.yaml") as f:
+with open(config_yaml) as f:
     txt = f.read()
 sec = ""
 for line in txt.splitlines():
     if line.startswith("secret:"):
         sec = line.split(":", 1)[1].strip().strip('"').strip("'")
 headers = {"Authorization": f"Bearer {sec}"} if sec else {}
-proxies = json.loads(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:9090/proxies", headers=headers), timeout=4).read()).get("proxies", {})
+proxies = json.loads(
+    urllib.request.urlopen(urllib.request.Request(f"{mihomo_ctrl}/proxies", headers=headers), timeout=4).read()
+).get("proxies", {})
 
 def trace_now(name):
-    chain = []
-    cur = name
+    chain, cur = [], name
     for _ in range(6):
-        info = proxies.get(cur, {})
-        nxt = info.get("now")
+        nxt = proxies.get(cur, {}).get("now")
         if not nxt:
             break
         chain.append(nxt)
         cur = nxt
     return chain
 
-for g in ("Gemini & Antigravity", "AI 专线", "Telegram"):
+for g in check_chains:
     ch = trace_now(g)
     report[f"chain:{g}"] = ch
     if not ch:
@@ -480,7 +504,6 @@ for gname, spec in expected_groups.items():
         if set(actual_all) != set(exp_all) or len(actual_all) != len(exp_all):
             errors.append(f"Live leaf pool '{gname}' member set drifted: actual={actual_all} expected={exp_all}")
 
-# 3. Real end-to-end live API verification via production mixed-port 7890
 st_ag, ms_ag, b_ag = fetch_live("https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist", "POST", b"{}", {"Content-Type": "application/json"})
 report["ag"] = {"code": st_ag, "ms": ms_ag}
 if not (st_ag == 401 and "UNAUTHENTICATED" in b_ag):
@@ -499,13 +522,13 @@ if not (st_an == 401 and "authentication_error" in b_an):
 st_cg, ms_cg, b_cg = fetch_live("https://chatgpt.com/cdn-cgi/trace")
 cg = parse_trace(b_cg) if st_cg == 200 else {}
 report["chatgpt_trace"] = {"loc": cg.get("loc"), "ip": cg.get("ip"), "ms": ms_cg}
-if not cg.get("loc") or cg.get("loc") in BLOCKED:
+if not cg.get("loc") or cg.get("loc").upper() in blocked:
     errors.append(f"Live ChatGPT egress blocked/invalid: loc={cg.get('loc')}")
 
 st_cl, ms_cl, b_cl = fetch_live("https://claude.ai/cdn-cgi/trace")
 cl = parse_trace(b_cl) if st_cl == 200 else {}
 report["claude_trace"] = {"loc": cl.get("loc"), "ip": cl.get("ip"), "ms": ms_cl}
-if not cl.get("loc") or cl.get("loc") in BLOCKED:
+if not cl.get("loc") or cl.get("loc").upper() in blocked:
     errors.append(f"Live Claude egress blocked/invalid: loc={cl.get('loc')}")
 
 st_tg, ms_tg, b_tg = fetch_live("https://api.telegram.org/bot0:test/getMe")
@@ -520,15 +543,25 @@ print(json.dumps({"ok": len(errors) == 0, "errors": errors, "report": report}, e
 REMOTE_FAILOVER_DRILL_PY = r'''
 import os, re, sys, json, time, shutil, subprocess, urllib.request, urllib.error
 
-ir = json.loads(sys.stdin.read())
+payload = json.loads(sys.stdin.read())
+ir = payload["ir"]
+mihomo_bin = payload["mihomo_bin"]
+etc_dir = payload["etc_dir"]
+config_yaml = os.path.join(etc_dir, "config.yaml")
+ai_entry = payload["ai_entry"]
+tg_entry = payload["tg_entry"]
+needed_groups = payload["needed_groups"]
+stage_specs = payload["stages"]
+health_url = payload.get("health_url", "https://www.gstatic.com/generate_204")
+
 WORKDIR = f"/tmp/cubex-safe-reload-failover-{int(time.time())}"
 shutil.rmtree(WORKDIR, ignore_errors=True)
 os.makedirs(WORKDIR, exist_ok=True)
 
-with open("/opt/cubex/store/etc/config.yaml") as f:
+with open(config_yaml) as f:
     raw = f.read()
 m = re.search(r'(?m)^proxies:\n(.*?)(?=^\S|\Z)', raw, re.S)
-assert m, "proxies block not found"
+assert m, f"proxies block not found in {config_yaml}"
 proxies_block = "proxies:\n" + m.group(1)
 
 groups_by_name = {g["name"]: g for g in ir.get("groups", [])}
@@ -554,36 +587,48 @@ def parse_trace(txt):
     return {k.strip(): v.strip() for line in txt.splitlines() if "=" in line for k, v in [line.split("=", 1)]}
 
 def run_stage(stage_name, disabled_tiers, port, ctrl_port):
-    # Replace disabled tier groups with a dead blackhole proxy to simulate complete airport outage
     pg_lines = ["proxy-groups:"]
-    # Detect exact indentation of proxies list in production config.yaml
     ind_m = re.search(r'(?m)^([ \t]*)- ', proxies_block)
     ind = ind_m.group(1) if ind_m else "  "
     dead_proxy = (
-        f"\n{ind}- name: SIMULATED-DEAD-AIRPORT\n"
+        f"\n{ind}- name: SIMULATED-DEAD-UPSTREAM\n"
         f"{ind}  type: http\n"
         f"{ind}  server: 127.0.0.1\n"
         f"{ind}  port: 19\n"
     )
-    needed_groups = [
-        "🥇 AI-Glados固", "🥈 AI-ByWave家宽", "🥉 AI-JMS固",
-        "🥇 港线-ByWave固", "Gemini & Antigravity", "AI 专线", "Telegram"
-    ]
+    needed_set = set(needed_groups)
     for gname in needed_groups:
         g = groups_by_name.get(gname)
         if not g:
             continue
-        members = ["SIMULATED-DEAD-AIRPORT"] if gname in disabled_tiers else [
-            p for p in g["proxies"] if p in needed_groups or p not in groups_by_name
+        members = ["SIMULATED-DEAD-UPSTREAM"] if gname in disabled_tiers else [
+            p for p in g["proxies"] if p in needed_set or p not in groups_by_name
         ]
         pg_lines.append(f"  - name: {json.dumps(gname, ensure_ascii=False)}")
         pg_lines.append(f"    type: fallback")
-        pg_lines.append(f"    url: https://www.gstatic.com/generate_204")
+        pg_lines.append(f"    url: {health_url}")
         pg_lines.append(f"    interval: 15")
         pg_lines.append(f"    lazy: false")
         pg_lines.append(f"    proxies:")
         for p in members:
             pg_lines.append(f"      - {json.dumps(p, ensure_ascii=False)}")
+
+    listeners = [
+        "listeners:",
+        f"  - name: ai",
+        f"    type: http",
+        f"    port: {port}",
+        f"    listen: 127.0.0.1",
+        f"    proxy: {json.dumps(ai_entry, ensure_ascii=False)}",
+    ]
+    if tg_entry and tg_entry in groups_by_name:
+        listeners.extend([
+            f"  - name: tg",
+            f"    type: http",
+            f"    port: {port + 1}",
+            f"    listen: 127.0.0.1",
+            f"    proxy: {json.dumps(tg_entry, ensure_ascii=False)}",
+        ])
 
     cfg = "\n".join([
         "mode: rule",
@@ -591,17 +636,7 @@ def run_stage(stage_name, disabled_tiers, port, ctrl_port):
         "ipv6: true",
         "log-level: silent",
         f"external-controller: 127.0.0.1:{ctrl_port}",
-        "listeners:",
-        f"  - name: ai",
-        f"    type: http",
-        f"    port: {port}",
-        f"    listen: 127.0.0.1",
-        f"    proxy: {json.dumps('Gemini & Antigravity', ensure_ascii=False)}",
-        f"  - name: tg",
-        f"    type: http",
-        f"    port: {port + 1}",
-        f"    listen: 127.0.0.1",
-        f"    proxy: Telegram",
+        *listeners,
         proxies_block.rstrip("\n") + dead_proxy,
         "\n".join(pg_lines),
         "rules:",
@@ -612,11 +647,10 @@ def run_stage(stage_name, disabled_tiers, port, ctrl_port):
         f.write(cfg)
 
     proc = subprocess.Popen(
-        ["/opt/cubex/bin/mihomo", "-d", "/opt/cubex/store/etc", "-f", cfg_path],
+        [mihomo_bin, "-d", etc_dir, "-f", cfg_path],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
     try:
-        # Wait for healthcheck to settle on dead/live tiers
         time.sleep(6.0)
         assert proc.poll() is None, (proc.stdout.read() + proc.stderr.read()).decode("utf-8", "replace")
         proxies = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{ctrl_port}/proxies", timeout=4).read()).get("proxies", {})
@@ -628,14 +662,17 @@ def run_stage(stage_name, disabled_tiers, port, ctrl_port):
                 ch.append(nxt)
                 cur = nxt
             return ch
-        ai_chain = trace("Gemini & Antigravity")
-        tg_chain = trace("Telegram")
+        ai_chain = trace(ai_entry)
+        tg_chain = trace(tg_entry) if tg_entry else []
         st_ag, ms_ag, b_ag = fetch(port, "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist", "POST", b"{}", {"Content-Type": "application/json"})
         st_oa, ms_oa, b_oa = fetch(port, "https://api.openai.com/v1/models")
         st_an, ms_an, b_an = fetch(port, "https://api.anthropic.com/v1/messages", "POST", b"{}", {"Content-Type": "application/json", "anthropic-version": "2023-06-01"})
         st_cg, _, b_cg = fetch(port, "https://chatgpt.com/cdn-cgi/trace")
-        st_tg, ms_tg, b_tg = fetch(port + 1, "https://api.telegram.org/bot0:test/getMe")
         cg = parse_trace(b_cg) if st_cg == 200 else {}
+        tg_ok, ms_tg = True, 0
+        if tg_entry and tg_entry in groups_by_name:
+            st_tg, ms_tg, b_tg = fetch(port + 1, "https://api.telegram.org/bot0:test/getMe")
+            tg_ok = (st_tg == 401 and "Unauthorized" in b_tg)
         return {
             "stage": stage_name,
             "disabled": sorted(disabled_tiers),
@@ -647,7 +684,7 @@ def run_stage(stage_name, disabled_tiers, port, ctrl_port):
             "ag_ms": ms_ag,
             "openai_ok": (st_oa == 401 and "unsupported_country" not in b_oa.lower()),
             "anthropic_ok": (st_an == 401 and "authentication_error" in b_an),
-            "tg_ok": (st_tg == 401 and "Unauthorized" in b_tg),
+            "tg_ok": tg_ok,
             "tg_ms": ms_tg,
         }
     finally:
@@ -656,15 +693,46 @@ def run_stage(stage_name, disabled_tiers, port, ctrl_port):
         except Exception: proc.kill()
 
 try:
-    stages = [
-        run_stage("T1_normal", set(), 23300, 19996),
-        run_stage("T2_glados_down", {"🥇 AI-Glados固", "🥇 港线-ByWave固"}, 23310, 19997),
-        run_stage("T3_glados_bywave_down", {"🥇 AI-Glados固", "🥈 AI-ByWave家宽", "🥇 港线-ByWave固"}, 23320, 19998),
-    ]
-    print(json.dumps({"stages": stages}, ensure_ascii=False, indent=2))
+    results = []
+    for idx, spec in enumerate(stage_specs):
+        results.append(run_stage(spec["name"], set(spec["disabled"]), 23300 + idx * 10, 19996 + idx))
+    print(json.dumps({"stages": results}, ensure_ascii=False, indent=2))
 finally:
     shutil.rmtree(WORKDIR, ignore_errors=True)
 '''
+
+
+def build_default_failover_stages(ir: dict, policy: Dict[str, Any]) -> Tuple[str, str, List[str], List[dict]]:
+    """Derive progressive multi-tier failover stages dynamically from IR (zero hardcoded tier names)."""
+    groups_by_name = {g["name"]: g for g in ir.get("groups", []) if g.get("name")}
+    ai_roots = [g for g in policy.get("ai_root_groups", []) if g in groups_by_name]
+    ai_entry = ai_roots[-1] if ai_roots else ""
+    tg_entry = policy.get("telegram_group", "")
+    tg_entry = tg_entry if tg_entry in groups_by_name else ""
+
+    roots = list(ai_roots)
+    if tg_entry:
+        roots.append(tg_entry)
+    needed_groups = collect_descendant_groups(ir, roots)
+
+    if policy.get("failover_stages"):
+        return ai_entry, tg_entry, needed_groups, policy["failover_stages"]
+
+    ai_tiers = [p for p in groups_by_name.get(ai_entry, {}).get("proxies", []) if p in groups_by_name]
+    tg_first = ""
+    if tg_entry:
+        tg_members = groups_by_name[tg_entry].get("proxies", [])
+        if tg_members and tg_members[0] in groups_by_name and tg_members[0] not in ai_tiers:
+            tg_first = tg_members[0]
+
+    stages = [{"name": "stage_0_normal", "disabled": []}]
+    disabled: List[str] = []
+    for idx, tier in enumerate(ai_tiers[:-1], start=1):
+        disabled.append(tier)
+        if idx == 1 and tg_first:
+            disabled.append(tg_first)
+        stages.append({"name": f"stage_{idx}_fallback", "disabled": list(disabled)})
+    return ai_entry, tg_entry, needed_groups, stages
 
 
 def run_ssh_python(host: str, script: str, stdin_text: str = "") -> str:
@@ -678,62 +746,90 @@ def run_ssh_python(host: str, script: str, stdin_text: str = "") -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="CubeX Safe Reload Gate (Sandbox Preflight + Auto-Rollback)")
-    parser.add_argument("--host", default="rp5", help="SSH host alias for Pi 5 (default: rp5)")
+    parser = argparse.ArgumentParser(description="CubeX Safe Reload Gate (Zero-Hardcoding Sandbox Preflight + Auto-Rollback)")
+    parser.add_argument("--host", default=os.environ.get("CUBEX_SSH_HOST", ""), help="Target SSH host alias (or env CUBEX_SSH_HOST)")
     parser.add_argument("--ir", required=True, help="Path to candidate config.ir.json")
+    parser.add_argument("--policy", default=os.environ.get("CUBEX_RELOAD_POLICY", ""), help="Optional JSON policy file overriding guardrails")
+    parser.add_argument("--api-base", default=os.environ.get("CUBEX_API_BASE", "http://127.0.0.1:2026"), help="CubeX API base URL on target host")
+    parser.add_argument("--mihomo-ctrl", default=os.environ.get("CUBEX_MIHOMO_CTRL", "http://127.0.0.1:9090"), help="Mihomo controller URL on target host")
+    parser.add_argument("--live-proxy", default=os.environ.get("CUBEX_LIVE_PROXY", "http://127.0.0.1:7890"), help="Mihomo mixed proxy URL on target host")
+    parser.add_argument("--store-dir", default=os.environ.get("CUBEX_STORE_DIR", "/opt/cubex/store"), help="CubeX store directory on target host")
+    parser.add_argument("--mihomo-bin", default=os.environ.get("CUBEX_MIHOMO_BIN", "/opt/cubex/bin/mihomo"), help="Mihomo binary path on target host")
     parser.add_argument("--check-only", action="store_true", help="Run static policy guardrail check only")
     parser.add_argument("--preflight", action="store_true", help="Run static check + remote isolated sandbox probe")
-    parser.add_argument("--apply", action="store_true", help="Run preflight, then backup + hot-reload + 10s verify + auto-rollback")
-    parser.add_argument("--test-failover", action="store_true", help="Run 3-tier airport outage failover drill in isolated sandbox")
+    parser.add_argument("--apply", action="store_true", help="Run preflight, then backup + hot-reload + <10s verify + auto-rollback")
+    parser.add_argument("--test-failover", action="store_true", help="Run multi-tier failover drill in isolated sandbox")
     args = parser.parse_args()
 
+    policy = load_policy(args.policy)
     with open(args.ir, "r", encoding="utf-8") as f:
         ir = json.load(f)
 
-    # Step 1: Static guardrail
-    static_errs = validate_ir_static(ir)
+    # Step 1: Static guardrails
+    static_errs = validate_ir_static(ir, policy)
     if static_errs:
         print("STATIC GUARDRAIL FAILED:", file=sys.stderr)
         for e in static_errs:
             print(f"  - {e}", file=sys.stderr)
         return 2
-    print("[PASS] Static policy guardrails (AI regions/no-HK/no-EEA/no-UK, GLaDOS isolation, no dangling refs)")
+    print("[PASS] Static policy guardrails verified.")
 
     if args.check_only:
         return 0
 
+    if not args.host:
+        print("[ERROR] --host (or CUBEX_SSH_HOST env) is required for remote sandbox/apply operations.", file=sys.stderr)
+        return 2
+
+    etc_dir = os.path.join(args.store_dir, "etc")
+    data_dir = os.path.join(args.store_dir, "data")
+    blocked_regions = {c.upper() for c in policy.get("blocked_ai_regions", DEFAULT_BLOCKED_AI_REGIONS)}
+
     if args.test_failover:
-        print(f"[INFO] Running 3-tier failover drill in isolated sandbox on {args.host}...")
-        out = run_ssh_python(args.host, REMOTE_FAILOVER_DRILL_PY, json.dumps(ir, ensure_ascii=False))
+        ai_entry, tg_entry, needed_groups, stages = build_default_failover_stages(ir, policy)
+        print(f"[INFO] Running {len(stages)}-stage failover drill in isolated sandbox on {args.host}...")
+        drill_payload = {
+            "ir": ir,
+            "mihomo_bin": args.mihomo_bin,
+            "etc_dir": etc_dir,
+            "ai_entry": ai_entry,
+            "tg_entry": tg_entry,
+            "needed_groups": needed_groups,
+            "stages": stages,
+            "health_url": policy.get("required_health_url", DEFAULT_POLICY["required_health_url"]),
+        }
+        out = run_ssh_python(args.host, REMOTE_FAILOVER_DRILL_PY, json.dumps(drill_payload, ensure_ascii=False))
         print(out)
         data = json.loads(out)
         for st in data["stages"]:
             if not (st["ag_ok"] and st["openai_ok"] and st["anthropic_ok"] and st["tg_ok"]):
                 print(f"[FAIL] Failover stage {st['stage']} failed!", file=sys.stderr)
                 return 4
-            if not st["loc"] or st["loc"].upper() in BLOCKED_AI_REGIONS:
+            if not st["loc"] or st["loc"].upper() in blocked_regions:
                 print(f"[FAIL] Failover stage {st['stage']} landed in blocked region '{st['loc']}'!", file=sys.stderr)
                 return 4
-        print("[PASS] 3-tier failover drill passed across all stages!")
+        print("[PASS] Multi-tier failover drill passed across all stages!")
         return 0
 
-    # Step 2: Isolated sandbox probe on all AI + Telegram primary nodes
+    # Step 2: Isolated sandbox probe on all AI + primary Telegram nodes
+    groups_by_name = {g["name"]: g for g in ir.get("groups", []) if g.get("name")}
     nodes_set: List[str] = []
     seen: Set[str] = set()
-    for root in AI_ROOT_GROUPS:
+    for root in policy.get("ai_root_groups", []):
         for leaf in expand_group_leaves(ir, root):
             if leaf not in seen:
                 seen.add(leaf)
                 nodes_set.append(leaf)
-    groups_by_name = {g["name"]: g for g in ir.get("groups", [])}
-    if "Telegram" in groups_by_name:
-        for leaf in expand_group_leaves(ir, groups_by_name["Telegram"]["proxies"][0]):
+    tg_group = policy.get("telegram_group", "")
+    if tg_group and tg_group in groups_by_name and groups_by_name[tg_group].get("proxies"):
+        for leaf in expand_group_leaves(ir, groups_by_name[tg_group]["proxies"][0]):
             if leaf not in seen:
                 seen.add(leaf)
                 nodes_set.append(leaf)
 
     print(f"[INFO] Probing {len(nodes_set)} candidate nodes in isolated sandbox on {args.host}...")
-    probe_json = run_ssh_python(args.host, REMOTE_SANDBOX_PROBE_PY, json.dumps(nodes_set, ensure_ascii=False))
+    probe_payload = {"nodes": nodes_set, "mihomo_bin": args.mihomo_bin, "etc_dir": etc_dir}
+    probe_json = run_ssh_python(args.host, REMOTE_SANDBOX_PROBE_PY, json.dumps(probe_payload, ensure_ascii=False))
     probe_map = json.loads(probe_json)
     for n in nodes_set:
         r = probe_map.get(n, {})
@@ -742,34 +838,34 @@ def main() -> int:
             f"| sameIP={str(r.get('same_ai_ip')):5s} | AG={r.get('ag_ok')}({r.get('ag_ms',0)}ms) OA={r.get('openai_ok')} CL={r.get('anthropic_ok')} TG={r.get('tg_ok')}"
         )
 
-    passed, failures = evaluate_probe_results(ir, probe_map)
+    passed, failures = evaluate_probe_results(ir, probe_map, policy)
     if not passed:
         print("\n[FAIL] SANDBOX PREFLIGHT REJECTED — ABORTING HOT RELOAD:", file=sys.stderr)
         for f_err in failures:
             print(f"  - {f_err}", file=sys.stderr)
         return 3
-    print("[PASS] Isolated sandbox preflight: 100% of candidate AI & Telegram nodes verified!")
-
-    if args.preflight and not args.apply:
-        return 0
+    print("[PASS] Isolated sandbox preflight: 100% of candidate nodes verified!")
 
     if not args.apply:
         return 0
 
-    # Step 3: Backup + PUT IR + Reload + 10s Post-Reload Verification + Auto-Rollback
+    # Step 3: Backup + PUT IR + Reload + <10s Post-Reload Verify + Auto-Rollback
     ts = time.strftime("%Y%m%d-%H%M%S")
-    bak_ir = f"/opt/cubex/store/data/config.ir.json.bak-safe-reload-{ts}"
-    bak_yaml = f"/opt/cubex/store/etc/config.yaml.bak-safe-reload-{ts}"
+    live_ir_path = os.path.join(data_dir, "config.ir.json")
+    live_yaml_path = os.path.join(etc_dir, "config.yaml")
+    bak_ir = f"{live_ir_path}.bak-safe-reload-{ts}"
+    bak_yaml = f"{live_yaml_path}.bak-safe-reload-{ts}"
+    api_base = args.api_base.rstrip("/")
 
     apply_script = f"""
 import json, shutil, sys, urllib.request
 
 ir_bytes = sys.stdin.buffer.read()
-shutil.copy2("/opt/cubex/store/data/config.ir.json", {bak_ir!r})
-shutil.copy2("/opt/cubex/store/etc/config.yaml", {bak_yaml!r})
+shutil.copy2({live_ir_path!r}, {bak_ir!r})
+shutil.copy2({live_yaml_path!r}, {bak_yaml!r})
 
 req = urllib.request.Request(
-    "http://127.0.0.1:2026/api/v1/config/ir",
+    {f"{api_base}/api/v1/config/ir"!r},
     data=ir_bytes,
     method="PUT",
     headers={{"Content-Type": "application/json"}},
@@ -778,7 +874,7 @@ with urllib.request.urlopen(req, timeout=15) as r:
     put_resp = r.read().decode()
 
 req2 = urllib.request.Request(
-    "http://127.0.0.1:2026/api/v1/system/reload-config",
+    {f"{api_base}/api/v1/system/reload-config"!r},
     data=b"{{}}",
     method="POST",
     headers={{"Content-Type": "application/json"}},
@@ -792,38 +888,55 @@ print(json.dumps({{"backup_ir": {bak_ir!r}, "backup_yaml": {bak_yaml!r}, "put": 
     apply_out = run_ssh_python(args.host, apply_script, json.dumps(ir, ensure_ascii=False))
     print(apply_out.strip())
 
-    # Wait briefly for Mihomo healthcheck warm-up, then run mandatory <10s post-reload verification
     time.sleep(3.5)
     print("[INFO] Running mandatory post-reload live verification (<10s)...")
-    verify_targets = {}
-    for gname in ("Gemini & Antigravity", "AI 专线", "Telegram"):
-        if gname in groups_by_name:
-            verify_targets[gname] = {"proxies": groups_by_name[gname]["proxies"], "ordered": True}
-    for gname in ("🥇 AI-Glados固", "🥈 AI-ByWave家宽", "🥉 AI-JMS固", "🥇 港线-ByWave固"):
+    ordered_groups = [g for g in policy.get("verify_ordered_groups", []) if g in groups_by_name]
+    leaf_pools = list(policy.get("verify_leaf_pools", []))
+    if not leaf_pools:
+        # Auto-derive child pools referenced by AI roots + Telegram primary group
+        for gname in ordered_groups:
+            for member in groups_by_name[gname].get("proxies", []):
+                if member in groups_by_name and member not in ordered_groups and member not in leaf_pools:
+                    if all(p not in groups_by_name for p in groups_by_name[member].get("proxies", [])):
+                        leaf_pools.append(member)
+
+    verify_targets: Dict[str, Any] = {}
+    for gname in ordered_groups:
+        verify_targets[gname] = {"proxies": groups_by_name[gname]["proxies"], "ordered": True}
+    for gname in leaf_pools:
         if gname in groups_by_name:
             verify_targets[gname] = {"proxies": groups_by_name[gname]["proxies"], "ordered": False}
-    verify_out = run_ssh_python(args.host, REMOTE_POST_VERIFY_PY, json.dumps(verify_targets, ensure_ascii=False))
+
+    verify_payload = {
+        "expected_groups": verify_targets,
+        "blocked_ai_regions": list(blocked_regions),
+        "api_base": api_base,
+        "mihomo_ctrl": args.mihomo_ctrl,
+        "live_proxy": args.live_proxy,
+        "etc_dir": etc_dir,
+        "check_chains": ordered_groups,
+    }
+    verify_out = run_ssh_python(args.host, REMOTE_POST_VERIFY_PY, json.dumps(verify_payload, ensure_ascii=False))
     print(verify_out)
     vdata = json.loads(verify_out)
     if vdata.get("ok"):
         print("[PASS] Post-reload live end-to-end verification PASSED! Zero errors.")
         return 0
 
-    # Auto-rollback!
     print("[CRITICAL] Post-reload verification FAILED! Triggering automatic rollback...", file=sys.stderr)
     rollback_script = f"""
 import urllib.request
 with open({bak_ir!r}, "rb") as f:
     old_ir = f.read()
 req = urllib.request.Request(
-    "http://127.0.0.1:2026/api/v1/config/ir",
+    {f"{api_base}/api/v1/config/ir"!r},
     data=old_ir,
     method="PUT",
     headers={{"Content-Type": "application/json"}},
 )
 urllib.request.urlopen(req, timeout=15).read()
 req2 = urllib.request.Request(
-    "http://127.0.0.1:2026/api/v1/system/reload-config",
+    {f"{api_base}/api/v1/system/reload-config"!r},
     data=b"{{}}",
     method="POST",
     headers={{"Content-Type": "application/json"}},

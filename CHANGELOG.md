@@ -5,14 +5,8 @@
 ---
 
 ## [Unreleased]
-### 三机场 AI 主备方案 A 与热更新前置沙盒门禁上线（2026-12-29，Pi 5 现网配置 + 仓库安全门禁脚本）
-* **新增门禁脚本与单测**：新增 [scripts/cubex_safe_reload.py](scripts/cubex_safe_reload.py) 与单元测试 [scripts/tests/test_cubex_safe_reload.py](scripts/tests/test_cubex_safe_reload.py)（6/6 PASS），将防复发铁律固化为强制流水线：静态护栏校验（AI 组禁入 HK/CN/MO/RU/EEA/UK/CH 及动态漂移/坏死节点、禁挂 `filter_keywords`/`filter_regex` 防 `SyncAllStrategyGroups` 静默覆盖、严守 GLaDOS 不进通用/下载池、ByWave `auto_update=false`）→ Pi 5 独立隔离临时 Mihomo 端口逐节点实测真实出口国家/`sameIP`/Antigravity/OpenAI/Anthropic/Telegram → 备份并热重载 → 10 秒内生产端到端复检（含高层梯队顺序与叶子池精确集合比对），任一失败自动还原备份并 `reload-config`。
-* **Pi 5 现网策略优化（方案 A）**：
-  - `AI 专线` 与 `Gemini & Antigravity` 统一为 `fallback`（`interval=60s`, `https://www.gstatic.com/generate_204`）：`🥇 AI-Glados固`（6 个纯固定节点：`TW-Fixed-02/03`, `JP-Fixed-01/02/03`, `US-Fixed-01`，剔除已死 `TW-Fixed-01`、跨国漂移 `Fast-B2-1` 与高抖动 `US-Fixed-02`）→ `🥈 AI-ByWave家宽`（`CN丨台湾家宽`, `US丨纽约丨家宽`, `US丨洛杉矶丨家宽`, `SG丨新加坡01`，台湾家宽首位实现主备切换不跨国，剔除 EEA `DE丨德国` 与移动端不支持的 `UK丨英国`）→ `🥉 AI-JMS固`（`c2s4`, `c2s1`, `c2s801`, `c2s2`，补回最快 `c2s1`，剔除 `c2s3` 与 EEA `c2s5`），并清理残留脏 `now` 与动态 `filter_*` 字段。
-  - `Telegram`（Bot 通道）：`🥇 港线-ByWave固`（仅留实测 TG 畅通的 `CN丨香港03`, `CN丨香港01`，剔除已死 `香港04`/`香港家宽` 与超时 `香港02`）→ `🥈 AI-ByWave家宽` → `🥇 AI-Glados固` → `🥉 AI-JMS固` → `🌐 国外流量`。
-  - 规则补充：新增 6 条显式 `Gemini & Antigravity` 规则（`cloudcode-pa.googleapis.com`、`daily-cloudcode-pa.googleapis.com`、`antigravity.dev`、`antigravity-unleash.goog`、`accounts.google.com`、`oauth2.googleapis.com`，总规则 `1576` 条），实现 Google OAuth 与 Antigravity 出口地域对齐。
-  - 通用池清理：清理 `✈️ 优选-STT` 中 11 个已死节点（仅留 `VLESS 日本-02`/`大阪-03`），清理 `🌐 国外流量` / `✈️ 优选-bywave` / `✈️ 优选-JMS` 中已死 `CN丨台湾01` 与慢节点 `c2s3` 并补回 `c2s1`（严格保持无任何 GLaDOS 节点）。
-* **验证与回滚**：本地 Go 双核编译通过（Mihomo 159 KB / Sing-box 263 KB）；隔离沙盒完成 16/16 节点全绿预检与 T1(GLaDOS TW)→T2(ByWave 台湾家宽 TW)→T3(JMS 大阪 JP) 三级断流自动切换演练（全程 AG/OpenAI/Claude/Telegram 绿灯）；热更新 508ms 生效（零重启树莓派），`<10s` 生产端到端验收 0 错误；同步演练验证过一次异常自动回滚（523ms 恢复）。备份位于 `/opt/cubex/store/data/config.ir.json.bak-safe-reload-20261229-193505` 与 `/opt/cubex/store/etc/config.yaml.bak-safe-reload-20261229-193505`。
+### 三机场 AI 主备方案 A 与热更新前置沙盒门禁上线（2026-12-29，仓库安全门禁脚本）
+* **新增零硬编码安全热更新门禁脚本与单测**：新增 [scripts/cubex_safe_reload.py](scripts/cubex_safe_reload.py) 与脱敏单元测试 [scripts/tests/test_cubex_safe_reload.py](scripts/tests/test_cubex_safe_reload.py)（7/7 PASS）。所有主机、端口、路径、供应商隔离规则与故障演练阶段均通过 CLI 参数、环境变量或 `--policy <json>` 注入，无任何硬编码私有环境标识；提供静态红线校验（AI 组禁入 HK/CN/MO/RU/EEA/UK/CH、禁挂动态 `filter_keywords`/`filter_regex` 防 `SyncAllStrategyGroups` 静默覆盖）、隔离临时 Mihomo 端口逐节点真实出口/API 预检、多级断流故障切换演练（`--test-failover`）以及热更新后 `<10s` 生产验收与失败自动回滚。
 ### Antigravity 移出香港出口，恢复 Gemini & Antigravity 非港线路（2026-12-29，仅 Pi 5 现网 IR 配置，未改仓库运行代码）
 * **改动**：Pi 5 现网 `Gemini & Antigravity` 策略组的 `proxies` 由 `["🥇 港线-ByWave固", "🥇 AI-Glados固", "🥈 AI-ByWave家宽", "🥉 AI-JMS固"]` 改为 `["🥇 AI-Glados固", "🥈 AI-ByWave家宽", "🥉 AI-JMS固"]`，移除香港出口，保留三机场 fallback 结构；经官方 `PUT /api/v1/config/ir` + `POST /api/v1/system/reload-config` 生效（重载 1500ms，`active_rules=1570`，`healthz=ok`）。同步规范化 `AI 专线` 的过期 `now` 为 `🥇 AI-Glados固`。`Telegram` 等其他组、1570 条规则、103 个节点与订阅未变。
 * **原因**：2026-12-29 16:48 的 3ai-ha 修改将 `🥇 港线-ByWave固` 置于 `Gemini & Antigravity` 首位，Antigravity 对香港地区不可用，导致 `daily-cloudcode-pa.googleapis.com` / `aicode.googleapis.com` 等 Antigravity 流量经 `[bywave] CN丨香港01` 时显示“地区不受支持”。
