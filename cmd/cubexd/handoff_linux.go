@@ -152,12 +152,14 @@ func (s *Server) enableHandoff(unit, addr string, ln net.Listener, child bool) e
 					return err
 				}
 				// Do not compete for the panel, core logs or timers before promotion.
-				for {
+				promoDeadline := time.Now().Add(60 * time.Second)
+				for time.Now().Before(promoDeadline) {
 					if id, err := unitProperty(unit, "MainPID"); err == nil && id == strconv.Itoa(os.Getpid()) {
 						return nil
 					}
 					time.Sleep(100 * time.Millisecond)
 				}
+				return fmt.Errorf("timed out waiting for MainPID promotion")
 			}
 		}
 		return fmt.Errorf("new controller health checks failed")

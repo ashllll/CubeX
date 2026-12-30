@@ -24,6 +24,13 @@ func NewWANHealer(clashAPIBase, secret string, onHealed func(reason string)) *WA
 	}
 }
 
+// SetSecretProvider configures a dynamic provider for the Clash API Bearer secret.
+func (h *WANHealer) SetSecretProvider(fn func() string) {
+	if h != nil && h.api != nil {
+		h.api.SecretProvider = fn
+	}
+}
+
 // FlushStaleConnections 调用内核 Clash API (DELETE /connections) 瞬时清理绑定在旧 WAN IP 上的僵尸连接
 // 优势：无需重启 Mihomo / sing-box 进程，0 内存毛刺，耗时 < 3ms
 func (h *WANHealer) FlushStaleConnections(ctx context.Context, reason string) error {

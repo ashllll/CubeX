@@ -2821,6 +2821,16 @@ func (m *Manager) logCircuitHoldOnce(grpName, nodeName, msg string) {
 	if m.circuitHoldLogAt == nil {
 		m.circuitHoldLogAt = make(map[string]time.Time)
 	}
+	if len(m.circuitHoldLogAt) > 1024 {
+		for k, ts := range m.circuitHoldLogAt {
+			if now.Sub(ts) >= 60*time.Second {
+				delete(m.circuitHoldLogAt, k)
+			}
+		}
+		if len(m.circuitHoldLogAt) > 1024 {
+			clear(m.circuitHoldLogAt)
+		}
+	}
 	last, exists := m.circuitHoldLogAt[key]
 	if exists && now.Sub(last) < 60*time.Second {
 		m.faultMu.Unlock()

@@ -26,6 +26,7 @@ func TestV1022_UpgradeCoreLivePrecheckAndDeprecatedRejection(t *testing.T) {
 
 	mgr.device.latestSingboxVerFn = func() (string, error) { return "v1.14.8", nil }
 	mgr.SetURLOptimizer(func(_ string) string { return srv.URL + "/sing-box.tar.gz" })
+	t.Setenv("CUBEX_ALLOW_UNVERIFIED_UPGRADE", "1")
 
 	// 1. Live IR precheck provider rejects invalid live config BEFORE replacing old binary even if etc/config.json doesn't exist yet!
 	mgr.SetPrecheckConfigProvider(func(coreKind string) ([]byte, error) {

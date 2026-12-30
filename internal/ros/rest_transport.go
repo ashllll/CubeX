@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -99,27 +100,35 @@ func (t *restTransport) requestWithTimeout(method, apiPath string, body any, rea
 			req = req.WithContext(ctx)
 		}
 		resp, err := client.Do(req)
-		if cancel != nil {
-			cancel()
-		}
 		if err != nil {
+			if cancel != nil {
+				cancel()
+			}
 			lastErr = err
 			if i+1 < len(schemes) && IsROSProtocolMismatchErr(err) {
 				continue
 			}
 			return nil, err
 		}
+		const maxROSSuccessBodyBytes = 16 << 20
 		var respBody []byte
+		var readErr error
 		if resp.StatusCode >= 400 {
 			if errorLimit > 0 {
-				respBody, _ = io.ReadAll(io.LimitReader(resp.Body, errorLimit))
+				respBody, readErr = io.ReadAll(io.LimitReader(resp.Body, errorLimit))
 			} else {
-				respBody, _ = io.ReadAll(resp.Body)
+				respBody, readErr = io.ReadAll(io.LimitReader(resp.Body, maxROSSuccessBodyBytes))
 			}
 		} else if readSuccess {
-			respBody, _ = io.ReadAll(resp.Body)
+			respBody, readErr = io.ReadAll(io.LimitReader(resp.Body, maxROSSuccessBodyBytes))
 		}
 		_ = resp.Body.Close()
+		if cancel != nil {
+			cancel()
+		}
+		if readErr != nil && resp.StatusCode < 400 && readSuccess {
+			return nil, fmt.Errorf("read RouterOS response body failed: %w", readErr)
+		}
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			t.remember(cfg, sch, false)
 			return nil, formatROSHTTPError(resp.StatusCode, string(respBody))

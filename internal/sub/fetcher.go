@@ -231,32 +231,38 @@ func CreateFastDualStackDialer() func(ctx context.Context, network, addr string)
 	}
 }
 
-// FetchOptions 控制订阅拉取器的本地代理先验校验与退避策略。
+// FetchOptions 控制订阅拉取器的本地代理先验校验、安全选项与退避策略。
 type FetchOptions struct {
 	// ProxyReadyCheck 在直连失败后先验核查当前活跃内核与本地混合代理端口是否真实就绪。
 	// 若返回 ready=false，Fetch 将直接返回直连错误归因，避免无效阻塞超时。
 	ProxyReadyCheck func(ctx context.Context) (proxyURL string, ready bool)
 	// UABackoff 定义克制式多 UA 切换间的退避等待时长（默认 650ms）。
 	UABackoff time.Duration
+	// AllowInsecureTLS 仅在用户显式启用时跳过 TLS 证书校验（默认 false，强制校验）。
+	AllowInsecureTLS bool
+	// AllowPrivateTargets 允许访问 loopback/link-local 目标（默认 false，防止 SSRF；仅测试或显式受信任内网使用）。
+	AllowPrivateTargets bool
 }
 
 // Fetcher downloads and synchronizes subscription nodes.
 type Fetcher struct {
-	client          *http.Client
-	proxyReadyCheck func(ctx context.Context) (string, bool)
-	uaBackoff       time.Duration
+	client              *http.Client
+	proxyReadyCheck     func(ctx context.Context) (string, bool)
+	uaBackoff           time.Duration
+	allowInsecureTLS    bool
+	allowPrivateTargets bool
 }
 
-// NewFetcher creates a subscription fetcher with high-speed timeout, IPv4-first dialing and TLS configuration.
+// NewFetcher creates a subscription fetcher with high-speed timeout, IPv4-first dialing and verified TLS configuration.
 func NewFetcher() *Fetcher {
 	return NewFetcherWithOptions(FetchOptions{})
 }
 
-// NewFetcherWithOptions creates a subscription fetcher configured with custom proxy readiness probe and backoff.
+// NewFetcherWithOptions creates a subscription fetcher configured with custom proxy readiness probe, security options and backoff.
 func NewFetcherWithOptions(opts FetchOptions) *Fetcher {
 	tr := &http.Transport{
 		DialContext:     CreateFastDualStackDialer(),
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: opts.AllowInsecureTLS},
 	}
 	backoff := opts.UABackoff
 	if backoff <= 0 {
@@ -266,11 +272,57 @@ func NewFetcherWithOptions(opts FetchOptions) *Fetcher {
 	if readyCheck == nil {
 		readyCheck = defaultLocalMixedProxyReadyCheck
 	}
-	return &Fetcher{
-		client:          &http.Client{Transport: tr, Timeout: 30 * time.Second},
-		proxyReadyCheck: readyCheck,
-		uaBackoff:       backoff,
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   30 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if req.URL == nil {
+				return errors.New("invalid redirect URL")
+			}
+			return validateSubscriptionURL(req.URL.String(), opts.AllowPrivateTargets)
+		},
 	}
+	return &Fetcher{
+		client:              client,
+		proxyReadyCheck:     readyCheck,
+		uaBackoff:           backoff,
+		allowInsecureTLS:    opts.AllowInsecureTLS,
+		allowPrivateTargets: opts.AllowPrivateTargets,
+	}
+}
+
+// validateSubscriptionURL enforces http/https scheme and blocks loopback/link-local targets by default (SSRF guard).
+func validateSubscriptionURL(rawURL string, allowPrivate bool) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return errors.New("empty subscription URL")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("unsupported URL scheme %q (only http/https allowed)", scheme)
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return errors.New("subscription URL missing host")
+	}
+	if !allowPrivate {
+		if host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "metadata.google.internal" {
+			return fmt.Errorf("blocked loopback/metadata subscription host %q", host)
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+				return fmt.Errorf("blocked loopback/link-local subscription address %q", ip.String())
+			}
+		}
+	}
+	return nil
 }
 
 func defaultLocalMixedProxyReadyCheck(ctx context.Context) (string, bool) {
@@ -324,6 +376,16 @@ func (f *Fetcher) FetchWithContext(ctx context.Context, urlStr string) (*FetchRe
 		ctx = context.Background()
 	}
 	domain := extractDesensitizedDomain(urlStr)
+	if vErr := validateSubscriptionURL(urlStr, f.allowPrivateTargets); vErr != nil {
+		return nil, &FetchError{
+			Category:        "invalid_url",
+			Domain:          domain,
+			ExplicitRefusal: true,
+			Hint:            SuggestFetchHint("invalid_url", 0, vErr.Error()),
+			Message:         fmt.Sprintf("invalid subscription url: %s", sanitizeNetworkErrDetail(vErr, urlStr, domain)),
+			Err:             vErr,
+		}
+	}
 	res, err := f.doFetchWithFallback(ctx, urlStr, f.client)
 	if err == nil {
 		return res, nil
@@ -361,12 +423,21 @@ func (f *Fetcher) FetchWithContext(ctx context.Context, urlStr string) (*FetchRe
 		proxyTr := &http.Transport{
 			Proxy:           http.ProxyURL(proxyURL),
 			DialContext:     CreateFastDualStackDialer(),
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: f.allowInsecureTLS},
 		}
 		defer proxyTr.CloseIdleConnections()
 		proxyClient := &http.Client{
 			Transport: proxyTr,
 			Timeout:   20 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 10 {
+					return errors.New("stopped after 10 redirects")
+				}
+				if req.URL == nil {
+					return errors.New("invalid redirect URL")
+				}
+				return validateSubscriptionURL(req.URL.String(), f.allowPrivateTargets)
+			},
 		}
 		resProxy, errProxy := f.doFetchWithFallback(ctx, urlStr, proxyClient)
 		if errProxy == nil {

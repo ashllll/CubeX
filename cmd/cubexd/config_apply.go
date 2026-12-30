@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zyeyefyass/CubeX/internal/compiler"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
 
@@ -56,16 +55,22 @@ type serverConfigApplyEngine struct {
 }
 
 func (e *serverConfigApplyEngine) ApplyUserOverrides(ir *schema.ConfigIR) {
-	if ir == nil || ir.UserOverrides == nil || e.server.userOverrideMgr == nil {
+	if ir == nil || e.server == nil || e.server.userOverrideMgr == nil {
 		return
 	}
-	_ = e.server.userOverrideMgr.UpdateSpec(compiler.UserOverrideSpec{
-		ForceDirectDomains: ir.UserOverrides.ForceDirectDomains,
-		ForceProxyDomains:  ir.UserOverrides.ForceProxyDomains,
-		ForceRejectDomains: ir.UserOverrides.ForceRejectDomains,
-		ForceGroupRules:    ir.UserOverrides.ForceGroupRules,
-	})
+	// UserOverrideManager is the single source of truth: copy manager -> IR so stale
+	// IR snapshots from concurrent handlers or legacy PUT clients can never silently wipe
+	// force_group_rules or domain overrides. Dedicated override endpoints update the manager
+	// first under s.subSyncMu.
 	cleaned := e.server.userOverrideMgr.GetSpec()
+	hasAny := len(cleaned.ForceDirectDomains) > 0 || len(cleaned.ForceProxyDomains) > 0 ||
+		len(cleaned.ForceRejectDomains) > 0 || len(cleaned.ForceGroupRules) > 0
+	if !hasAny && ir.UserOverrides == nil {
+		return
+	}
+	if ir.UserOverrides == nil {
+		ir.UserOverrides = &schema.UserOverrideRules{}
+	}
 	ir.UserOverrides.ForceDirectDomains = cleaned.ForceDirectDomains
 	ir.UserOverrides.ForceProxyDomains = cleaned.ForceProxyDomains
 	ir.UserOverrides.ForceRejectDomains = cleaned.ForceRejectDomains
@@ -159,21 +164,19 @@ func (a ConfigApply) Reload() (any, error) {
 	return result, nil
 }
 
-func (a ConfigApply) Apply(ir *schema.ConfigIR, mode ConfigApplyMode) (any, error) {
+// ValidateConfigIR validates ports, engine type, and TUN stack without mutating managers or disk.
+func ValidateConfigIR(ir *schema.ConfigIR) error {
 	if ir == nil {
-		return nil, fmt.Errorf("cannot update engine with nil ConfigIR")
-	}
-	if a.Persistence == nil || a.Engine == nil {
-		return nil, fmt.Errorf("configuration apply adapters are not initialized")
+		return fmt.Errorf("cannot update engine with nil ConfigIR")
 	}
 	if ir.Network.MixedPort < 1 || ir.Network.MixedPort > 65535 ||
 		ir.Network.DNSPort < 1 || ir.Network.DNSPort > 65535 ||
 		ir.Network.ClashAPIPort < 1 || ir.Network.ClashAPIPort > 65535 {
-		return nil, &ConfigValidationError{Message: "端口范围填写有误，请检查后重试"}
+		return &ConfigValidationError{Message: "端口范围填写有误，请检查后重试"}
 	}
 	ir.Meta.ActiveEngine = schema.NormalizeEngineType(ir.Meta.ActiveEngine)
 	if ir.Meta.ActiveEngine != "" && ir.Meta.ActiveEngine != schema.EngineMihomo && ir.Meta.ActiveEngine != schema.EngineSingbox {
-		return nil, &ConfigValidationError{Message: "内核类型填写有误，仅支持 sing-box 或 Mihomo"}
+		return &ConfigValidationError{Message: "内核类型填写有误，仅支持 sing-box 或 Mihomo"}
 	}
 	tunStack := strings.ToLower(strings.TrimSpace(ir.Network.TunStack))
 	if tunStack == "" {
@@ -182,9 +185,22 @@ func (a ConfigApply) Apply(ir *schema.ConfigIR, mode ConfigApplyMode) (any, erro
 	switch tunStack {
 	case "system", "gvisor", "mixed":
 	default:
-		return nil, &ConfigValidationError{Message: "TUN 协议栈填写有误，仅支持 system、gvisor 或 mixed"}
+		return &ConfigValidationError{Message: "TUN 协议栈填写有误，仅支持 system、gvisor 或 mixed"}
 	}
 	ir.Network.TunStack = tunStack
+	return nil
+}
+
+func (a ConfigApply) Apply(ir *schema.ConfigIR, mode ConfigApplyMode) (any, error) {
+	if ir == nil {
+		return nil, fmt.Errorf("cannot update engine with nil ConfigIR")
+	}
+	if a.Persistence == nil || a.Engine == nil {
+		return nil, fmt.Errorf("configuration apply adapters are not initialized")
+	}
+	if err := ValidateConfigIR(ir); err != nil {
+		return nil, err
+	}
 	ir.ApplyQUICPolicyFromActiveProfile()
 	if ir.UpdatedAt.IsZero() {
 		ir.UpdatedAt = time.Now()

@@ -153,8 +153,9 @@ func TestV1023_RestrainedMultiUAFallbackAndCircuitBreak(t *testing.T) {
 		defer srv.Close()
 
 		f := NewFetcherWithOptions(FetchOptions{
-			UABackoff:       520 * time.Millisecond,
-			ProxyReadyCheck: func(ctx context.Context) (string, bool) { return "", false },
+			UABackoff:           520 * time.Millisecond,
+			AllowPrivateTargets: true,
+			ProxyReadyCheck:     func(ctx context.Context) (string, bool) { return "", false },
 		})
 		res, err := f.FetchWithContext(t.Context(), srv.URL+"/sub?token=secret_v1023")
 		if err != nil || res == nil || res.NodeCount != 1 {
@@ -179,7 +180,8 @@ func TestV1023_RestrainedMultiUAFallbackAndCircuitBreak(t *testing.T) {
 		defer srv.Close()
 
 		f := NewFetcherWithOptions(FetchOptions{
-			UABackoff: 5 * time.Millisecond,
+			UABackoff:           5 * time.Millisecond,
+			AllowPrivateTargets: true,
 			ProxyReadyCheck: func(ctx context.Context) (string, bool) {
 				proxyChecked++
 				return "", false
@@ -211,7 +213,8 @@ func TestV1023_RestrainedMultiUAFallbackAndCircuitBreak(t *testing.T) {
 				_, _ = w.Write([]byte(`{"error":"invalid token or access denied"}`))
 			}))
 			f := NewFetcherWithOptions(FetchOptions{
-				UABackoff: 5 * time.Millisecond,
+				UABackoff:           5 * time.Millisecond,
+				AllowPrivateTargets: true,
 				ProxyReadyCheck: func(ctx context.Context) (string, bool) {
 					proxyChecked++
 					return "http://127.0.0.1:7890", true
@@ -238,7 +241,8 @@ func TestV1023_RestrainedMultiUAFallbackAndCircuitBreak(t *testing.T) {
 	t.Run("proxy_ready_check_skips_dead_proxy_fast", func(t *testing.T) {
 		proxyCalled := false
 		f := NewFetcherWithOptions(FetchOptions{
-			UABackoff: 5 * time.Millisecond,
+			UABackoff:           5 * time.Millisecond,
+			AllowPrivateTargets: true,
 			ProxyReadyCheck: func(ctx context.Context) (string, bool) {
 				proxyCalled = true
 				return "", false

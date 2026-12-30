@@ -214,6 +214,7 @@ type Config struct {
 	EWMA                   *probe.EWMAManager
 	ClashAPIBase           string
 	ClashAPISecret         string
+	ClashAPISecretProvider func() string
 	ManagedGroups          []string
 	FallbackGroups         func() []string
 	LocalConnectivityCheck func() bool
@@ -225,6 +226,9 @@ func New(cfg Config) *Runtime {
 	r := &Runtime{
 		SwitchHistory:   probe.NewSwitchHistoryRing(64),
 		StaleFlowKiller: dataplane.NewStaleFlowKiller(cfg.ClashAPIBase, cfg.ClashAPISecret),
+	}
+	if cfg.ClashAPISecretProvider != nil {
+		r.StaleFlowKiller.SetSecretProvider(cfg.ClashAPISecretProvider)
 	}
 	handlers := NewHandlers(Adapters{
 		Core: cfg.Core, Scheduler: nil, StaleFlowCleaner: r.StaleFlowKiller,
@@ -238,6 +242,9 @@ func New(cfg Config) *Runtime {
 			cfg.Telemetry.Record(telemetry.CatWANIPChange, "INFO", fmt.Sprintf("宽带重新拨号或公网状态变化（%s），已自动清理旧连接", reason), 0)
 		}
 	})
+	if cfg.ClashAPISecretProvider != nil {
+		r.WANHealer.SetSecretProvider(cfg.ClashAPISecretProvider)
+	}
 	handlers.adapters.WANConnectionHealer = r.WANHealer
 	breaker := probe.NewPassiveCircuitBreaker(5, 5*time.Minute, handlers.onTrip, handlers.onRecover)
 	handlers.adapters.CircuitBreaker = breaker
@@ -250,6 +257,7 @@ func New(cfg Config) *Runtime {
 	}
 	r.EWMAScheduler = probe.NewEWMAScheduler(probe.SchedulerConfig{
 		ClashAPIBase: cfg.ClashAPIBase, ClashAPISecret: cfg.ClashAPISecret,
+		ClashAPISecretProvider: cfg.ClashAPISecretProvider,
 		TickInterval: 15 * time.Second, MaxConcurrency: 4, ManagedGroups: managed,
 		FallbackGroups: cfg.FallbackGroups,
 		ReadinessCheck: readiness, StartupGrace: 30 * time.Second,

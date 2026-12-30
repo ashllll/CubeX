@@ -97,10 +97,11 @@ func TestV1021_SubEntityMismatchBypassesDebounce(t *testing.T) {
 	guard.SetInitialState(mgrSkip.GetIR().Proxies)
 
 	srvSkip := &Server{
-		workDir:       t.TempDir(),
-		engMgr:        mgrSkip,
-		autoSyncGuard: guard,
-		logBuffer:     NewRingLogBuffer(32),
+		workDir:                t.TempDir(),
+		engMgr:                 mgrSkip,
+		autoSyncGuard:          guard,
+		logBuffer:              NewRingLogBuffer(32),
+		allowPrivateSubTargets: true,
 	}
 	recSkip := httptest.NewRecorder()
 	srvSkip.handleSubUpdate(recSkip, httptest.NewRequest(http.MethodPost, "/api/v1/sub/update", bytes.NewBufferString(`{"id":"sub_mismatch"}`)))
@@ -121,10 +122,11 @@ func TestV1021_SubEntityMismatchBypassesDebounce(t *testing.T) {
 	}
 	mgr := engine.NewManager(t.TempDir(), ir)
 	srv := &Server{
-		workDir:       t.TempDir(),
-		engMgr:        mgr,
-		autoSyncGuard: guard,
-		logBuffer:     NewRingLogBuffer(32),
+		workDir:                t.TempDir(),
+		engMgr:                 mgr,
+		autoSyncGuard:          guard,
+		logBuffer:              NewRingLogBuffer(32),
+		allowPrivateSubTargets: true,
 	}
 
 	reqBody := bytes.NewBufferString(`{"id":"sub_mismatch"}`)

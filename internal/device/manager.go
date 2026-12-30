@@ -74,6 +74,7 @@ type Manager struct {
 	legacyStoreFile   string
 	rosMgr            *ros.Manager
 	clashURL          string
+	secretProvider    func() string
 	mu                sync.RWMutex
 	store             DeviceStore
 	httpClient        *http.Client
@@ -81,6 +82,16 @@ type Manager struct {
 	hostClientFetcher func() []HostRouterDevice
 	cachedHostClients []HostRouterDevice
 	hostCacheAt       time.Time
+}
+
+// SetClashSecretProvider registers a dynamic provider for Clash API Bearer auth.
+func (m *Manager) SetClashSecretProvider(fn func() string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.secretProvider = fn
+	m.mu.Unlock()
 }
 
 // SetHostClientFetcher registers a companion-router LAN/VLAN client fetcher (cached for 20s under mutex).
@@ -618,6 +629,14 @@ func (m *Manager) GetDevices() []Device {
 	// 4. Inject active connections client IPs from Clash
 	req, err := http.NewRequest(http.MethodGet, m.clashURL+"/connections", nil)
 	if err == nil {
+		m.mu.RLock()
+		sp := m.secretProvider
+		m.mu.RUnlock()
+		if sp != nil {
+			if sec := sp(); sec != "" {
+				req.Header.Set("Authorization", "Bearer "+sec)
+			}
+		}
 		if resp, err := m.httpClient.Do(req); err == nil {
 			var connData struct {
 				Connections []struct {

@@ -82,7 +82,7 @@ func TestAllGeoRuleDefs_UpstreamURLsAndVerifiedSet(t *testing.T) {
 		"rules/docker.mrs":                           "/meta/geo/geosite/docker.mrs",
 		"rules/xbox.mrs":                             "/meta/geo/geosite/xbox.mrs",
 		"rules/ubisoft.mrs":                          "/meta/geo/geosite/ubisoft.mrs",
-		"GeoIP.dat":                                  "/release/geoip.dat",
+		"geoip.dat":                                  "/release/geoip.dat",
 		"rules/privacy.srs":                          "/sing/geo/geosite/private.srs",
 		"rules/cn_domain.srs":                        "/sing/geo/geosite/cn.srs",
 		"rules/cn_ip.srs":                            "/sing/geo/geoip/cn.srs",

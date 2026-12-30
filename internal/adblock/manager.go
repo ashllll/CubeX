@@ -114,7 +114,8 @@ type Manager struct {
 	blockedTotal  int
 	cachedRules   int
 	lastCheck     time.Time
-	mihomoAPI     string
+	mihomoAPI      string
+	secretProvider func() string
 	queryCount    int
 	blockedCount  int
 	startTime     time.Time
@@ -609,6 +610,16 @@ func (m *Manager) ClearRecords() {
 	m.records = make([]BlockedRecord, 0, 200)
 }
 
+// SetClashSecretProvider registers a dynamic provider for Mihomo API Bearer auth.
+func (m *Manager) SetClashSecretProvider(fn func() string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.secretProvider = fn
+	m.mu.Unlock()
+}
+
 // FetchLiveRuleCount queries Mihomo's /providers/rules to get the exact rule counts.
 func (m *Manager) FetchLiveRuleCount() int {
 	getCached := func() int {
@@ -617,7 +628,19 @@ func (m *Manager) FetchLiveRuleCount() int {
 		return m.cachedRules
 	}
 	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(m.mihomoAPI + "/providers/rules")
+	req, err := http.NewRequest(http.MethodGet, m.mihomoAPI+"/providers/rules", nil)
+	if err != nil {
+		return getCached()
+	}
+	m.mu.RLock()
+	sp := m.secretProvider
+	m.mu.RUnlock()
+	if sp != nil {
+		if sec := sp(); sec != "" {
+			req.Header.Set("Authorization", "Bearer "+sec)
+		}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return getCached()
 	}

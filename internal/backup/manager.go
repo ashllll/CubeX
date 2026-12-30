@@ -75,63 +75,16 @@ func (m *Manager) ExportDesensitizedBackup(version string) (*BackupData, error) 
 	if err != nil {
 		return nil, err
 	}
-	// Desensitize IR/State
 	if len(b.IR) > 0 {
-		var irMap map[string]any
-		if json.Unmarshal(b.IR, &irMap) == nil {
-			if subs, ok := irMap["subscriptions"].([]any); ok {
-				for _, s := range subs {
-					if sm, ok := s.(map[string]any); ok {
-						if u, ok := sm["url"].(string); ok && len(u) > 12 {
-							sm["url"] = u[:8] + "****************" + u[len(u)-4:]
-						}
-					}
-				}
-			}
-			if proxies, ok := irMap["proxies"].([]any); ok {
-				for _, p := range proxies {
-					if pm, ok := p.(map[string]any); ok {
-						if _, ok := pm["password"]; ok {
-							pm["password"] = "******"
-						}
-						if _, ok := pm["uuid"]; ok {
-							pm["uuid"] = "********-****-****-****-************"
-						}
-						if _, ok := pm["private_key"]; ok {
-							pm["private_key"] = "********************************************"
-						}
-					}
-				}
-			}
-			if maskedBytes, err := json.Marshal(irMap); err == nil {
-				b.IR = json.RawMessage(maskedBytes)
-				b.State = json.RawMessage(maskedBytes)
-			}
-		}
+		masked := desensitizeConfigFile("config.ir.json", b.IR)
+		b.IR = json.RawMessage(masked)
+		b.State = json.RawMessage(masked)
 	}
-	// Desensitize ROS Config
 	if len(b.ROSConfig) > 0 {
-		var rosMap map[string]any
-		if json.Unmarshal(b.ROSConfig, &rosMap) == nil {
-			if _, ok := rosMap["password"]; ok {
-				rosMap["password"] = "******"
-			}
-			if maskedBytes, err := json.Marshal(rosMap); err == nil {
-				b.ROSConfig = json.RawMessage(maskedBytes)
-			}
-		}
+		b.ROSConfig = json.RawMessage(desensitizeConfigFile("ros-config.json", b.ROSConfig))
 	}
-	// Desensitize Host Config
 	if len(b.HostConfig) > 0 {
-		var hostMap map[string]any
-		if json.Unmarshal(b.HostConfig, &hostMap) == nil {
-			if _, ok := hostMap["password"]; ok {
-				hostMap["password"] = "******"
-			}
-			if maskedBytes, err := json.Marshal(hostMap); err == nil {
-				b.HostConfig = json.RawMessage(maskedBytes)
-			}
-		}
+		b.HostConfig = json.RawMessage(desensitizeConfigFile("host-config.json", b.HostConfig))
 	}
 	return b, nil
 }
@@ -157,10 +110,26 @@ func (m *Manager) ImportBackup(b *BackupData) error {
 	if err := os.MkdirAll(dataDir, 0755); err != nil {
 		return fmt.Errorf("无法创建数据目录: %w", err)
 	}
-	// 1. Restore IR & State
+	// 1. Validate core payload schema and refuse desensitized masked sentinels before any disk writes.
 	corePayload := b.IR
 	if len(corePayload) == 0 {
 		corePayload = b.State
+	}
+	if _, err := DecodeBackupIR(corePayload); err != nil {
+		return fmt.Errorf("无效的备份配置结构: %w", err)
+	}
+	for label, raw := range map[string]json.RawMessage{
+		"config.ir.json":   corePayload,
+		"host-config.json": b.HostConfig,
+		"ros-config.json":  b.ROSConfig,
+		"devices.json":     b.Devices,
+	} {
+		if len(raw) == 0 {
+			continue
+		}
+		if fieldPath, masked := containsMaskedSentinel(raw); masked {
+			return fmt.Errorf("拒绝导入脱敏备份 %s: 检测到掩码占位符 (%s)", label, fieldPath)
+		}
 	}
 	if len(corePayload) > 0 {
 		for _, fn := range []string{"config.ir.json", "cubex-state.json", "state.json"} {

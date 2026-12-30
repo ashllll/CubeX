@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -146,54 +148,88 @@ func (sm *StateSnapshotManager) RestoreSnapshot(rawBytes []byte, reloadFn func()
 	if len(snap.IRData) == 0 {
 		return nil, fmt.Errorf("snapshot does not contain valid gateway IR configuration")
 	}
-	// Validate IR syntax
-	var irTest map[string]any
-	if err := json.Unmarshal(snap.IRData, &irTest); err != nil {
-		return nil, fmt.Errorf("corrupt IR payload in snapshot: %w", err)
+	// Verify SHA-256 checksum with ChecksumSHA256 zeroed before hashing (fail closed on missing/mismatch).
+	expectedChecksum := strings.TrimSpace(snap.ChecksumSHA256)
+	if expectedChecksum == "" {
+		return nil, fmt.Errorf("snapshot checksum is missing")
 	}
-	if err := os.MkdirAll(sm.dataDir, 0755); err != nil {
+	verifySnap := snap
+	verifySnap.ChecksumSHA256 = ""
+	verifyBytes, err := json.Marshal(&verifySnap)
+	if err != nil {
+		return nil, fmt.Errorf("failed to serialize snapshot for checksum verification: %w", err)
+	}
+	actualChecksum := sm.GenerateChecksum(verifyBytes)
+	if !strings.EqualFold(actualChecksum, expectedChecksum) {
+		return nil, fmt.Errorf("snapshot checksum mismatch: got %s, want %s", actualChecksum, expectedChecksum)
+	}
+	// Validate IR schema strictly (reject empty or unrelated JSON).
+	if _, err := DecodeBackupIR(snap.IRData); err != nil {
+		return nil, fmt.Errorf("corrupt or invalid IR payload in snapshot: %w", err)
+	}
+	if err := os.MkdirAll(sm.dataDir, 0700); err != nil {
 		return nil, fmt.Errorf("failed to prepare data directory: %w", err)
 	}
-	// POSIX atomic write for config.ir.json
-	irPath := filepath.Join(sm.dataDir, "config.ir.json")
-	tmpIR := irPath + ".restore.tmp"
-	bakIR := irPath + ".restore.bak"
-	if err := os.WriteFile(tmpIR, snap.IRData, 0644); err != nil {
-		return nil, fmt.Errorf("failed to write temporary IR file: %w", err)
+	type restoreEntry struct {
+		path    string
+		payload []byte
 	}
-	_ = os.Remove(bakIR)
-	_ = os.Rename(irPath, bakIR)
-	if err := os.Rename(tmpIR, irPath); err != nil {
-		_ = os.Rename(bakIR, irPath) // Rollback
-		return nil, fmt.Errorf("atomic rename failed for IR: %w", err)
+	entries := []restoreEntry{
+		{path: filepath.Join(sm.dataDir, "config.ir.json"), payload: snap.IRData},
 	}
-	// Restore Host Config if present
 	if len(snap.HostConfig) > 0 {
-		hostPath := filepath.Join(sm.dataDir, "host-config.json")
-		if err := schema.WriteFileAtomicSecure(hostPath, snap.HostConfig); err != nil {
-			return nil, fmt.Errorf("failed to restore host-config.json: %w", err)
-		}
+		entries = append(entries, restoreEntry{path: filepath.Join(sm.dataDir, "host-config.json"), payload: snap.HostConfig})
 	}
-	// Restore ROS Config if present
 	if len(snap.ROSConfig) > 0 {
-		rosPath := filepath.Join(sm.dataDir, "ros-config.json")
-		if err := schema.WriteFileAtomicSecure(rosPath, snap.ROSConfig); err != nil {
-			return nil, fmt.Errorf("failed to restore ros-config.json: %w", err)
-		}
+		entries = append(entries, restoreEntry{path: filepath.Join(sm.dataDir, "ros-config.json"), payload: snap.ROSConfig})
 	}
-	// Restore Devices if present
 	if len(snap.DevicePolicies) > 0 {
-		devPath := filepath.Join(sm.dataDir, "devices.json")
-		if err := schema.WriteFileAtomicSecure(devPath, snap.DevicePolicies); err != nil {
-			return nil, fmt.Errorf("failed to restore devices.json: %w", err)
+		entries = append(entries, restoreEntry{path: filepath.Join(sm.dataDir, "devices.json"), payload: snap.DevicePolicies})
+	}
+	// Capture prior file state for all-or-nothing rollback (including reloadFn failures).
+	type priorFile struct {
+		path   string
+		data   []byte
+		existed bool
+	}
+	priors := make([]priorFile, 0, len(entries))
+	rollbackAll := func() {
+		for i := len(priors) - 1; i >= 0; i-- {
+			p := priors[i]
+			if p.existed {
+				_ = schema.WriteFileAtomicSecure(p.path, p.data)
+			} else {
+				_ = os.Remove(p.path)
+			}
 		}
 	}
-	// Trigger live daemon re-indexing
+	for _, entry := range entries {
+		prev, readErr := os.ReadFile(entry.path)
+		if readErr == nil {
+			priors = append(priors, priorFile{path: entry.path, data: prev, existed: true})
+		} else if os.IsNotExist(readErr) {
+			priors = append(priors, priorFile{path: entry.path, existed: false})
+		} else {
+			rollbackAll()
+			return nil, fmt.Errorf("failed to back up existing %s: %w", filepath.Base(entry.path), readErr)
+		}
+		if err := schema.WriteFileAtomicSecure(entry.path, entry.payload); err != nil {
+			rollbackAll()
+			return nil, fmt.Errorf("failed to restore %s: %w", filepath.Base(entry.path), err)
+		}
+	}
+	// Trigger live daemon re-indexing; roll back all files and re-invoke reloadFn if reload fails.
 	if reloadFn != nil {
 		if err := reloadFn(); err != nil {
-			return nil, fmt.Errorf("snapshot files restored but daemon re-indexing returned error: %w", err)
+			rollbackAll()
+			if rbErr := reloadFn(); rbErr != nil {
+				log.Printf("[Backup] WARNING: post-rollback reloadFn failed after snapshot restore error: %v", rbErr)
+			}
+			return nil, fmt.Errorf("snapshot restore rolled back because daemon re-indexing failed: %w", err)
 		}
 	}
+	// Remove any legacy .restore.bak leftover if present.
+	_ = os.Remove(filepath.Join(sm.dataDir, "config.ir.json.restore.bak"))
 	return &SnapshotRestoreResult{
 		Success:            true,
 		Version:            snap.Version,

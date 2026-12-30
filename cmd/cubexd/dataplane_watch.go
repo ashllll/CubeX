@@ -88,11 +88,13 @@ func (s *Server) startDataplaneHealthLoop(ctx context.Context) {
 			tStart := time.Now()
 			activeEngine := s.engMgr.GetActiveEngine()
 			clashPort := 9090
+			clashSecret := ""
 			dnsPort := 53
 			if ir := s.engMgr.GetIR(); ir != nil {
 				if ir.Network.ClashAPIPort > 0 {
 					clashPort = ir.Network.ClashAPIPort
 				}
+				clashSecret = ir.Network.ClashSecret
 				if ir.Network.DNSPort > 0 {
 					dnsPort = ir.Network.DNSPort
 				}
@@ -100,11 +102,16 @@ func (s *Server) startDataplaneHealthLoop(ctx context.Context) {
 			// 1. Verify active core process alive & Clash API responsive
 			coreAlive := s.engMgr == nil || (s.engMgr.IsCoreReady() && s.engMgr.GetCurrentProcPID() > 0)
 			clashOK := false
-			if resp, err := httpClient.Get(fmt.Sprintf("http://127.0.0.1:%d/version", clashPort)); err == nil {
-				if resp.StatusCode == http.StatusOK {
-					clashOK = true
+			if req, reqErr := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/version", clashPort), nil); reqErr == nil {
+				if clashSecret != "" {
+					req.Header.Set("Authorization", "Bearer "+clashSecret)
 				}
-				netutil.DrainAndCloseBody(resp)
+				if resp, err := httpClient.Do(req); err == nil {
+					if resp.StatusCode == http.StatusOK {
+						clashOK = true
+					}
+					netutil.DrainAndCloseBody(resp)
+				}
 			}
 			// 2. Verify TUN interface UP on Linux when TUN mode is enabled
 			tunOK := probeTunInterfaceReady(s.engMgr)

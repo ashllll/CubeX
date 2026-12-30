@@ -87,10 +87,11 @@ func TestV1014_SubBatchAddSkipsFailedAndSingleSubDropGuardPreservesMeta(t *testi
 	engMgr := engine.NewManager(dir, ir)
 	guard := sub.NewAutoSyncGuard()
 	srv := &Server{
-		workDir:       dir,
-		engMgr:        engMgr,
-		autoSyncGuard: guard,
-		logBuffer:     NewRingLogBuffer(32),
+		workDir:                dir,
+		engMgr:                 engMgr,
+		autoSyncGuard:          guard,
+		logBuffer:              NewRingLogBuffer(32),
+		allowPrivateSubTargets: true,
 	}
 
 	// Test batch-add skips /bad and returns failed_items

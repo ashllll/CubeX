@@ -58,7 +58,7 @@ func TestSubWriteEndpointsReportPersistenceFailure(t *testing.T) {
 			if err := mgr.UpdateIRWithErr(ir); err != nil {
 				t.Fatal(err)
 			}
-			srv := &Server{workDir: workDir, engMgr: mgr, logBuffer: NewRingLogBuffer(50), stopCh: make(chan struct{})}
+			srv := &Server{workDir: workDir, engMgr: mgr, logBuffer: NewRingLogBuffer(50), stopCh: make(chan struct{}), allowPrivateSubTargets: true}
 			t.Cleanup(srv.Close)
 			srv.userOverrideMgr = compiler.NewUserOverrideManager(workDir)
 			srv.subSnapshots = sub.NewSnapshotStore(filepath.Join(store, "data"))

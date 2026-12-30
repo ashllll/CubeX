@@ -196,12 +196,13 @@ func TestV1023_GroupBandwidthTop3DeferResetAndSubColdStart(t *testing.T) {
 		defer engMgr.Stop()
 
 		srv := &Server{
-			workDir:      tmpDir,
-			engMgr:       engMgr,
-			logBuffer:    NewRingLogBuffer(20),
-			delayCache:   make(map[string]delayCacheEntry),
-			delaySFGroup: make(map[string]*delayFlightCall),
-			stopCh:       make(chan struct{}),
+			workDir:                tmpDir,
+			engMgr:                 engMgr,
+			logBuffer:              NewRingLogBuffer(20),
+			delayCache:             make(map[string]delayCacheEntry),
+			delaySFGroup:           make(map[string]*delayFlightCall),
+			stopCh:                 make(chan struct{}),
+			allowPrivateSubTargets: true,
 		}
 		defer srv.Close()
 

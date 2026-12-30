@@ -35,6 +35,13 @@ func NewStaleFlowKiller(clashAPIBase, secret string) *StaleFlowKiller {
 	}
 }
 
+// SetSecretProvider configures a dynamic provider for the Clash API Bearer secret.
+func (sfk *StaleFlowKiller) SetSecretProvider(fn func() string) {
+	if sfk != nil && sfk.api != nil {
+		sfk.api.SecretProvider = fn
+	}
+}
+
 func (sfk *StaleFlowKiller) deleteBatch(ctx context.Context, ids []string) int {
 	if len(ids) == 0 {
 		return 0

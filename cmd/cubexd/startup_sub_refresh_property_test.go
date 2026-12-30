@@ -46,7 +46,7 @@ func TestPropertyStartupRefreshGatesOnEnabledAndAutoUpdate(t *testing.T) {
 				Port: 8388, Cipher: "aes-128-gcm", Password: "x", SubID: fmt.Sprintf("s%d", i),
 			})
 		}
-		srv := &Server{engMgr: engine.NewManager(t.TempDir(), ir), logBuffer: NewRingLogBuffer(128)}
+		srv := &Server{engMgr: engine.NewManager(t.TempDir(), ir), logBuffer: NewRingLogBuffer(128), allowPrivateSubTargets: true}
 		srv.refreshStartupSubscriptions()
 
 		got := srv.engMgr.GetIR()

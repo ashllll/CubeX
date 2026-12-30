@@ -354,10 +354,12 @@ func (a *linuxLinkAdapter) Apply(ctx context.Context, req HostLinkRequest, deps 
 	var err error
 	if cfg.Host != "" {
 		client, err = deps.DialSSH(cfg)
-	}
-	if err != nil || cfg.Host == "" {
+		if err != nil {
+			return nil, fmt.Errorf("无法连接 Linux / 飞牛宿主机 SSH (%s): %w", cfg.Host, err)
+		}
+	} else {
 		if runtime.GOOS == "linux" {
-			// Fallback: apply directly on the local Linux host/container network namespace
+			// Local execution fallback is ONLY allowed when no remote host is configured.
 			for _, item := range commands {
 				out, runErr := exec.Command("sh", "-c", item.cmd).CombinedOutput()
 				if runErr != nil {
@@ -369,9 +371,6 @@ func (a *linuxLinkAdapter) Apply(ctx context.Context, req HostLinkRequest, deps 
 			res.Success = true
 			res.Logs = append(res.Logs, "Linux / 飞牛宿主防火墙转发与放行规则已校准生效。")
 			return res, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("无法连接 Linux / 飞牛宿主机 SSH (%s): %w", cfg.Host, err)
 		}
 		return nil, fmt.Errorf("请先在【宿主共生凭据】中填入 Linux / 飞牛宿主的 SSH 地址与凭据")
 	}

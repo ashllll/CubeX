@@ -199,10 +199,11 @@ func TestV1015_SubDiagnosticsPersistenceAndRollbackLifecycle(t *testing.T) {
 	engMgr := engine.NewManager(dir, ir)
 	snapStore := sub.NewSnapshotStore(layout.DataDir)
 	srv := &Server{
-		workDir:      dir,
-		engMgr:       engMgr,
-		subSnapshots: snapStore,
-		logBuffer:    NewRingLogBuffer(32),
+		workDir:                dir,
+		engMgr:                 engMgr,
+		subSnapshots:           snapStore,
+		logBuffer:              NewRingLogBuffer(32),
+		allowPrivateSubTargets: true,
 	}
 
 	// 1. Add initial v1 subscription (3 nodes)

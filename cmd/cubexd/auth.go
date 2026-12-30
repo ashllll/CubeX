@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -24,7 +25,17 @@ const (
 	consoleAuthCookieName = "cubex_session"
 	sessionTTL            = 7 * 24 * time.Hour
 	maxActiveSessions     = 64
+	consolePBKDF2Iters    = 100000
+	consolePBKDF2KeyLen   = 32
+	consolePBKDF2Prefix   = "pbkdf2-sha256$"
+	authMaxFailedAttempts = 5
+	authLockoutWindow     = 10 * time.Minute
 )
+
+type authAttemptRecord struct {
+	count   int
+	resetAt time.Time
+}
 
 type consoleAuthConfig struct {
 	Enabled      bool   `json:"enabled"`
@@ -44,6 +55,7 @@ type ConsoleAuthManager struct {
 	sessionFilePath string
 	cfg             consoleAuthConfig
 	sessions        map[string]time.Time
+	loginAttempts   map[string]*authAttemptRecord
 }
 
 // NewConsoleAuthManager initializes or loads persisted console lock state.
@@ -53,6 +65,7 @@ func NewConsoleAuthManager(workDir string) *ConsoleAuthManager {
 		filePath:        filepath.Join(dataDir, "console-auth.json"),
 		sessionFilePath: filepath.Join(dataDir, "console-sessions.json"),
 		sessions:        make(map[string]time.Time),
+		loginAttempts:   make(map[string]*authAttemptRecord),
 	}
 	mgr.load()
 	mgr.loadSessions()
@@ -124,8 +137,51 @@ func (m *ConsoleAuthManager) saveLocked() error {
 }
 
 func hashConsolePassword(salt, password string) string {
+	saltBytes, err := hex.DecodeString(salt)
+	if err != nil || len(saltBytes) == 0 {
+		saltBytes = []byte(salt)
+	}
+	dk, err := pbkdf2.Key(sha256.New, password, saltBytes, consolePBKDF2Iters, consolePBKDF2KeyLen)
+	if err != nil {
+		// Fallback should never happen with fixed SHA-256 params.
+		sum := sha256.Sum256([]byte(salt + ":" + password))
+		return hex.EncodeToString(sum[:])
+	}
+	return fmt.Sprintf("%s%d$%s", consolePBKDF2Prefix, consolePBKDF2Iters, hex.EncodeToString(dk))
+}
+
+func hashLegacySHA256Password(salt, password string) string {
 	sum := sha256.Sum256([]byte(salt + ":" + password))
 	return hex.EncodeToString(sum[:])
+}
+
+func verifyPasswordHash(salt, password, storedHash string) (ok bool, legacy bool) {
+	if storedHash == "" {
+		return false, false
+	}
+	if strings.HasPrefix(storedHash, consolePBKDF2Prefix) {
+		parts := strings.Split(storedHash, "$")
+		if len(parts) != 3 {
+			return false, false
+		}
+		var iters int
+		if _, err := fmt.Sscanf(parts[1], "%d", &iters); err != nil || iters < 1000 {
+			return false, false
+		}
+		saltBytes, err := hex.DecodeString(salt)
+		if err != nil || len(saltBytes) == 0 {
+			saltBytes = []byte(salt)
+		}
+		dk, err := pbkdf2.Key(sha256.New, password, saltBytes, iters, consolePBKDF2KeyLen)
+		if err != nil {
+			return false, false
+		}
+		candidate := hex.EncodeToString(dk)
+		return subtle.ConstantTimeCompare([]byte(candidate), []byte(parts[2])) == 1, false
+	}
+	// Backward-compatible verification for existing single-round SHA-256 hex hashes.
+	legacyCandidate := hashLegacySHA256Password(salt, password)
+	return subtle.ConstantTimeCompare([]byte(legacyCandidate), []byte(storedHash)) == 1, true
 }
 
 func randomHex(nBytes int) (string, error) {
@@ -143,7 +199,7 @@ func (m *ConsoleAuthManager) IsEnabled() bool {
 	return m.cfg.Enabled
 }
 
-// VerifyPassword checks password in constant time.
+// VerifyPassword checks password in constant time (supports PBKDF2-SHA256 and legacy SHA-256).
 func (m *ConsoleAuthManager) VerifyPassword(password string) bool {
 	password = strings.TrimSpace(password)
 	m.mu.RLock()
@@ -151,11 +207,84 @@ func (m *ConsoleAuthManager) VerifyPassword(password string) bool {
 	if !m.cfg.Enabled {
 		return true
 	}
-	if m.cfg.PasswordHash == "" {
-		return false
+	ok, _ := verifyPasswordHash(m.cfg.Salt, password, m.cfg.PasswordHash)
+	return ok
+}
+
+// VerifyPasswordAndUpgrade verifies the password and transparently upgrades legacy single-round
+// SHA-256 hashes to PBKDF2-SHA256 on successful login.
+func (m *ConsoleAuthManager) VerifyPasswordAndUpgrade(password string) bool {
+	password = strings.TrimSpace(password)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.cfg.Enabled {
+		return true
 	}
-	candidate := hashConsolePassword(m.cfg.Salt, password)
-	return subtle.ConstantTimeCompare([]byte(candidate), []byte(m.cfg.PasswordHash)) == 1
+	ok, isLegacy := verifyPasswordHash(m.cfg.Salt, password, m.cfg.PasswordHash)
+	if ok && isLegacy {
+		if salt, err := randomHex(16); err == nil {
+			m.cfg.Salt = salt
+			m.cfg.PasswordHash = hashConsolePassword(salt, password)
+			m.cfg.UpdatedAt = time.Now().Format(time.RFC3339)
+			_ = m.saveLocked()
+		}
+	}
+	return ok
+}
+
+func (m *ConsoleAuthManager) checkLoginRateLimit(ip string) (allowed bool, retryAfterSec int) {
+	if ip == "" {
+		ip = "unknown"
+	}
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.loginAttempts == nil {
+		m.loginAttempts = make(map[string]*authAttemptRecord)
+	}
+	if len(m.loginAttempts) > 1024 {
+		for k, rec := range m.loginAttempts {
+			if now.After(rec.resetAt) {
+				delete(m.loginAttempts, k)
+			}
+		}
+	}
+	rec, ok := m.loginAttempts[ip]
+	if !ok || now.After(rec.resetAt) {
+		return true, 0
+	}
+	if rec.count >= authMaxFailedAttempts {
+		rem := int(time.Until(rec.resetAt).Seconds())
+		if rem < 1 {
+			rem = 1
+		}
+		return false, rem
+	}
+	return true, 0
+}
+
+func (m *ConsoleAuthManager) recordLoginFailure(ip string) {
+	if ip == "" {
+		ip = "unknown"
+	}
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.loginAttempts == nil {
+		m.loginAttempts = make(map[string]*authAttemptRecord)
+	}
+	rec, ok := m.loginAttempts[ip]
+	if !ok || now.After(rec.resetAt) {
+		m.loginAttempts[ip] = &authAttemptRecord{count: 1, resetAt: now.Add(authLockoutWindow)}
+		return
+	}
+	rec.count++
+}
+
+func (m *ConsoleAuthManager) clearLoginFailures(ip string) {
+	m.mu.Lock()
+	delete(m.loginAttempts, ip)
+	m.mu.Unlock()
 }
 
 // SetPassword enables, updates, or disables console lock.
@@ -164,8 +293,7 @@ func (m *ConsoleAuthManager) SetPassword(currentPassword, newPassword string) er
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cfg.Enabled && m.cfg.PasswordHash != "" {
-		candidate := hashConsolePassword(m.cfg.Salt, currentPassword)
-		if subtle.ConstantTimeCompare([]byte(candidate), []byte(m.cfg.PasswordHash)) != 1 {
+		if ok, _ := verifyPasswordHash(m.cfg.Salt, currentPassword, m.cfg.PasswordHash); !ok {
 			return fmt.Errorf("当前控制台密码不正确")
 		}
 	}
@@ -272,7 +400,36 @@ func (m *ConsoleAuthManager) RevokeRequest(r *http.Request) {
 	m.mu.Unlock()
 }
 
-// isTrustedOrigin checks whether an Origin header belongs to localhost, a private RFC1918 LAN IP, or matches Host.
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	host := strings.TrimSpace(remoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil && h != "" {
+		host = h
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func authRemoteIP(r *http.Request) string {
+	host := strings.TrimSpace(r.RemoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil && h != "" {
+		return h
+	}
+	return host
+}
+
+func isHTTPSRequest(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if isLoopbackRemoteAddr(r.RemoteAddr) {
+		return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+	}
+	return false
+}
+
+// isTrustedOrigin checks whether an Origin header belongs to localhost, a private RFC1918 LAN IP,
+// .lan/.local, or an explicitly configured allowlist (CUBEX_ALLOWED_ORIGINS). It does NOT blindly
+// trust an arbitrary Origin that merely echoes an attacker-controlled Host header.
 func isTrustedOrigin(origin, reqHost string) bool {
 	if origin == "" {
 		return true
@@ -282,22 +439,29 @@ func isTrustedOrigin(origin, reqHost string) bool {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
+	originNorm := strings.ToLower(u.Scheme + "://" + u.Host)
+	if raw := strings.TrimSpace(os.Getenv("CUBEX_ALLOWED_ORIGINS")); raw != "" {
+		for _, item := range strings.Split(raw, ",") {
+			cand := strings.ToLower(strings.TrimRight(strings.TrimSpace(item), "/"))
+			if cand == "" {
+				continue
+			}
+			if cand == originNorm || cand == host {
+				return true
+			}
+		}
+	}
 	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
 		return true
-	}
-	if reqHost != "" {
-		rh := reqHost
-		if h, _, splitErr := net.SplitHostPort(reqHost); splitErr == nil {
-			rh = h
-		}
-		if strings.EqualFold(host, rh) {
-			return true
-		}
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
 	}
-	return strings.HasSuffix(host, ".lan") || strings.HasSuffix(host, ".local")
+	if strings.HasSuffix(host, ".lan") || strings.HasSuffix(host, ".local") {
+		return true
+	}
+	_ = reqHost
+	return false
 }
 
 func authMiddleware(authMgr *ConsoleAuthManager, next http.Handler) http.Handler {
@@ -350,6 +514,17 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"ok": true, "enabled": false})
 		return
 	}
+	clientIP := authRemoteIP(r)
+	if allowed, retrySec := s.authMgr.checkLoginRateLimit(clientIP); !allowed {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", retrySec))
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":    false,
+			"error": fmt.Sprintf("登录尝试过多，请 %d 秒后再试", retrySec),
+		})
+		return
+	}
 	var req struct {
 		Password string `json:"password"`
 	}
@@ -357,12 +532,14 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if !s.authMgr.VerifyPassword(req.Password) {
+	if !s.authMgr.VerifyPasswordAndUpgrade(req.Password) {
+		s.authMgr.recordLoginFailure(clientIP)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "控制台访问密码错误"})
 		return
 	}
+	s.authMgr.clearLoginFailures(clientIP)
 	token, err := s.authMgr.CreateSession()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -373,6 +550,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   isHTTPSRequest(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(sessionTTL.Seconds()),
 	})
@@ -392,6 +570,7 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   isHTTPSRequest(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 	})
@@ -399,12 +578,22 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodPost && r.Method != http.MethodPut {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	if s.authMgr == nil {
 		http.Error(w, "auth manager unavailable", http.StatusInternalServerError)
+		return
+	}
+	// Disallow unauthenticated remote LAN password bootstrap when auth is disabled.
+	if !s.authMgr.IsEnabled() && !isLoopbackRemoteAddr(r.RemoteAddr) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":    false,
+			"error": "首次设置控制台密码仅允许本机回环地址 (127.0.0.1 / ::1) 操作",
+		})
 		return
 	}
 	var req struct {
@@ -428,6 +617,7 @@ func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 				Value:    token,
 				Path:     "/",
 				HttpOnly: true,
+				Secure:   isHTTPSRequest(r),
 				SameSite: http.SameSiteLaxMode,
 				MaxAge:   int(sessionTTL.Seconds()),
 			})

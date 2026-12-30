@@ -104,25 +104,31 @@ func (m *UserOverrideManager) CompilePatch(primaryProxyGroup string) *CompiledOv
 			continue
 		}
 		target := r.Group
-		switch target {
-		case "DIRECT":
+		if target == "REJECT" {
+			patch.SingBoxPrependRules = append(patch.SingBoxPrependRules, map[string]any{
+				field:    []string{r.Pattern},
+				"action": "reject",
+				"method": "drop",
+			})
+			continue
+		}
+		if target == "DIRECT" {
 			target = "direct"
-		case "REJECT":
-			target = "block"
 		}
 		patch.SingBoxPrependRules = append(patch.SingBoxPrependRules, map[string]any{
 			field:      []string{r.Pattern},
 			"outbound": target,
 		})
 	}
-	// 1. 最高优：屏蔽规则 (REJECT / block)
+	// 1. 最高优：屏蔽规则 (REJECT / action:reject)
 	if len(spec.ForceRejectDomains) > 0 {
 		for _, d := range spec.ForceRejectDomains {
 			patch.MihomoPrependRules = append(patch.MihomoPrependRules, "DOMAIN-SUFFIX,"+d+",REJECT")
 		}
 		patch.SingBoxPrependRules = append(patch.SingBoxPrependRules, map[string]any{
 			"domain_suffix": spec.ForceRejectDomains,
-			"outbound":      "block",
+			"action":        "reject",
+			"method":        "drop",
 		})
 	}
 	proxySet := make(map[string]struct{}, len(spec.ForceProxyDomains))
@@ -197,6 +203,9 @@ func NormalizeForceGroupRules(raw []schema.ForceGroupRule) []schema.ForceGroupRu
 			continue
 		}
 		if pattern == "" {
+			if ShouldLogCompilerStat("ForceGroupRuleInvalidPattern", item.Type+"|"+item.Pattern) {
+				log.Printf("[UserOverrides] Dropped invalid force_group_rules pattern: type=%q pattern=%q group=%q", item.Type, item.Pattern, item.Group)
+			}
 			continue
 		}
 		key := ruleType + "|" + pattern

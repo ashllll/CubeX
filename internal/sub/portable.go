@@ -131,7 +131,7 @@ func (g *PortableAuthGuard) Snapshot() PortableExportConfig {
 	return g.cfg
 }
 
-// RotateToken 轮换随身导出高熵随机 Token 并立即作废旧令牌、清空历史失败计数。
+// RotateToken 轮换随身导出高熵随机 Token 并立即作废旧令牌、清空历史失败计数（先落盘再提交内存状态）。
 func (g *PortableAuthGuard) RotateToken() (PortableExportConfig, error) {
 	tok, err := generateCompactHighEntropyToken()
 	if err != nil {
@@ -139,25 +139,29 @@ func (g *PortableAuthGuard) RotateToken() (PortableExportConfig, error) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	prevCfg := g.cfg
 	now := time.Now().UTC()
 	if g.cfg.CreatedAt.IsZero() {
 		g.cfg.CreatedAt = now
 	}
 	g.cfg.Token = tok
 	g.cfg.RotatedAt = now
-	g.attempts = make(map[string]*failRecord, 64)
 	if err := g.saveLocked(); err != nil {
+		g.cfg = prevCfg
 		return PortableExportConfig{}, err
 	}
+	g.attempts = make(map[string]*failRecord, 64)
 	return g.cfg, nil
 }
 
-// SetEnabled 启用或停用随身导出总开关。
+// SetEnabled 启用或停用随身导出总开关（先落盘再提交内存状态）。
 func (g *PortableAuthGuard) SetEnabled(enabled bool) (PortableExportConfig, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	prevCfg := g.cfg
 	g.cfg.Enabled = enabled
 	if err := g.saveLocked(); err != nil {
+		g.cfg = prevCfg
 		return PortableExportConfig{}, err
 	}
 	return g.cfg, nil
@@ -172,7 +176,8 @@ func isTrustedProxyAddr(remoteAddr string) bool {
 	if ip == nil {
 		return false
 	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+	// Only trust loopback reverse proxies by default so arbitrary RFC1918 LAN peers cannot spoof X-Forwarded-For.
+	return ip.IsLoopback()
 }
 
 // extractClientIPForRateLimit 提取来源 IP；仅当直连来源为本地/私网受信任反代时才解析转发头，防止公网伪造 X-Forwarded-For 绕过限流。

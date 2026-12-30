@@ -76,7 +76,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		logLevel = ir.Meta.LogLevel
 	}
 	extCtrlHost := "0.0.0.0"
-	if slotActive {
+	if slotActive || strings.TrimSpace(net.ClashSecret) != "" || os.Getenv("CUBEX_LOCAL_CONTROLLER_ONLY") == "1" {
 		extCtrlHost = "127.0.0.1"
 	}
 	cfg := map[string]any{
@@ -1272,14 +1272,16 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	for _, d := range dnsPolicy.ForceRejectDomains {
 		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,REJECT", d))
 	}
-	if len(dnsPolicy.ForceProxyDomains) > 0 {
+	mergedOverrides := MergeOverrideDomainRules(dnsPolicy.ForceProxyDomains, dnsPolicy.ForceDirectDomains)
+	if len(mergedOverrides) > 0 {
 		proxyTarget := mihomoRuleTarget(policy.OverrideProxyTarget(validTargets))
-		for _, d := range dnsPolicy.ForceProxyDomains {
-			rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", d, proxyTarget))
+		for _, entry := range mergedOverrides {
+			if entry.IsProxy {
+				rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", entry.Domain, proxyTarget))
+			} else {
+				rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,DIRECT", entry.Domain))
+			}
 		}
-	}
-	for _, d := range dnsPolicy.ForceDirectDomains {
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,DIRECT", d))
 	}
 	// Domain Filter Whitelist (放行域名 / 优先直连放行，彻底消除误杀)
 	for _, d := range ir.AdBlockWhitelist {

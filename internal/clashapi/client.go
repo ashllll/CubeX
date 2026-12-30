@@ -61,9 +61,10 @@ type ProxiesResponse struct {
 
 // Client 统一封装 Mihomo / sing-box Clash REST API 访问，强制规范化 BaseURL 并统一超时与鉴权。
 type Client struct {
-	BaseURL    string
-	Secret     string
-	HTTPClient *http.Client
+	BaseURL        string
+	Secret         string
+	SecretProvider func() string
+	HTTPClient     *http.Client
 }
 
 // NewClient 创建规范化的 Clash API 客户端（自动补全缺少的 http:// scheme 并截断尾部斜杠）。
@@ -99,8 +100,12 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body []byt
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.Secret != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Secret)
+	secret := c.Secret
+	if c.SecretProvider != nil {
+		secret = c.SecretProvider()
+	}
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
 	}
 	return req, nil
 }

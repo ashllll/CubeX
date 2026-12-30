@@ -347,11 +347,22 @@ func (s *Server) inspectSingboxDeviceRules(jsonBytes []byte, cidr string, rep *d
 
 func (s *Server) inspectLiveDeviceConnections(targetIP string, rep *deviceVerifyReport) {
 	clashPort := 9090
-	if s.engMgr != nil && s.engMgr.GetIR() != nil && s.engMgr.GetIR().Network.ClashAPIPort > 0 {
-		clashPort = s.engMgr.GetIR().Network.ClashAPIPort
+	clashSecret := ""
+	if s.engMgr != nil && s.engMgr.GetIR() != nil {
+		if s.engMgr.GetIR().Network.ClashAPIPort > 0 {
+			clashPort = s.engMgr.GetIR().Network.ClashAPIPort
+		}
+		clashSecret = s.engMgr.GetIR().Network.ClashSecret
 	}
 	client := &http.Client{Timeout: 1200 * time.Millisecond}
-	resp, err := client.Get(fmt.Sprintf("%s/connections", config.ResolveClashAPIBase(clashPort)))
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/connections", config.ResolveClashAPIBase(clashPort)), nil)
+	if err != nil {
+		return
+	}
+	if clashSecret != "" {
+		req.Header.Set("Authorization", "Bearer "+clashSecret)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return
 	}

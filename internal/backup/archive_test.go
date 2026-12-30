@@ -58,12 +58,27 @@ func TestExportAndImportConfigTarGz_DesensitizedAndFiltered(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Core config files
+	// Core config files (including nested reality-opts and hysteria2 secrets)
 	irPayload := `{
 		"meta": {"active_engine": "mihomo", "proxy_mode": "rule"},
 		"network": {"clash_api_port": 9090, "clash_secret": "super-secret-token"},
 		"subscriptions": [{"id": "s1", "name": "Airport", "url": "https://sub.example.com/api/v1/client?token=mysecret99"}],
-		"proxies": [{"name": "HK-1", "type": "vless", "server": "hk.example.com", "port": 443, "uuid": "11111111-2222-3333-4444-555555555555", "password": "pw123"}]
+		"proxies": [{
+			"name": "HK-1",
+			"type": "vless",
+			"server": "hk.example.com",
+			"port": 443,
+			"uuid": "11111111-2222-3333-4444-555555555555",
+			"password": "pw123",
+			"raw_config": {
+				"obfs-password": "hy2-obfs-secret",
+				"auth-str": "hy2-auth-secret",
+				"reality-opts": {
+					"public-key": "reality-pubkey-secret",
+					"short-id": "deadbeef"
+				}
+			}
+		}]
 	}`
 	if err := os.WriteFile(filepath.Join(srcData, "config.ir.json"), []byte(irPayload), 0600); err != nil {
 		t.Fatal(err)
@@ -110,19 +125,34 @@ func TestExportAndImportConfigTarGz_DesensitizedAndFiltered(t *testing.T) {
 		}
 	}
 	irExported := exported["config.ir.json"]
-	if strings.Contains(irExported, "super-secret-token") || strings.Contains(irExported, "mysecret99") ||
-		strings.Contains(irExported, "11111111-2222-3333-4444-555555555555") || strings.Contains(irExported, "pw123") {
-		t.Fatalf("exported config.ir.json leaked unmasked secrets: %s", irExported)
+	for _, leaked := range []string{"super-secret-token", "mysecret99", "11111111-2222-3333-4444-555555555555", "pw123", "hy2-obfs-secret", "hy2-auth-secret", "reality-pubkey-secret", "deadbeef"} {
+		if strings.Contains(irExported, leaked) {
+			t.Fatalf("exported config.ir.json leaked unmasked secret %q: %s", leaked, irExported)
+		}
 	}
 
-	// Restore into a fresh destination directory
+	// Attempting to import a desensitized/masked archive MUST be refused (P1-2)
 	dstRoot := t.TempDir()
-	restored, err := ImportConfigTarGz(dstRoot, bytes.NewReader(archive.Bytes()), MaxBackupUploadBytes)
-	if err != nil {
-		t.Fatalf("ImportConfigTarGz failed: %v", err)
+	if _, err := ImportConfigTarGz(dstRoot, bytes.NewReader(archive.Bytes()), MaxBackupUploadBytes); err == nil {
+		t.Fatalf("expected ImportConfigTarGz to refuse masked desensitized export, got nil")
 	}
-	if len(restored) != 3 {
-		t.Fatalf("expected 3 restored items, got %v", restored)
+
+	// Clean unmasked archive imports successfully
+	cleanTar := buildTestTarGz(t, []struct {
+		name     string
+		typeflag byte
+		body     string
+		linkname string
+	}{
+		{name: "config.ir.json", body: irPayload},
+		{name: "user_overrides.json", body: `{"force_direct_domains":["internal.lan"]}`},
+	})
+	restored, err := ImportConfigTarGz(dstRoot, bytes.NewReader(cleanTar), MaxBackupUploadBytes)
+	if err != nil {
+		t.Fatalf("ImportConfigTarGz clean archive failed: %v", err)
+	}
+	if len(restored) != 2 {
+		t.Fatalf("expected 2 restored items, got %v", restored)
 	}
 	rawRestored, err := os.ReadFile(filepath.Join(dstRoot, "data", "user_overrides.json"))
 	if err != nil || !json.Valid(rawRestored) {

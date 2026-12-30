@@ -292,6 +292,7 @@ func TestUpgradeSingboxCore_PrecheckAndRestartRollback(t *testing.T) {
 
 	mgr.device.latestSingboxVerFn = func() (string, error) { return "v1.14.7", nil }
 	mgr.SetURLOptimizer(func(_ string) string { return srv.URL + "/sing-box.tar.gz" })
+	t.Setenv("CUBEX_ALLOW_UNVERIFIED_UPGRADE", "1")
 
 	// Case A: Existing etc/config.json fails new binary `check -c <cfg> -D <etcDir>` -> must block BEFORE replacing old binary!
 	if err := os.WriteFile(cfgPath, []byte(`{"note":"INVALID_FOR_v1.14.7"}`), 0644); err != nil {
@@ -372,6 +373,7 @@ func TestUpgradeMihomoCore_PrecheckAndRestartRollback(t *testing.T) {
 
 	mgr.device.latestMihomoVerFn = func() (string, error) { return "v1.19.35", nil }
 	mgr.SetURLOptimizer(func(_ string) string { return srv.URL + "/mihomo.gz" })
+	t.Setenv("CUBEX_ALLOW_UNVERIFIED_UPGRADE", "1")
 
 	// Case A: Invalid config.yaml rejected by `<tmpPath> -t -d <etcDir> -f <cfg>` before touching old binary
 	if err := os.WriteFile(cfgPath, []byte("mixed-port: 7890 # INVALID_FOR_v1.19.35\n"), 0644); err != nil {

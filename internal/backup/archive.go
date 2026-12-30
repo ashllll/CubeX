@@ -108,6 +108,34 @@ func ExportConfigTarGz(rootDir string, w io.Writer) error {
 	return nil
 }
 
+var sensitiveMaskKeys = map[string]bool{
+	"password":      true,
+	"uuid":          true,
+	"private_key":   true,
+	"private-key":   true,
+	"public_key":    true,
+	"public-key":    true,
+	"short_id":      true,
+	"short-id":      true,
+	"psk":           true,
+	"token":         true,
+	"auth":          true,
+	"auth_str":      true,
+	"auth-str":      true,
+	"obfs_password": true,
+	"obfs-password": true,
+	"obfs":          true,
+	"passwd":        true,
+	"pre-shared-key": true,
+	"pre_shared_key": true,
+	"secret":        true,
+	"api_key":       true,
+	"apikey":        true,
+	"clash_secret":  true,
+	"spider_x":      true,
+	"spider-x":      true,
+}
+
 func desensitizeConfigFile(name string, raw []byte) []byte {
 	switch name {
 	case "config.ir.json":
@@ -137,10 +165,7 @@ func desensitizeConfigFile(name string, raw []byte) []byte {
 				if !ok {
 					continue
 				}
-				maskStringKeys(pm, "password", "uuid", "private_key", "psk", "token")
-				if rawCfg, ok := pm["raw_config"].(map[string]any); ok {
-					maskStringKeys(rawCfg, "password", "uuid", "private_key", "private-key", "psk", "token", "auth")
-				}
+				maskSensitiveRecursive(pm)
 			}
 		}
 		if out, err := json.MarshalIndent(irMap, "", "  "); err == nil {
@@ -151,7 +176,7 @@ func desensitizeConfigFile(name string, raw []byte) []byte {
 		if json.Unmarshal(raw, &cfgMap) != nil {
 			return raw
 		}
-		maskStringKeys(cfgMap, "password", "private_key", "private-key", "token", "secret", "api_key", "apiKey")
+		maskSensitiveRecursive(cfgMap)
 		if out, err := json.MarshalIndent(cfgMap, "", "  "); err == nil {
 			return out
 		}
@@ -159,14 +184,68 @@ func desensitizeConfigFile(name string, raw []byte) []byte {
 	return raw
 }
 
-func maskStringKeys(m map[string]any, keys ...string) {
-	for _, k := range keys {
-		if v, exists := m[k]; exists {
-			if s, ok := v.(string); ok && s != "" {
-				m[k] = "******"
+func maskSensitiveRecursive(v any) {
+	switch node := v.(type) {
+	case map[string]any:
+		for k, val := range node {
+			lowKey := strings.ToLower(strings.TrimSpace(k))
+			if sensitiveMaskKeys[lowKey] {
+				if s, ok := val.(string); ok && s != "" {
+					node[k] = "******"
+					continue
+				}
+			}
+			maskSensitiveRecursive(val)
+		}
+	case []any:
+		for _, item := range node {
+			maskSensitiveRecursive(item)
+		}
+	}
+}
+
+func isMaskedSentinelString(s string) bool {
+	if s == "******" || s == "********-****-****-****-************" || strings.Contains(s, "****************") {
+		return true
+	}
+	return false
+}
+
+// containsMaskedSentinel recursively checks a JSON payload for desensitization mask sentinels
+// so a redacted share-export can never overwrite live credentials on import.
+func containsMaskedSentinel(payload []byte) (string, bool) {
+	var root any
+	if err := json.Unmarshal(payload, &root); err != nil {
+		return "", false
+	}
+	return findMaskedSentinel(root, "")
+}
+
+func findMaskedSentinel(v any, curPath string) (string, bool) {
+	switch node := v.(type) {
+	case string:
+		if isMaskedSentinelString(node) {
+			return curPath, true
+		}
+	case map[string]any:
+		for k, val := range node {
+			next := k
+			if curPath != "" {
+				next = curPath + "." + k
+			}
+			if p, found := findMaskedSentinel(val, next); found {
+				return p, true
+			}
+		}
+	case []any:
+		for i, item := range node {
+			next := fmt.Sprintf("%s[%d]", curPath, i)
+			if p, found := findMaskedSentinel(item, next); found {
+				return p, true
 			}
 		}
 	}
+	return "", false
 }
 
 // validateArchiveEntryName ensures the tar header name is strictly safe against path traversal,
@@ -288,6 +367,9 @@ func ImportConfigTarGz(rootDir string, r io.Reader, maxCompressedBytes int64) ([
 			if _, err := DecodeBackupIR(payload); err != nil {
 				return nil, fmt.Errorf("invalid config.ir.json schema: %w", err)
 			}
+		}
+		if fieldPath, masked := containsMaskedSentinel(payload); masked {
+			return nil, fmt.Errorf("refusing to import desensitized backup %s: masked credential sentinel detected at %s", targetName, fieldPath)
 		}
 		staged[targetName] = payload
 	}

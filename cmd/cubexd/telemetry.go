@@ -91,8 +91,8 @@ func (s *Server) handleDiagnosticsHeal(w http.ResponseWriter, r *http.Request) {
 	}
 	msg := "全链路极速自愈完成！"
 	if s.diagEngine != nil {
-		clashBase, _ := s.resolveClashAPIBaseAndSecret()
-		if res, err := s.diagEngine.TriggerFastSelfHealWithClashBase(clashBase); err == nil {
+		clashBase, clashSecret := s.resolveClashAPIBaseAndSecret()
+		if res, err := s.diagEngine.TriggerFastSelfHealWithAuth(clashBase, clashSecret); err == nil {
 			msg = res
 		}
 	}
@@ -948,22 +948,30 @@ func (s *Server) handleHealthRadar(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) GetTelemetry() (map[string]any, error) {
 	memMB, coreMem, _ := s.getLiveMemoryMetrics()
-	clashBase, _ := s.resolveClashAPIBaseAndSecret()
+	clashBase, clashSecret := s.resolveClashAPIBaseAndSecret()
 	connCount := 0
 	var uploadTotal, downloadTotal int64 = 0, 0
-	resp, err := s.httpClient.Get(clashBase + "/connections")
-	if err == nil && resp.StatusCode == http.StatusOK {
-		var connResp struct {
-			DownloadTotal int64      `json:"downloadTotal"`
-			UploadTotal   int64      `json:"uploadTotal"`
-			Connections   []struct{} `json:"connections"`
+	req, reqErr := http.NewRequest(http.MethodGet, clashBase+"/connections", nil)
+	if reqErr == nil {
+		if clashSecret != "" {
+			req.Header.Set("Authorization", "Bearer "+clashSecret)
 		}
-		if json.NewDecoder(resp.Body).Decode(&connResp) == nil {
-			connCount = len(connResp.Connections)
-			downloadTotal = connResp.DownloadTotal
-			uploadTotal = connResp.UploadTotal
+		resp, err := s.httpClient.Do(req)
+		if err == nil {
+			if resp.StatusCode == http.StatusOK {
+				var connResp struct {
+					DownloadTotal int64      `json:"downloadTotal"`
+					UploadTotal   int64      `json:"uploadTotal"`
+					Connections   []struct{} `json:"connections"`
+				}
+				if json.NewDecoder(resp.Body).Decode(&connResp) == nil {
+					connCount = len(connResp.Connections)
+					downloadTotal = connResp.DownloadTotal
+					uploadTotal = connResp.UploadTotal
+				}
+			}
+			netutil.DrainAndCloseBody(resp)
 		}
-		netutil.DrainAndCloseBody(resp)
 	}
 	monthOut, _ := s.recordTrafficSample(uploadTotal, downloadTotal)
 	monthGB := float64(monthOut) / (1024 * 1024 * 1024)

@@ -12,7 +12,9 @@ import (
 
 	"compress/gzip"
 
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 
 	"encoding/json"
 
@@ -498,10 +500,19 @@ func (m *deviceRuntime) UpgradePanel(force bool, restartFn func() error) (string
 	_ = os.Chmod(tmpPath, 0755)
 	// Verify new binary by executing quick version test if possible
 	if runtime.GOOS != "windows" {
-		if out, err := exec.Command(tmpPath, "-help").CombinedOutput(); err != nil && len(out) == 0 {
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		out, err := exec.CommandContext(probeCtx, tmpPath, "-help").CombinedOutput()
+		probeCancel()
+		if err != nil && len(out) == 0 {
 			_ = os.Remove(tmpPath)
 			return "", fmt.Errorf("downloaded binary verification failed: %w", err)
 		}
+	}
+	// Verify SHA-256 against official direct GitHub SHA256SUMS (never trust mirror-supplied checksums).
+	directManifestURL := fmt.Sprintf("https://github.com/zyeyefyass/CubeX/releases/download/%s/SHA256SUMS", effectiveTag)
+	if err := verifyAssetSHA256FromDirectManifest(directManifestURL, assetName, tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("panel binary checksum verification failed: %w", err)
 	}
 	// Backup current binary
 	_ = os.Remove(backupPath)
@@ -700,6 +711,12 @@ func (m *deviceRuntime) UpgradeMihomoCore(restartFn func() error) (string, error
 	if err := m.downloadAndDecompress(downloadURL, tmpPath); err != nil {
 		return "", fmt.Errorf("download failed: %w", err)
 	}
+	// Verify SHA-256 against official direct GitHub SHA256SUMS when available (never trust mirrors).
+	mihomoManifestURL := fmt.Sprintf("https://github.com/MetaCubeX/mihomo/releases/download/%s/SHA256SUMS", latestTag)
+	if err := verifyAssetSHA256FromDirectManifest(mihomoManifestURL, assetName, tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("mihomo binary checksum verification failed: %w", err)
+	}
 	if err := validateDownloadedCoreBinary(tmpPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("downloaded binary verification failed: %w", err)
@@ -778,6 +795,7 @@ func (m *deviceRuntime) UpgradeSingboxCore(restartFn func() error) (string, erro
 	assetMusl := fmt.Sprintf("sing-box-%s-linux-%s-musl.tar.gz", verNum, targetArch)
 	downloadURL := m.optimizeURL(fmt.Sprintf("https://github.com/SagerNet/sing-box/releases/download/%s/%s", latestTag, assetMusl))
 	singboxPath, tmpPath, backupPath := m.coreUpgradePaths("sing-box")
+	var chosenSBAsset string
 	if err := m.downloadAndExtractTarGz(downloadURL, "sing-box", tmpPath); err != nil {
 		// Fallback to standard build
 		assetStd := fmt.Sprintf("sing-box-%s-linux-%s.tar.gz", verNum, targetArch)
@@ -785,6 +803,14 @@ func (m *deviceRuntime) UpgradeSingboxCore(restartFn func() error) (string, erro
 		if err2 := m.downloadAndExtractTarGz(downloadURL2, "sing-box", tmpPath); err2 != nil {
 			return "", fmt.Errorf("download sing-box failed: %w (fallback: %v)", err, err2)
 		}
+		chosenSBAsset = assetStd
+	} else {
+		chosenSBAsset = assetMusl
+	}
+	sbManifestURL := fmt.Sprintf("https://github.com/SagerNet/sing-box/releases/download/%s/SHA256SUMS", latestTag)
+	if err := verifyAssetSHA256FromDirectManifest(sbManifestURL, chosenSBAsset, tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("sing-box binary checksum verification failed: %w", err)
 	}
 	if err := validateDownloadedCoreBinary(tmpPath); err != nil {
 		_ = os.Remove(tmpPath)
@@ -1314,7 +1340,7 @@ func fetchGitHubLatestTagWithProxy(repo, proxyURLStr string) (string, error) {
 	if err == nil {
 		tr := &http.Transport{
 			Proxy:             http.ProxyURL(proxyURL),
-			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: allowInsecureTLSFromEnv()},
 			DisableKeepAlives: true,
 		}
 		defer tr.CloseIdleConnections()
@@ -1992,7 +2018,7 @@ func (m *deviceRuntime) downloadFileContext(ctx context.Context, rawURL, destPat
 		if pErr == nil {
 			tr := &http.Transport{
 				Proxy:             http.ProxyURL(proxyURL),
-				TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+				TLSClientConfig:   &tls.Config{InsecureSkipVerify: allowInsecureTLSFromEnv()},
 				DisableKeepAlives: true,
 			}
 			defer tr.CloseIdleConnections()
@@ -2083,6 +2109,105 @@ func resolveActiveCubexTunIface() string {
 	return fallback
 }
 
+func allowInsecureTLSFromEnv() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("CUBEX_INSECURE_TLS")))
+	return v == "1" || v == "true"
+}
+
+func allowUnverifiedUpgradeFromEnv() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("CUBEX_ALLOW_UNVERIFIED_UPGRADE")))
+	return v == "1" || v == "true"
+}
+
+// verifyAssetSHA256FromDirectManifest fetches SHA256SUMS strictly from an official direct HTTPS GitHub URL
+// (never from third-party mirrors). Fails closed when the manifest is missing, unreachable, non-200,
+// non-GitHub, or omits assetName unless CUBEX_ALLOW_UNVERIFIED_UPGRADE=1 is explicitly set.
+// A SHA-256 mismatch ALWAYS fails closed regardless of CUBEX_ALLOW_UNVERIFIED_UPGRADE.
+func verifyAssetSHA256FromDirectManifest(manifestURL, assetName, filePath string) error {
+	failOrOptOut := func(reason string) error {
+		if allowUnverifiedUpgradeFromEnv() {
+			log.Printf("[Upgrade] WARNING: CUBEX_ALLOW_UNVERIFIED_UPGRADE=1 bypassing checksum gate for %s: %s", assetName, reason)
+			return nil
+		}
+		return fmt.Errorf("checksum verification failed for %s: %s (set CUBEX_ALLOW_UNVERIFIED_UPGRADE=1 to override)", assetName, reason)
+	}
+	parsed, err := url.Parse(manifestURL)
+	if err != nil || parsed.Scheme != "https" {
+		return failOrOptOut("manifest URL must use HTTPS")
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host != "github.com" && !strings.HasSuffix(host, ".githubusercontent.com") {
+		return failOrOptOut(fmt.Sprintf("refusing checksum manifest on non-GitHub host %q", host))
+	}
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: false},
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
+	if err != nil {
+		return failOrOptOut(fmt.Sprintf("cannot build manifest request: %v", err))
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return failOrOptOut(fmt.Sprintf("direct GitHub SHA256SUMS unavailable: %v", err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return failOrOptOut(fmt.Sprintf("direct GitHub SHA256SUMS returned HTTP %d", resp.StatusCode))
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if err != nil {
+		return failOrOptOut(fmt.Sprintf("failed reading direct GitHub SHA256SUMS: %v", err))
+	}
+	expected := lookupSHA256InManifest(string(body), assetName)
+	if expected == "" {
+		return failOrOptOut(fmt.Sprintf("asset %s not listed in direct GitHub SHA256SUMS", assetName))
+	}
+	actual, err := computeFileSHA256Hex(filePath)
+	if err != nil {
+		return fmt.Errorf("hash %s failed: %w", filePath, err)
+	}
+	if !strings.EqualFold(actual, expected) {
+		return fmt.Errorf("SHA-256 mismatch for %s: got %s, want %s", assetName, actual, expected)
+	}
+	log.Printf("[Upgrade] Verified SHA-256 for %s against official GitHub SHA256SUMS", assetName)
+	return nil
+}
+
+func lookupSHA256InManifest(manifest, assetName string) string {
+	for _, line := range strings.Split(manifest, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 {
+			continue
+		}
+		name := strings.TrimPrefix(fields[1], "*")
+		if name == assetName || path.Base(name) == assetName {
+			h := strings.ToLower(fields[0])
+			if len(h) == 64 {
+				return h
+			}
+		}
+	}
+	return ""
+}
+
+func computeFileSHA256Hex(filePath string) (string, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 func (m *deviceRuntime) downloadAndDecompress(rawURL, destPath string) error {
 	if runtime.GOOS == "linux" {
 		// 兼容 Make-Before-Break 双槽 TUN 命名 (cubex-tun / cubex-tun-a / cubex-tun-b)，不盲目写死 cubex-tun
@@ -2101,7 +2226,7 @@ func (m *deviceRuntime) downloadAndDecompress(rawURL, destPath string) error {
 		if proxyURL, pErr := url.Parse(m.resolveMixedProxyURL()); pErr == nil {
 			tr := &http.Transport{
 				Proxy:             http.ProxyURL(proxyURL),
-				TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+				TLSClientConfig:   &tls.Config{InsecureSkipVerify: allowInsecureTLSFromEnv()},
 				DisableKeepAlives: true,
 			}
 			defer tr.CloseIdleConnections()
@@ -2116,16 +2241,21 @@ func (m *deviceRuntime) downloadAndDecompress(rawURL, destPath string) error {
 					if pResp.StatusCode != http.StatusOK {
 						_ = pResp.Body.Close()
 					} else if gzReader, err := gzip.NewReader(pResp.Body); err == nil {
-						outFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+						tmpFile := destPath + ".dl_tmp"
+						outFile, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
 						if err == nil {
 							written, copyErr := io.Copy(outFile, gzReader)
 							outFile.Close()
 							gzReader.Close()
 							pResp.Body.Close()
 							if copyErr == nil && written >= minBytes {
-								log.Printf("[ROS] Successfully downloaded Mihomo core via local proxy (%d bytes)", written)
-								return nil
+								if renErr := os.Rename(tmpFile, destPath); renErr == nil {
+									_ = os.Chmod(destPath, 0755)
+									log.Printf("[ROS] Successfully downloaded Mihomo core via local proxy (%d bytes)", written)
+									return nil
+								}
 							}
+							_ = os.Remove(tmpFile)
 						} else {
 							gzReader.Close()
 							pResp.Body.Close()
@@ -2174,11 +2304,12 @@ func (m *deviceRuntime) downloadAndDecompress(rawURL, destPath string) error {
 			log.Printf("[ROS] %v", lastErr)
 			continue
 		}
-		outFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+		tmpFile := destPath + ".dl_tmp"
+		outFile, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
 		if err != nil {
 			gzReader.Close()
 			resp.Body.Close()
-			return fmt.Errorf("create dest file %s failed: %w", destPath, err)
+			return fmt.Errorf("create tmp file %s failed: %w", tmpFile, err)
 		}
 		written, copyErr := io.Copy(outFile, gzReader)
 		outFile.Close()
@@ -2186,16 +2317,21 @@ func (m *deviceRuntime) downloadAndDecompress(rawURL, destPath string) error {
 		resp.Body.Close()
 		if copyErr != nil {
 			lastErr = copyErr
-			_ = os.Remove(destPath)
+			_ = os.Remove(tmpFile)
 			log.Printf("[ROS] Decompress write failed: %v", copyErr)
 			continue
 		}
 		if written < minBytes { // Mihomo core is >10MB in production
-			_ = os.Remove(destPath)
+			_ = os.Remove(tmpFile)
 			lastErr = fmt.Errorf("decompressed size too small (%d bytes)", written)
 			log.Printf("[ROS] %v", lastErr)
 			continue
 		}
+		if err := os.Rename(tmpFile, destPath); err != nil {
+			_ = os.Remove(tmpFile)
+			return fmt.Errorf("atomic rename to %s failed: %w", destPath, err)
+		}
+		_ = os.Chmod(destPath, 0755)
 		log.Printf("[ROS] Successfully downloaded and decompressed %d bytes to %s", written, destPath)
 		return nil
 	}
@@ -2209,7 +2345,7 @@ func (m *deviceRuntime) downloadAndExtractTarGz(rawURL, targetBinaryName, destPa
 		if proxyURL, pErr := url.Parse(m.resolveMixedProxyURL()); pErr == nil {
 			tr := &http.Transport{
 				Proxy:             http.ProxyURL(proxyURL),
-				TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+				TLSClientConfig:   &tls.Config{InsecureSkipVerify: allowInsecureTLSFromEnv()},
 				DisableKeepAlives: true,
 			}
 			defer tr.CloseIdleConnections()
@@ -2236,12 +2372,20 @@ func (m *deviceRuntime) downloadAndExtractTarGz(rawURL, targetBinaryName, destPa
 							}
 							cleanName := path.Base(strings.ReplaceAll(header.Name, "\\", "/"))
 							if (cleanName == targetBinaryName || cleanName == targetBinaryName+".exe") && (header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA) {
-								out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+								tmpFile := destPath + ".dl_tmp"
+								out, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
 								if err == nil {
 									_, err = io.Copy(out, tarReader)
 									out.Close()
 									if err == nil {
-										found = true
+										if renErr := os.Rename(tmpFile, destPath); renErr == nil {
+											_ = os.Chmod(destPath, 0755)
+											found = true
+										} else {
+											_ = os.Remove(tmpFile)
+										}
+									} else {
+										_ = os.Remove(tmpFile)
 									}
 								}
 								break
@@ -2305,18 +2449,25 @@ func (m *deviceRuntime) downloadAndExtractTarGz(rawURL, targetBinaryName, destPa
 			}
 			base := path.Base(strings.ReplaceAll(header.Name, "\\", "/"))
 			if (base == targetBinaryName || base == targetBinaryName+".exe") && (header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA) {
-				outFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+				tmpFile := destPath + ".dl_tmp"
+				outFile, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
 				if err != nil {
-					lastErr = fmt.Errorf("cannot create destination: %w", err)
+					lastErr = fmt.Errorf("cannot create temp destination: %w", err)
 					break
 				}
 				_, copyErr := io.Copy(outFile, tarReader)
 				outFile.Close()
 				if copyErr != nil {
 					lastErr = fmt.Errorf("copy failed: %w", copyErr)
-					_ = os.Remove(destPath)
+					_ = os.Remove(tmpFile)
 					break
 				}
+				if renErr := os.Rename(tmpFile, destPath); renErr != nil {
+					lastErr = fmt.Errorf("atomic rename failed: %w", renErr)
+					_ = os.Remove(tmpFile)
+					break
+				}
+				_ = os.Chmod(destPath, 0755)
 				found = true
 				break
 			}
@@ -2745,7 +2896,7 @@ var allGeoRuleDefs = func() []ruleItemDef {
 	specs := [...]compactRuleSpec{
 		{6, 0, 0, 0, 0, "Mihomo 高性能 GeoIP 数据库 (geoip.metadb)", "geoip.metadb", "", "全球 IP 归属地高精度数据库 (MaxMind 格式，Mihomo 专享)"},
 		{6, 0, 0, 0, 1, "官方全量 GeoSite 域名分类库 (geosite.dat)", "geosite.dat", "", "全量分类域名数据库，包含国内外各大服务与 CDN 顶级标识"},
-		{6, 2, 2, 0, 0, "官方全量 GeoIP 数据库 (GeoIP.dat)", "geoip.dat", "GeoIP.dat", "全量全球 IP 数据库 (MaxMind MMDB 兼容格式)"},
+		{6, 2, 2, 0, 0, "官方全量 GeoIP 数据库 (geoip.dat)", "geoip.dat", "geoip.dat", "全量全球 IP 数据库 (MaxMind MMDB 兼容格式)"},
 		{7, 2, 0, 1, 2, "217heidai Mihomo 专享去广告规则 (ads_domain.mrs)", "adblockmihomo.mrs", "rules/ads_domain.mrs", "Mihomo 专用 MRS 格式 217heidai 全网去广告与恶意追踪过滤"},
 		{7, 1, 1, 1, 2, "217heidai sing-box 专享去广告规则 (adblocksingbox.srs)", "adblocksingbox.srs", "", "sing-box 1.14+ 专用 SRS 格式 217heidai 全网去广告过滤"},
 		{0, 1, 0, 2, 3, "局域网与私网保留域名规则集 (private.mrs)", "private.mrs", "", "局域网保留域名、本地私有域及 mDNS 直连直出"},
@@ -2955,9 +3106,9 @@ func (m *deviceRuntime) readLocalGeoSnapshot() localGeoSnapshot {
 			newestMod = t
 		}
 	}
-	// 1. Inspect GeoIP files (GeoIP.dat / geoip.metadb / Country.mmdb)
+	// 1. Inspect GeoIP files (geoip.dat / GeoIP.dat / geoip.metadb / Country.mmdb)
 	var newestGeoIP time.Time
-	for _, name := range []string{"GeoIP.dat", "geoip.metadb", "Country.mmdb"} {
+	for _, name := range []string{"geoip.dat", "GeoIP.dat", "geoip.metadb", "Country.mmdb"} {
 		if fi, err := os.Stat(filepath.Join(etcDir, name)); err == nil && !fi.IsDir() && fi.Size() > 0 {
 			trackNewest(fi.ModTime())
 			if newestGeoIP.IsZero() || fi.ModTime().After(newestGeoIP) {
@@ -3254,10 +3405,18 @@ func (m *deviceRuntime) executeGeoDataUpdateLocked(ctx context.Context, reloadCo
 	res.TotalRules = totalRules
 	res.Version = ruleVer
 	res.Logs = append(res.Logs, fmt.Sprintf("📡 连线 217heidai 权威规则源成功 (版本: %s, 规则总计: %d 条)", ruleVer, totalRules))
-	// Step 2: Download queue
+	// Step 2: Download and stage ALL files first before swapping any live rule file.
 	type downloadJob struct {
 		def  ruleItemDef
 		dest string
+	}
+	type stagedFile struct {
+		def     ruleItemDef
+		dest    string
+		tmpPath string
+		bakPath string
+		hadPrev bool
+		size    int64
 	}
 	jobs := make(chan downloadJob, len(allGeoRuleDefs))
 	for _, def := range allGeoRuleDefs {
@@ -3269,7 +3428,8 @@ func (m *deviceRuntime) executeGeoDataUpdateLocked(ctx context.Context, reloadCo
 	close(jobs)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	successCount := 0
+	staged := make([]stagedFile, 0, len(allGeoRuleDefs))
+	failedCount := 0
 	workerCount := 5
 	for w := 0; w < workerCount; w++ {
 		wg.Add(1)
@@ -3278,6 +3438,7 @@ func (m *deviceRuntime) executeGeoDataUpdateLocked(ctx context.Context, reloadCo
 			for job := range jobs {
 				if ctx.Err() != nil {
 					mu.Lock()
+					failedCount++
 					res.Logs = append(res.Logs, fmt.Sprintf("⚠️ %s 同步中止: 总体更新超时", job.def.Name))
 					mu.Unlock()
 					continue
@@ -3286,55 +3447,147 @@ func (m *deviceRuntime) executeGeoDataUpdateLocked(ctx context.Context, reloadCo
 				targetURL := m.optimizeURL(job.def.URL)
 				if err := m.downloadFileContext(ctx, targetURL, tmpPath); err != nil {
 					mu.Lock()
+					failedCount++
 					res.Logs = append(res.Logs, fmt.Sprintf("⚠️ %s 同步失败: %v", job.def.Name, err))
 					mu.Unlock()
 					_ = os.Remove(tmpPath)
 					continue
 				}
-				_ = os.Rename(tmpPath, job.dest)
-				fi, statErr := os.Stat(job.dest)
-				sizeStr := ""
-				if statErr == nil {
-					sizeStr = formatBytes(fi.Size())
+				fi, vErr := validateStagedGeoFile(tmpPath)
+				if vErr != nil {
+					mu.Lock()
+					failedCount++
+					res.Logs = append(res.Logs, fmt.Sprintf("⚠️ %s 校验失败: %v", job.def.Name, vErr))
+					mu.Unlock()
+					_ = os.Remove(tmpPath)
+					continue
 				}
 				mu.Lock()
-				successCount++
-				res.Logs = append(res.Logs, fmt.Sprintf("✅ %s (%s) 已同步", job.def.Name, sizeStr))
+				staged = append(staged, stagedFile{
+					def:     job.def,
+					dest:    job.dest,
+					tmpPath: tmpPath,
+					size:    fi.Size(),
+				})
 				mu.Unlock()
 			}
 		})
 	}
 	wg.Wait()
 	nowStr := time.Now().Format("2006-01-02 15:04:05")
-	res.FilesUpdated = successCount
 	res.UpdatedAt = nowStr
-	if successCount > 0 {
-		if ruleVer == "" || ruleVer == "--" {
-			ruleVer = time.Now().Format("20060102")
-			res.Version = ruleVer
-		}
-		meta := RulesMeta{
-			TotalRules: totalRules,
-			Version:    ruleVer,
-			UpdatedAt:  nowStr,
-			RecentLogs: res.Logs,
-		}
-		if metaBytes, err := json.MarshalIndent(meta, "", "  "); err == nil {
-			_ = config.WriteFileAtomic(filepath.Join(etcDir, "rules_meta.json"), metaBytes, 0644)
-		}
-		res.Success = true
-		if reloadCoreFn != nil {
-			if err := reloadCoreFn(); err != nil {
-				res.Logs = append(res.Logs, fmt.Sprintf("⚠️ 路由内核热重载提示: %v", err))
-			} else {
-				res.Logs = append(res.Logs, "✨ 路由内核已热重载最新 Geo 数据库与 217heidai 规则体系！")
-			}
-		}
-	} else {
+	if len(staged) == 0 {
+		res.FilesUpdated = 0
 		return res, fmt.Errorf("所有规则数据包下载均未成功，请检查外网连接或代理节点状态")
 	}
+	if failedCount > 0 {
+		for _, sf := range staged {
+			_ = os.Remove(sf.tmpPath)
+		}
+		res.FilesUpdated = 0
+		return res, fmt.Errorf("规则库暂存阶段有 %d/%d 个文件下载或校验失败，已中止切换并保留原有规则", failedCount, len(allGeoRuleDefs))
+	}
+	// Step 3: Back up existing files and atomically swap staged files into place.
+	swapped := make([]stagedFile, 0, len(staged))
+	rollbackSwapped := func() {
+		for i := len(swapped) - 1; i >= 0; i-- {
+			sf := swapped[i]
+			if sf.hadPrev {
+				if err := os.Rename(sf.bakPath, sf.dest); err != nil {
+					log.Printf("[GeoUpdate] rollback restore failed for %s: %v", sf.dest, err)
+				}
+			} else {
+				_ = os.Remove(sf.dest)
+			}
+		}
+		for _, sf := range staged {
+			_ = os.Remove(sf.tmpPath)
+		}
+	}
+	for i := range staged {
+		sf := &staged[i]
+		bakPath := sf.dest + ".geobak"
+		if st, err := os.Stat(sf.dest); err == nil && !st.IsDir() {
+			_ = os.Remove(bakPath)
+			if err := os.Rename(sf.dest, bakPath); err != nil {
+				res.Logs = append(res.Logs, fmt.Sprintf("❌ %s 备份原文件失败: %v", sf.def.Name, err))
+				rollbackSwapped()
+				return res, fmt.Errorf("backup existing rule file %s failed: %w", sf.def.Filename, err)
+			}
+			sf.bakPath = bakPath
+			sf.hadPrev = true
+		}
+		if err := os.Rename(sf.tmpPath, sf.dest); err != nil {
+			res.Logs = append(res.Logs, fmt.Sprintf("❌ %s 原子替换失败: %v", sf.def.Name, err))
+			if sf.hadPrev {
+				if rbErr := os.Rename(sf.bakPath, sf.dest); rbErr != nil {
+					log.Printf("[GeoUpdate] rollback restore failed for %s: %v", sf.dest, rbErr)
+				}
+			}
+			rollbackSwapped()
+			return res, fmt.Errorf("atomic rename rule file %s failed: %w", sf.def.Filename, err)
+		}
+		swapped = append(swapped, *sf)
+	}
+	// Step 4: Reload core; if reload fails, roll back all replaced rule files!
+	if reloadCoreFn != nil {
+		if err := reloadCoreFn(); err != nil {
+			rollbackSwapped()
+			res.Logs = append(res.Logs, fmt.Sprintf("❌ 路由内核热重载失败，已回滚全部 %d 个规则文件: %v", len(swapped), err))
+			res.Success = false
+			res.FilesUpdated = 0
+			return res, fmt.Errorf("rule update rolled back after core reload failure: %w", err)
+		}
+		res.Logs = append(res.Logs, "✨ 路由内核已热重载最新 Geo 数据库与 217heidai 规则体系！")
+	}
+	for _, sf := range swapped {
+		if sf.hadPrev {
+			_ = os.Remove(sf.bakPath)
+		}
+		res.Logs = append(res.Logs, fmt.Sprintf("✅ %s (%s) 已同步", sf.def.Name, formatBytes(sf.size)))
+	}
+	res.FilesUpdated = len(swapped)
+	if ruleVer == "" || ruleVer == "--" {
+		ruleVer = time.Now().Format("20060102")
+		res.Version = ruleVer
+	}
+	meta := RulesMeta{
+		TotalRules: totalRules,
+		Version:    ruleVer,
+		UpdatedAt:  nowStr,
+		RecentLogs: res.Logs,
+	}
+	if metaBytes, err := json.MarshalIndent(meta, "", "  "); err == nil {
+		_ = config.WriteFileAtomic(filepath.Join(etcDir, "rules_meta.json"), metaBytes, 0644)
+	}
+	res.Success = true
 	// Update live status for response
 	st := m.GetGeoDataStatus()
 	res.Files = st.Files
 	return res, nil
+}
+
+func validateStagedGeoFile(path string) (os.FileInfo, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(path), ".tmp"))
+	isRuleSet := strings.HasSuffix(base, ".mrs") || strings.HasSuffix(base, ".srs")
+	if isRuleSet && fi.Size() < 20 {
+		return nil, fmt.Errorf("rule file too small (%d bytes < 20)", fi.Size())
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 256)
+	n, _ := f.Read(buf)
+	_ = f.Close()
+	sample := strings.ToLower(strings.TrimSpace(string(buf[:n])))
+	if strings.HasPrefix(sample, "<!doctype") || strings.HasPrefix(sample, "<html") ||
+		strings.HasPrefix(sample, "{\"message\":") || strings.HasPrefix(sample, "{\"error\":") {
+		return nil, fmt.Errorf("staged file looks like HTML/JSON error response")
+	}
+	return fi, nil
 }

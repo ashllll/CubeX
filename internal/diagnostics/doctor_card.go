@@ -478,6 +478,7 @@ type doctorIRSummary struct {
 	NonDirectProxies int
 	MixedPort        int
 	ClashAPIPort     int
+	ClashSecret      string
 }
 
 func readDoctorIRSummary(workDir string) doctorIRSummary {
@@ -495,8 +496,9 @@ func readDoctorIRSummary(workDir string) doctorIRSummary {
 			Type string `json:"type"`
 		} `json:"proxies"`
 		Network struct {
-			MixedPort    int `json:"mixed_port"`
-			ClashAPIPort int `json:"clash_api_port"`
+			MixedPort    int    `json:"mixed_port"`
+			ClashAPIPort int    `json:"clash_api_port"`
+			ClashSecret  string `json:"clash_secret"`
 		} `json:"network"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -514,10 +516,15 @@ func readDoctorIRSummary(workDir string) doctorIRSummary {
 		NonDirectProxies: nonDirect,
 		MixedPort:        parsed.Network.MixedPort,
 		ClashAPIPort:     parsed.Network.ClashAPIPort,
+		ClashSecret:      parsed.Network.ClashSecret,
 	}
 }
 
 func checkForeignGroupIsDirect(ctx context.Context, clashPort int) bool {
+	return checkForeignGroupIsDirectWithSecret(ctx, clashPort, "")
+}
+
+func checkForeignGroupIsDirectWithSecret(ctx context.Context, clashPort int, clashSecret string) bool {
 	if clashPort <= 0 {
 		return false
 	}
@@ -527,6 +534,9 @@ func checkForeignGroupIsDirect(ctx context.Context, clashPort int) bool {
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/proxies/"+url.PathEscape("国外流量"), nil)
 	if err != nil {
 		return false
+	}
+	if clashSecret != "" {
+		req.Header.Set("Authorization", "Bearer "+clashSecret)
 	}
 	resp, err := (&http.Client{Timeout: 900 * time.Millisecond}).Do(req)
 	if err != nil || resp == nil {
@@ -574,7 +584,7 @@ func checkDomesticVsProxyConnectivityWithWorkDir(ctx context.Context, workDir st
 		item.Remediation = "请先在【订阅与节点】导入订阅或添加自建节点，再重新执行体检以验证真实国际分流出口。"
 		return item
 	}
-	if irInfo.Known && checkForeignGroupIsDirect(pCtx, irInfo.ClashAPIPort) {
+	if irInfo.Known && checkForeignGroupIsDirectWithSecret(pCtx, irInfo.ClashAPIPort, irInfo.ClashSecret) {
 		wg.Wait()
 		item.Passed = false
 		if domRes.Reachable {

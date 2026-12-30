@@ -18,7 +18,7 @@ import (
 func TestV1024_NodeAddLoopbackVsExternalLocalPort(t *testing.T) {
 	ir := schema.NewDefaultIR()
 	mgr := engine.NewManager(t.TempDir(), ir)
-	srv := &Server{engMgr: mgr}
+	srv := &Server{engMgr: mgr, allowPrivateSubTargets: true}
 
 	// 1. Self-listening MixedPort (7890) MUST be skipped
 	reqSelf := httptest.NewRequest(http.MethodPost, "/api/v1/config/subscriptions/node/batch-add", strings.NewReader(`{"items":[{"name":"SelfLoop","link":"socks5://127.0.0.1:7890"}]}`))
@@ -64,7 +64,7 @@ func TestV1024_SubAutoUpdateToggleAndCronSkip(t *testing.T) {
 		SubID:    "sub_lock",
 	})
 	mgr := engine.NewManager(t.TempDir(), ir)
-	srv := &Server{engMgr: mgr}
+	srv := &Server{engMgr: mgr, allowPrivateSubTargets: true}
 
 	// Disable auto_update via /api/v1/config/subscriptions/edit without re-fetching URL
 	editBody := `{"id":"sub_lock","name":"FrozenSub","url":` + string(mustJSONBytes(subSrv.URL)) + `,"auto_update":false}`

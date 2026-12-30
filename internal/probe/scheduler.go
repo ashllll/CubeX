@@ -17,7 +17,8 @@ import (
 // SchedulerConfig defines parameters for closed-loop EWMA route arbitration.
 type SchedulerConfig struct {
 	ClashAPIBase      string          // e.g. "http://127.0.0.1:9090"
-	ClashAPISecret    string          // optional Bearer Token
+	ClashAPISecret         string          // optional Bearer Token
+	ClashAPISecretProvider func() string   // optional dynamic Bearer Token provider
 	ProbeTargetURL    string          // default "https://www.gstatic.com/generate_204"
 	TickInterval      time.Duration   // scheduling cycle, default 12s
 	ProbeTimeout      time.Duration   // per-node probe timeout, default 2500ms
@@ -134,6 +135,7 @@ func NewEWMAScheduler(cfg SchedulerConfig, ewma *EWMAManager, onSwitch func(Swit
 		Transport: tr,
 		Timeout:   cfg.ProbeTimeout + 1*time.Second,
 	})
+	apiClient.SecretProvider = cfg.ClashAPISecretProvider
 	cfg.ClashAPIBase = apiClient.BaseURL
 	return &EWMAScheduler{
 		cfg:              cfg,

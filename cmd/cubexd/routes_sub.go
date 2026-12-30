@@ -108,7 +108,8 @@ func (s *Server) resolveReadyLocalMixedProxy(ctx context.Context) (string, bool)
 
 func (s *Server) newSubFetcher() *sub.Fetcher {
 	return sub.NewFetcherWithOptions(sub.FetchOptions{
-		ProxyReadyCheck: s.resolveReadyLocalMixedProxy,
+		ProxyReadyCheck:     s.resolveReadyLocalMixedProxy,
+		AllowPrivateTargets: s.allowPrivateSubTargets,
 	})
 }
 
@@ -1710,11 +1711,9 @@ func (s *Server) handleProxyDelay(w http.ResponseWriter, r *http.Request) {
 	}
 	ir := s.engMgr.GetIR()
 	var targetNode *schema.ProxyNode
-	var targetIdx int = -1
 	for i, p := range ir.Proxies {
 		if p.Name == name {
 			targetNode = &ir.Proxies[i]
-			targetIdx = i
 			break
 		}
 	}
@@ -1738,14 +1737,22 @@ func (s *Server) handleProxyDelay(w http.ResponseWriter, r *http.Request) {
 		clashSecret = ir.Network.ClashSecret
 	}
 	res := s.testNodeRealDelayFresh(*targetNode, clashPort, clashSecret)
-	if targetIdx >= 0 {
-		ir.Proxies[targetIdx].Delay = res.Delay
-		ir.Proxies[targetIdx].DelayStatus = res.Status
-		ir.Proxies[targetIdx].DelayText = res.StatusText
-		if err := s.applyConfigIR(ir); err != nil && s.logBuffer != nil {
-			s.logBuffer.Add("WARN", "DELAY", "节点测速结果持久化失败: "+err.Error())
+	// Re-read fresh IR under lock after the multi-second probe so concurrent edits are never overwritten.
+	s.subSyncMu.Lock()
+	if freshIR := s.engMgr.GetIR(); freshIR != nil {
+		for i := range freshIR.Proxies {
+			if freshIR.Proxies[i].Name == name {
+				freshIR.Proxies[i].Delay = res.Delay
+				freshIR.Proxies[i].DelayStatus = res.Status
+				freshIR.Proxies[i].DelayText = res.StatusText
+				if err := s.applyConfigIR(freshIR); err != nil && s.logBuffer != nil {
+					s.logBuffer.Add("WARN", "DELAY", "节点测速结果持久化失败: "+err.Error())
+				}
+				break
+			}
 		}
 	}
+	s.subSyncMu.Unlock()
 	sendJSON(w, map[string]any{
 		"ok":          true,
 		"name":        name,
@@ -2603,32 +2610,59 @@ func (s *Server) handleRuleOverrides(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+		rawBody, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		var req struct {
 			ForceDirectDomains *[]string                `json:"force_direct_domains"`
 			ForceProxyDomains  *[]string                `json:"force_proxy_domains"`
 			ForceRejectDomains *[]string                `json:"force_reject_domains"`
 			ForceGroupRules    *[]schema.ForceGroupRule `json:"force_group_rules"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.Unmarshal(rawBody, &req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		// Preserve omitted fields (e.g. legacy UI posting only the 3 domain lists) while
-		// allowing an explicit empty slice [] to clear any field.
+		// Distinguish omitted fields (preserve existing) from explicit null or [] (clear).
+		var rawMap map[string]json.RawMessage
+		_ = json.Unmarshal(rawBody, &rawMap)
+		s.subSyncMu.Lock()
 		spec := s.userOverrideMgr.GetSpec()
-		if req.ForceDirectDomains != nil {
-			spec.ForceDirectDomains = *req.ForceDirectDomains
+		prevSpec := spec
+		if _, has := rawMap["force_direct_domains"]; has {
+			if req.ForceDirectDomains != nil {
+				spec.ForceDirectDomains = *req.ForceDirectDomains
+			} else {
+				spec.ForceDirectDomains = nil
+			}
 		}
-		if req.ForceProxyDomains != nil {
-			spec.ForceProxyDomains = *req.ForceProxyDomains
+		if _, has := rawMap["force_proxy_domains"]; has {
+			if req.ForceProxyDomains != nil {
+				spec.ForceProxyDomains = *req.ForceProxyDomains
+			} else {
+				spec.ForceProxyDomains = nil
+			}
 		}
-		if req.ForceRejectDomains != nil {
-			spec.ForceRejectDomains = *req.ForceRejectDomains
+		if _, has := rawMap["force_reject_domains"]; has {
+			if req.ForceRejectDomains != nil {
+				spec.ForceRejectDomains = *req.ForceRejectDomains
+			} else {
+				spec.ForceRejectDomains = nil
+			}
 		}
-		if req.ForceGroupRules != nil {
-			spec.ForceGroupRules = *req.ForceGroupRules
+		if _, has := rawMap["force_group_rules"]; has {
+			if req.ForceGroupRules != nil {
+				spec.ForceGroupRules = *req.ForceGroupRules
+			} else {
+				spec.ForceGroupRules = nil
+			}
 		}
 		if err := s.userOverrideMgr.UpdateSpec(spec); err != nil {
+			s.subSyncMu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
 			sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
@@ -2642,18 +2676,21 @@ func (s *Server) handleRuleOverrides(w http.ResponseWriter, r *http.Request) {
 					ForceGroupRules:    cleanSpec.ForceGroupRules,
 				}
 				if err := s.applyConfigIR(ir); err != nil {
+					_ = s.userOverrideMgr.UpdateSpec(prevSpec)
+					s.subSyncMu.Unlock()
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 					return
 				}
 			}
 		}
+		s.subSyncMu.Unlock()
 		SafeGo("UserOverridesSyncReload", func() {
 			if s.engMgr != nil {
 				_, _ = s.reloadActiveEngine()
 			}
 		})
-		s.logBuffer.Add("INFO", "USER_OVERRIDES", fmt.Sprintf("已原子更新自定义分流覆写规则 (直连:%d, 代理:%d, 屏蔽:%d)",
-			len(cleanSpec.ForceDirectDomains), len(cleanSpec.ForceProxyDomains), len(cleanSpec.ForceRejectDomains)))
+		s.logBuffer.Add("INFO", "USER_OVERRIDES", fmt.Sprintf("已原子更新自定义分流覆写规则 (直连:%d, 代理:%d, 屏蔽:%d, 组规则:%d)",
+			len(cleanSpec.ForceDirectDomains), len(cleanSpec.ForceProxyDomains), len(cleanSpec.ForceRejectDomains), len(cleanSpec.ForceGroupRules)))
 		sendJSON(w, map[string]any{
 			"ok":   true,
 			"data": cleanSpec,

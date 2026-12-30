@@ -33,7 +33,7 @@ func TestDisabledSubscriptionRefreshKeepsCacheOutOfActiveGroups(t *testing.T) {
 	ir.Groups = []schema.StrategyGroup{{Name: "Gemini & Antigravity", Type: "select", Proxies: []string{"[Off] Japan", "[On] Japan"}, Now: "[Off] Japan"}}
 	mgr := engine.NewManager(t.TempDir(), ir)
 	mgr.Stop()
-	srv := &Server{engMgr: mgr, logBuffer: NewRingLogBuffer(128), autoSyncGuard: sub.NewAutoSyncGuard()}
+	srv := &Server{engMgr: mgr, logBuffer: NewRingLogBuffer(128), autoSyncGuard: sub.NewAutoSyncGuard(), allowPrivateSubTargets: true}
 	srv.autoSyncGuard.SetInitialState(ir.Proxies)
 	rec := httptest.NewRecorder()
 	srv.handleSubUpdate(rec, httptest.NewRequest(http.MethodPost, "/api/v1/sub/update", strings.NewReader(`{"id":"off"}`)))

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/zyeyefyass/CubeX/internal/backup"
+	"github.com/zyeyefyass/CubeX/internal/compiler"
 	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/diagnostics"
 	"github.com/zyeyefyass/CubeX/internal/engine"
@@ -376,8 +377,7 @@ func recoveryMiddleware(next http.Handler) http.Handler {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusInternalServerError)
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"error":  "Internal server panic recovered",
-					"detail": fmt.Sprintf("%v", rec),
+					"error": "Internal server error",
 				})
 			}
 		}()
@@ -991,14 +991,77 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPut || r.Method == http.MethodPost {
 		r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
+		rawBody, err := io.ReadAll(r.Body)
+		if err != nil {
+			sendJSONError(w, http.StatusBadRequest, "读取配置请求体失败: "+err.Error())
+			return
+		}
 		var newIR schema.ConfigIR
-		if err := json.NewDecoder(r.Body).Decode(&newIR); err != nil {
+		if err := json.Unmarshal(rawBody, &newIR); err != nil {
 			sendJSONError(w, http.StatusBadRequest, "配置 JSON 解析失败: "+err.Error())
 			return
 		}
+		// Validate payload BEFORE mutating userOverrideMgr or dns_rewrite.json (zero partial state on 400).
+		if err := ValidateConfigIR(&newIR); err != nil {
+			if msg, ok := configValidationMessage(err); ok {
+				sendJSONError(w, http.StatusBadRequest, msg)
+				return
+			}
+			sendJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		// Inspect raw JSON keys to detect omitted vs explicit fields on legacy PUT clients.
+		var rawTop map[string]json.RawMessage
+		_ = json.Unmarshal(rawBody, &rawTop)
 		newIR.UpdatedAt = time.Now()
 		s.subSyncMu.Lock()
-		err := s.applyConfigIR(&newIR)
+		if s.userOverrideMgr != nil {
+			curSpec := s.userOverrideMgr.GetSpec()
+			if newIR.UserOverrides != nil {
+				merged := compiler.UserOverrideSpec{
+					ForceDirectDomains: newIR.UserOverrides.ForceDirectDomains,
+					ForceProxyDomains:  newIR.UserOverrides.ForceProxyDomains,
+					ForceRejectDomains: newIR.UserOverrides.ForceRejectDomains,
+					ForceGroupRules:    newIR.UserOverrides.ForceGroupRules,
+				}
+				// Preserve existing force_group_rules if legacy client omitted the field.
+				hasForceGroupRules := false
+				if rawUO, ok := rawTop["user_overrides"]; ok {
+					var uoMap map[string]json.RawMessage
+					if json.Unmarshal(rawUO, &uoMap) == nil {
+						_, hasForceGroupRules = uoMap["force_group_rules"]
+					}
+				}
+				if !hasForceGroupRules {
+					merged.ForceGroupRules = curSpec.ForceGroupRules
+				}
+				if uErr := s.userOverrideMgr.UpdateSpec(merged); uErr != nil {
+					log.Printf("[ConfigIR] failed to update user overrides: %v", uErr)
+				}
+			}
+		}
+		if s.dnsRewriteMgr != nil {
+			_, hasRewrites := rawTop["dns_rewrites"]
+			_, hasRewriteEnabled := rawTop["dns_rewrite_enabled"]
+			if hasRewrites || hasRewriteEnabled {
+				rwCfg := s.dnsRewriteMgr.GetConfig()
+				if hasRewriteEnabled {
+					rwCfg.Enabled = newIR.DNSRewriteEnabled
+				}
+				if hasRewrites {
+					rwCfg.Rules = newIR.DNSRewrites
+					if rwCfg.Rules == nil {
+						rwCfg.Rules = []schema.DNSRewriteRule{}
+					}
+				}
+				if rwErr := s.dnsRewriteMgr.SaveConfig(rwCfg); rwErr != nil {
+					log.Printf("[ConfigIR] failed to sync dns_rewrite.json: %v", rwErr)
+				}
+				newIR.DNSRewriteEnabled = rwCfg.Enabled
+				newIR.DNSRewrites = rwCfg.Rules
+			}
+		}
+		err = s.applyConfigIR(&newIR)
 		s.subSyncMu.Unlock()
 		if err != nil {
 			if msg, ok := configValidationMessage(err); ok {
@@ -1119,6 +1182,7 @@ func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 	var b backup.BackupData
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1134,8 +1198,10 @@ func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"status": "error", "error": "备份中的核心配置无效"})
 		return
 	}
+	s.subSyncMu.Lock()
+	defer s.subSyncMu.Unlock()
 	if err := s.backupMgr.ImportBackup(&b); err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusBadRequest)
 		sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
 		return
 	}
@@ -1338,7 +1404,7 @@ func (s *Server) handleUpgradeGeoData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reloadFn := func() error {
-		if s.engMgr == nil {
+		if s.engMgr == nil || !s.engMgr.IsCoreReady() {
 			return nil
 		}
 		_, err := s.reloadActiveEngine()

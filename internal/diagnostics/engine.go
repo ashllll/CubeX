@@ -203,12 +203,25 @@ func (e *Engine) TriggerFastSelfHeal() (string, error) {
 
 // TriggerFastSelfHealWithClashBase 使用指定的 Clash API Base URL（空时回退动态配置）执行极速自动化自愈
 func (e *Engine) TriggerFastSelfHealWithClashBase(clashAPIBase string) (string, error) {
+	return e.TriggerFastSelfHealWithAuth(clashAPIBase, "")
+}
+
+// TriggerFastSelfHealWithAuth 使用指定的 Clash API Base URL 与可选 Bearer Secret 执行极速自动化自愈
+func (e *Engine) TriggerFastSelfHealWithAuth(clashAPIBase, clashSecret string) (string, error) {
 	base := config.NormalizeBaseURL(clashAPIBase)
 	if base == "" {
 		base = config.ResolveClashAPIBase(0)
 	}
 	// 触发全局连接清空与 DNS 缓存刷新
 	client := &http.Client{Timeout: 3 * time.Second}
-	_, _ = client.Post(base+"/cache/fakeip/flush", "application/json", nil)
+	if req, err := http.NewRequest(http.MethodPost, base+"/cache/fakeip/flush", nil); err == nil {
+		req.Header.Set("Content-Type", "application/json")
+		if clashSecret != "" {
+			req.Header.Set("Authorization", "Bearer "+clashSecret)
+		}
+		if resp, doErr := client.Do(req); doErr == nil && resp != nil {
+			_ = resp.Body.Close()
+		}
+	}
 	return "已全自动清空 Fake-IP 缓存池并重置僵尸连接，策略路由状态良好！", nil
 }

@@ -531,12 +531,8 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 			}...)
 			// ForceGroupRules DNS parity (strictly before ForceProxyDomains & GameProxySuffixes;
 			// DOMAIN-KEYWORD and REJECT are skipped for DNS rules).
-			enabledGroupSet := make(map[string]struct{}, len(ir.Groups))
-			for _, g := range ir.Groups {
-				if !g.Disabled && g.Name != "" {
-					enabledGroupSet[g.Name] = struct{}{}
-				}
-			}
+			// Align valid targets with routing: enabled groups + enabled valid proxy node names.
+			enabledTargets := collectEnabledRoutingTargets(ir)
 			for _, fg := range dnsPolicy.ForceGroupRules {
 				if fg.Group == "REJECT" || (fg.Type != "DOMAIN" && fg.Type != "DOMAIN-SUFFIX") {
 					continue
@@ -550,7 +546,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 						field:    []string{fg.Pattern},
 						"server": "dns-direct",
 					})
-				} else if _, ok := enabledGroupSet[fg.Group]; ok {
+				} else if _, ok := enabledTargets[fg.Group]; ok {
 					baseRules = append(baseRules, map[string]any{
 						field:         []string{fg.Pattern},
 						"server":      "dns-fakeip",
@@ -742,14 +738,8 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		"tcp_fast_open":   true,
 		"domain_resolver": "dns-direct",
 	})
-	outbounds = append(outbounds, map[string]any{
-		"type": "block",
-		"tag":  "block",
-	})
-	outbounds = append(outbounds, map[string]any{
-		"type": "block",
-		"tag":  "REJECT",
-	})
+	// Note: legacy {"type":"block"} special outbounds were removed in sing-box 1.13+;
+	// reject routing uses modern {"action":"reject","method":"drop"} rules instead.
 	// Build map of disabled subscriptions (over-quota subscriptions stay enabled)
 	disabledSubIDs := make(map[string]bool)
 	for _, sub := range ir.Subscriptions {
@@ -1221,8 +1211,6 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	validOutbounds := make(map[string]bool)
 	validOutbounds["direct"] = true
 	validOutbounds["DIRECT"] = true
-	validOutbounds["block"] = true
-	validOutbounds["REJECT"] = true
 	compiledProxyTags := make([]string, 0, len(outbounds))
 	for _, ob := range outbounds {
 		if tag, ok := ob["tag"].(string); ok && tag != "" {
@@ -1499,17 +1487,30 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 			"method":        "drop",
 		})
 	}
-	if len(dnsPolicy.ForceProxyDomains) > 0 {
-		routeRules = append(routeRules, map[string]any{
-			"domain_suffix": dnsPolicy.ForceProxyDomains,
-			"outbound":      singboxRuleTarget(policy.OverrideProxyTarget(validOutbounds)),
-		})
-	}
-	if len(dnsPolicy.ForceDirectDomains) > 0 {
-		routeRules = append(routeRules, map[string]any{
-			"domain_suffix": dnsPolicy.ForceDirectDomains,
-			"outbound":      "direct",
-		})
+	mergedOverrides := MergeOverrideDomainRules(dnsPolicy.ForceProxyDomains, dnsPolicy.ForceDirectDomains)
+	if len(mergedOverrides) > 0 {
+		proxyTarget := policy.OverrideProxyTarget(validOutbounds)
+		for _, entry := range mergedOverrides {
+			if entry.IsProxy {
+				if proxyTarget.Kind == RuleTargetReject {
+					routeRules = append(routeRules, map[string]any{
+						"domain_suffix": []string{entry.Domain},
+						"action":        "reject",
+						"method":        "drop",
+					})
+				} else {
+					routeRules = append(routeRules, map[string]any{
+						"domain_suffix": []string{entry.Domain},
+						"outbound":      singboxRuleTarget(proxyTarget),
+					})
+				}
+			} else {
+				routeRules = append(routeRules, map[string]any{
+					"domain_suffix": []string{entry.Domain},
+					"outbound":      "direct",
+				})
+			}
+		}
 	}
 	// Domestic DNS IP-CIDR & domain direct routing rules (prevents bypass/detour even if 🎯 国内流量 is non-DIRECT)
 	routeRules = append(routeRules, map[string]any{
@@ -2118,6 +2119,25 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		},
 		"outbound": domesticTarget,
 	})
+	// G. Consume foreign-group SRS sets (gfw, cn_not_domain, discord, binance, okx, etc.) after specific
+	// business & domestic groups so they are routed explicitly instead of pruned and dropped.
+	if tags, ok := activeSRSByGroup["🌐 国外流量"]; ok && len(tags) > 0 {
+		foreignTarget := ""
+		switch {
+		case validOutbounds["🌐 国外流量"]:
+			foreignTarget = "🌐 国外流量"
+		case validOutbounds["PROXY"]:
+			foreignTarget = "PROXY"
+		case validOutbounds["🐟 漏网之鱼"]:
+			foreignTarget = "🐟 漏网之鱼"
+		}
+		if foreignTarget != "" {
+			routeRules = append(routeRules, map[string]any{
+				"rule_set": tags,
+				"outbound": foreignTarget,
+			})
+		}
+	}
 	declaredRuleSets := make(map[string]struct{}, len(ruleSets))
 	for _, rs := range ruleSets {
 		if tag, ok := rs["tag"].(string); ok && tag != "" {
@@ -2245,8 +2265,10 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		memProf := ResolveMemoryTierProfile()
 		clashCtrlHost := "0.0.0.0"
 		cacheDBPath := memProf.SingboxCacheDBPath
-		if slotActive {
+		if slotActive || strings.TrimSpace(net.ClashSecret) != "" || os.Getenv("CUBEX_LOCAL_CONTROLLER_ONLY") == "1" {
 			clashCtrlHost = "127.0.0.1"
+		}
+		if slotActive {
 			cacheDBPath = slotIsolatedCacheDBPath(cacheDBPath, slot)
 		} else if portableActive {
 			cacheDBPath = "cache.db"
@@ -2323,8 +2345,10 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	memProf := ResolveMemoryTierProfile()
 	clashCtrlHost := "0.0.0.0"
 	cacheDBPath := memProf.SingboxCacheDBPath
-	if slotActive {
+	if slotActive || strings.TrimSpace(net.ClashSecret) != "" || os.Getenv("CUBEX_LOCAL_CONTROLLER_ONLY") == "1" {
 		clashCtrlHost = "127.0.0.1"
+	}
+	if slotActive {
 		cacheDBPath = slotIsolatedCacheDBPath(cacheDBPath, slot)
 	} else if portableActive {
 		cacheDBPath = "cache.db"

@@ -3,6 +3,7 @@ package compiler
 import (
 	"net"
 	"net/url"
+	"sort"
 	"strings"
 
 	"github.com/zyeyefyass/CubeX/internal/schema"
@@ -312,6 +313,133 @@ func formatMihomoFakeIPRealIPRule(raw string) string {
 	return "DOMAIN," + trimmed + ",real-ip"
 }
 
+// OverrideDomainEntry represents a single merged ForceProxy/ForceDirect suffix rule sorted by specificity.
+type OverrideDomainEntry struct {
+	Domain  string
+	IsProxy bool
+}
+
+// MergeOverrideDomainRules combines ForceProxyDomains and ForceDirectDomains, deduplicates exact
+// matches (proxy wins exact ties), preserves ForceProxy > ForceDirect precedence for unrelated
+// domains, and guarantees any more-specific subdomain precedes every broader ancestor suffix of
+// the opposite action (supporting arbitrary nesting depth).
+func MergeOverrideDomainRules(forceProxy, forceDirect []string) []OverrideDomainEntry {
+	byDomain := make(map[string]OverrideDomainEntry, len(forceProxy)+len(forceDirect))
+	for _, d := range forceDirect {
+		if d == "" {
+			continue
+		}
+		byDomain[d] = OverrideDomainEntry{Domain: d, IsProxy: false}
+	}
+	for _, d := range forceProxy {
+		if d == "" {
+			continue
+		}
+		byDomain[d] = OverrideDomainEntry{Domain: d, IsProxy: true}
+	}
+	proxySet := make(map[string]struct{}, len(forceProxy))
+	for _, e := range byDomain {
+		if e.IsProxy {
+			proxySet[e.Domain] = struct{}{}
+		}
+	}
+	isStrictSubdomain := func(child, parent string) bool {
+		return len(child) > len(parent) && strings.HasSuffix(child, "."+parent)
+	}
+	hasOppositeAncestor := func(e OverrideDomainEntry) bool {
+		if e.IsProxy {
+			return false
+		}
+		for pd := range proxySet {
+			if isStrictSubdomain(e.Domain, pd) {
+				return true
+			}
+		}
+		return false
+	}
+	sortBySpecificity := func(items []OverrideDomainEntry) {
+		sort.Slice(items, func(i, j int) bool {
+			if len(items[i].Domain) != len(items[j].Domain) {
+				return len(items[i].Domain) > len(items[j].Domain)
+			}
+			return items[i].Domain < items[j].Domain
+		})
+	}
+	var promotedDirect, proxies, directs []OverrideDomainEntry
+	for _, e := range byDomain {
+		if e.IsProxy {
+			proxies = append(proxies, e)
+		} else if hasOppositeAncestor(e) {
+			promotedDirect = append(promotedDirect, e)
+		} else {
+			directs = append(directs, e)
+		}
+	}
+	sortBySpecificity(promotedDirect)
+	sortBySpecificity(proxies)
+	sortBySpecificity(directs)
+	out := make([]OverrideDomainEntry, 0, len(byDomain))
+	out = append(out, promotedDirect...)
+	out = append(out, proxies...)
+	out = append(out, directs...)
+	// Handle 3+ level alternating chains (e.g. a.b.c PROXY -> b.c DIRECT -> c PROXY):
+	// ensure every strict subdomain precedes any ancestor of the opposite action.
+	for i := 0; i < len(out); i++ {
+		for j := 0; j < i; j++ {
+			if out[i].IsProxy != out[j].IsProxy && isStrictSubdomain(out[i].Domain, out[j].Domain) {
+				moved := out[i]
+				copy(out[j+1:i+1], out[j:i])
+				out[j] = moved
+				break
+			}
+		}
+	}
+	return out
+}
+
+// collectEnabledRoutingTargets returns enabled group names and enabled, valid proxy node names,
+// excluding disabled subscriptions, p.Disabled, IsInformationalOrInvalidNode, and sub.DisabledNodes.
+func collectEnabledRoutingTargets(ir *schema.ConfigIR) map[string]struct{} {
+	targets := make(map[string]struct{}, len(ir.Groups)+len(ir.Proxies))
+	if ir == nil {
+		return targets
+	}
+	for _, g := range ir.Groups {
+		if !g.Disabled && g.Name != "" {
+			targets[g.Name] = struct{}{}
+		}
+	}
+	subsByID := make(map[string]schema.Subscription, len(ir.Subscriptions))
+	disabledSubs := make(map[string]bool, len(ir.Subscriptions))
+	for _, s := range ir.Subscriptions {
+		if s.ID != "" {
+			subsByID[s.ID] = s
+			if !s.Enabled {
+				disabledSubs[s.ID] = true
+			}
+		}
+	}
+	for _, p := range ir.Proxies {
+		if p.Disabled || p.Name == "" || schema.IsInformationalOrInvalidNode(p.Name) {
+			continue
+		}
+		if p.SubID != "" {
+			if disabledSubs[p.SubID] {
+				continue
+			}
+			if sub, ok := subsByID[p.SubID]; ok && sub.ShouldDisableNode(p) {
+				continue
+			}
+		}
+		pt := strings.ToLower(strings.TrimSpace(p.Type))
+		if pt == "" || pt == "direct" || pt == "block" || pt == "reject" {
+			continue
+		}
+		targets[p.Name] = struct{}{}
+	}
+	return targets
+}
+
 // ResolveDomainDNSPolicy computes the unified DNS & fake-ip-filter policy for both Mihomo and sing-box.
 // Priority: ForceProxyDomains > ForceDirectDomains > Builtin PT / FakeIPFilter.
 func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSPolicy {
@@ -328,12 +456,8 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 	fgDirectSuffixSet := make(map[string]struct{})
 	fgDirectExact := make(map[string]struct{})
 	if ir.UserOverrides != nil {
-		enabledGroups := make(map[string]struct{}, len(ir.Groups))
-		for _, g := range ir.Groups {
-			if !g.Disabled && g.Name != "" {
-				enabledGroups[g.Name] = struct{}{}
-			}
-		}
+		// Align valid DNS targets with routing targets (excluding disabled/informational/DisabledNodes).
+		enabledGroups := collectEnabledRoutingTargets(ir)
 		policy.ForceGroupRules = NormalizeForceGroupRules(ir.UserOverrides.ForceGroupRules)
 		for _, fg := range policy.ForceGroupRules {
 			// Skip DOMAIN-KEYWORD for DNS policy (Mihomo nameserver-policy/fake-ip-filter do not support keyword syntax).
@@ -379,7 +503,12 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 		}
 		for _, raw := range ir.UserOverrides.ForceProxyDomains {
 			d := normalizeBaseDomain(raw)
-			if d == "" || isCoveredByDomainSet(d, fgDirectSuffixSet) {
+			if d == "" {
+				continue
+			}
+			// Only drop exact duplicate overridden by higher-priority ForceGroupRules DIRECT suffix;
+			// preserve more specific ForceProxyDomains subdomains (e.g. a.example.com vs example.com).
+			if _, exact := fgDirectSuffixSet[d]; exact {
 				continue
 			}
 			if _, dup := proxySet[d]; !dup {
@@ -391,7 +520,12 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 		}
 		for _, raw := range ir.UserOverrides.ForceDirectDomains {
 			d := normalizeBaseDomain(raw)
-			if d == "" || isCoveredByDomainSet(d, proxySet) {
+			if d == "" {
+				continue
+			}
+			// Only drop exact duplicate overridden by higher-priority ForceProxyDomains;
+			// preserve more specific ForceDirectDomains subdomains (e.g. direct.example.com vs example.com).
+			if _, exact := proxySet[d]; exact {
 				continue
 			}
 			if _, dup := directSet[d]; !dup {

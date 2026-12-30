@@ -237,13 +237,15 @@ var builtinBizRules = []bizRuleSpec{
 	{slug: "netflix", targetName: "Netflix & 流媒体"},
 	{slug: "disney", targetName: "Netflix & 流媒体"},
 	{slug: "apple", targetName: "Apple 服务"},
+	// Specific gaming sets that overlap upstream microsoft.mrs (microsoft includes xbox & onedrive)
+	// MUST precede microsoft so xbox/mojang/bethesda are never shadowed.
+	{slug: "xbox", mrsOnly: true, targetName: "Steam 游戏"},
+	{slug: "ubisoft", mrsOnly: true, targetName: "Steam 游戏"},
 	{slug: "microsoft", targetName: "Microsoft"},
-	{slug: "onedrive", targetName: "Microsoft"},
+	// Note: upstream v2fly microsoft already includes onedrive, so separate onedrive entry is omitted.
 	{slug: "spotify", targetName: "Spotify"},
 	{slug: "steam", targetName: "Steam 游戏"},
 	{slug: "epicgames", targetName: "Steam 游戏"},
-	{slug: "xbox", mrsOnly: true, targetName: "Steam 游戏"},
-	{slug: "ubisoft", mrsOnly: true, targetName: "Steam 游戏"},
 	{slug: "cn_domain", srsOnly: true, targetKind: bizTargetDomestic},
 	{slug: "cn_ip", srsOnly: true, targetKind: bizTargetDomestic},
 	{slug: "tencent", targetKind: bizTargetDomestic},

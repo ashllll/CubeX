@@ -599,26 +599,34 @@ type formattedConnection struct {
 
 func (s *Server) handleTelemetryConnectionsTree(w http.ResponseWriter, r *http.Request) {
 	clashPort := 9090
-	if ir := s.engMgr.GetIR(); ir != nil && ir.Network.ClashAPIPort > 0 {
-		clashPort = ir.Network.ClashAPIPort
+	clashSecret := ""
+	if ir := s.engMgr.GetIR(); ir != nil {
+		if ir.Network.ClashAPIPort > 0 {
+			clashPort = ir.Network.ClashAPIPort
+		}
+		clashSecret = ir.Network.ClashSecret
 	}
-	resp, err := s.httpClient.Get(fmt.Sprintf("http://127.0.0.1:%d/connections", clashPort))
 	var rawConns []json.RawMessage
 	var downTotal, upTotal int64
-	if err == nil {
-		if resp.StatusCode == http.StatusOK {
-			var cr struct {
-				DownloadTotal int64             `json:"downloadTotal"`
-				UploadTotal   int64             `json:"uploadTotal"`
-				Connections   []json.RawMessage `json:"connections"`
-			}
-			if json.NewDecoder(resp.Body).Decode(&cr) == nil {
-				rawConns = cr.Connections
-				downTotal = cr.DownloadTotal
-				upTotal = cr.UploadTotal
-			}
+	if req, reqErr := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/connections", clashPort), nil); reqErr == nil {
+		if clashSecret != "" {
+			req.Header.Set("Authorization", "Bearer "+clashSecret)
 		}
-		netutil.DrainAndCloseBody(resp)
+		if resp, err := s.httpClient.Do(req); err == nil {
+			if resp.StatusCode == http.StatusOK {
+				var cr struct {
+					DownloadTotal int64             `json:"downloadTotal"`
+					UploadTotal   int64             `json:"uploadTotal"`
+					Connections   []json.RawMessage `json:"connections"`
+				}
+				if json.NewDecoder(resp.Body).Decode(&cr) == nil {
+					rawConns = cr.Connections
+					downTotal = cr.DownloadTotal
+					upTotal = cr.UploadTotal
+				}
+			}
+			netutil.DrainAndCloseBody(resp)
+		}
 	}
 	// Read UserOverrides for marking override policy
 	var overrideSpec compiler.UserOverrideSpec
@@ -758,6 +766,23 @@ func (s *Server) handleTelemetryConnectionsTree(w http.ResponseWriter, r *http.R
 // - Mutually exclusive override: adding to PROXIES removes from DIRECT/REJECT, etc.
 // - Soft reload in-memory rules/routes (ir.UserOverrides + SwitchEngine)
 // - STRICTLY FORBIDDEN: FlushStaleConnections() or CloseAllConnections()!
+func normalizeOverrideDomainTarget(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if idx := strings.Index(s, "://"); idx >= 0 {
+		s = s[idx+3:]
+	}
+	if idx := strings.IndexAny(s, "/?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	s = strings.TrimPrefix(s, "*.")
+	s = strings.TrimPrefix(s, ".")
+	s = strings.TrimSuffix(s, ".")
+	if h, _, err := net.SplitHostPort(s); err == nil && h != "" {
+		s = h
+	}
+	return strings.TrimSpace(s)
+}
+
 func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -775,18 +800,20 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 		sendJSON(w, map[string]any{"ok": false, "error": "invalid json: " + err.Error()})
 		return
 	}
-	target := strings.ToLower(strings.TrimSpace(req.Target))
+	target := normalizeOverrideDomainTarget(req.Target)
 	outbound := strings.ToUpper(strings.TrimSpace(req.Outbound))
 	if target == "" {
 		sendJSON(w, map[string]any{"ok": false, "error": "target domain cannot be empty"})
 		return
 	}
+	s.subSyncMu.Lock()
 	curSpec := s.userOverrideMgr.GetSpec()
-	// Helper to remove target from a slice
+	prevSpec := curSpec
+	// Helper to remove normalized target from a slice so CLEAR/updates match stored entries reliably.
 	removeTarget := func(list []string, t string) []string {
 		out := make([]string, 0, len(list))
 		for _, item := range list {
-			if strings.ToLower(strings.TrimSpace(item)) != t {
+			if normalizeOverrideDomainTarget(item) != t {
 				out = append(out, item)
 			}
 		}
@@ -807,10 +834,12 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 	case "CLEAR":
 		// Already removed above
 	default:
+		s.subSyncMu.Unlock()
 		sendJSON(w, map[string]any{"ok": false, "error": "unsupported outbound policy: " + outbound})
 		return
 	}
 	if err := s.userOverrideMgr.UpdateSpec(curSpec); err != nil {
+		s.subSyncMu.Unlock()
 		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -825,12 +854,15 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 				ForceGroupRules:    cleanSpec.ForceGroupRules,
 			}
 			if err := s.applyConfigIR(ir); err != nil {
+				_ = s.userOverrideMgr.UpdateSpec(prevSpec)
+				s.subSyncMu.Unlock()
 				w.WriteHeader(http.StatusInternalServerError)
 				sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
 				return
 			}
 		}
 	}
+	s.subSyncMu.Unlock()
 	// Non-destructive soft reload (NO connection drops, NO TUN restart)
 	// Uses 150ms debounce and explicit OS memory reclamation to keep RSS <= 20MB
 	overrideReloadMu.Lock()

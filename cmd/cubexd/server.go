@@ -113,17 +113,22 @@ func NewServer(dir string, corePID int) (*Server, error) {
 		}
 		return compiler.BuildMihomo(ir)
 	})
+	dynamicClashSecret := func() string {
+		if ir := engMgr.GetIR(); ir != nil {
+			return ir.Network.ClashSecret
+		}
+		return ""
+	}
 	// Adblock & Domain Filter Manager
 	adblockMgr := adblock.NewManager(config.ResolveClashAPIBase(cfgIR.Network.ClashAPIPort))
+	adblockMgr.SetClashSecretProvider(dynamicClashSecret)
 	adblockMgr.InitStorage(dir)
 	filterCfg := adblockMgr.GetFilterConfig()
 	cfgIR.AdBlockEnabled = filterCfg.Enabled
 	cfgIR.AdBlockWhitelist = filterCfg.WhitelistDomains
 	// DNS Rewrite Manager (CNAME & Static A Mapping)
 	dnsRewriteMgr := dnsrewrite.NewManager(dir)
-	rwCfg := dnsRewriteMgr.GetConfig()
-	cfgIR.DNSRewriteEnabled = rwCfg.Enabled
-	cfgIR.DNSRewrites = rwCfg.Rules
+	syncDNSRewritesOnBoot(cfgIR, dnsRewriteMgr)
 	if !inherited {
 		engMgr.UpdateIR(cfgIR)
 	}
@@ -133,6 +138,7 @@ func NewServer(dir string, corePID int) (*Server, error) {
 	aiCopilot := ai.NewCopilot(dir)
 	// LAN Device Discovery & Alias Manager
 	devMgr := device.NewManager(dir, rosMgr, config.ResolveClashAPIBase(cfgIR.Network.ClashAPIPort))
+	devMgr.SetClashSecretProvider(dynamicClashSecret)
 	devMgr.SetHostClientFetcher(func() []device.HostRouterDevice {
 		rows := hostMgr.FetchHostRouterClients(512)
 		if len(rows) == 0 {
@@ -255,6 +261,7 @@ func NewServer(dir string, corePID int) (*Server, error) {
 	}
 	failoverRuntime := failover.New(failover.Config{
 		Core: engMgr, EWMA: srv.ewmaMgr, ClashAPIBase: clashAPIAddr, ClashAPISecret: clashSecret,
+		ClashAPISecretProvider: dynamicClashSecret,
 		ManagedGroups: managedEWMA, LocalConnectivityCheck: func() bool {
 			return probeWANConnectivity("223.5.5.5:53", 300*time.Millisecond)
 		},
@@ -695,8 +702,9 @@ type Server struct {
 	coordinator        *RuntimeCoordinator
 	upstreamReg        *upstream.Registry
 	autoSyncGuard      *sub.AutoSyncGuard
-	subSnapshots       *sub.SnapshotStore
-	subSyncMu          sync.Mutex
+	subSnapshots           *sub.SnapshotStore
+	subSyncMu              sync.Mutex
+	allowPrivateSubTargets bool // test-only seam for httptest loopback subscription mocks
 	wanHealer          *dataplane.WANHealer
 	userOverrideMgr    *compiler.UserOverrideManager
 	stallDetector      *probe.PassiveStallDetector
@@ -1210,6 +1218,42 @@ func (s *Server) hasHostRouteLinkage() bool {
 		return true
 	}
 	return s.hostMgr != nil && s.hostMgr.IsIKuaiOrOpenWrtConfigured()
+}
+
+// syncDNSRewritesOnBoot reconciles config.ir.json dns_rewrites with dns_rewrite.json without
+// letting a stale/empty dns_rewrite.json silently wipe entries already stored in config.ir.json.
+func syncDNSRewritesOnBoot(cfgIR *schema.ConfigIR, rwMgr *dnsrewrite.Manager) {
+	if cfgIR == nil || rwMgr == nil {
+		return
+	}
+	rwCfg := rwMgr.GetConfig()
+	if len(cfgIR.DNSRewrites) > 0 {
+		rwDomains := make(map[string]bool, len(rwCfg.Rules))
+		for _, r := range rwCfg.Rules {
+			rwDomains[strings.ToLower(strings.TrimSpace(r.Domain))] = true
+		}
+		stale := false
+		for _, r := range cfgIR.DNSRewrites {
+			d := strings.ToLower(strings.TrimSpace(r.Domain))
+			if d != "" && !rwDomains[d] {
+				stale = true
+				break
+			}
+		}
+		if stale {
+			merged := dnsrewrite.Config{
+				Enabled: cfgIR.DNSRewriteEnabled,
+				Rules:   make([]schema.DNSRewriteRule, len(cfgIR.DNSRewrites)),
+			}
+			copy(merged.Rules, cfgIR.DNSRewrites)
+			if err := rwMgr.SaveConfig(merged); err != nil {
+				log.Printf("[DNSRewrite] failed to migrate config.ir.json rewrites into dns_rewrite.json: %v", err)
+			}
+			return
+		}
+	}
+	cfgIR.DNSRewriteEnabled = rwCfg.Enabled
+	cfgIR.DNSRewrites = rwCfg.Rules
 }
 
 // ──────────────────────────────────────────────
