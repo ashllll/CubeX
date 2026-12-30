@@ -297,22 +297,19 @@ cubex_fetch_expected_sha256() {
     _cfes_tag="$1"
     _cfes_name="$2"
     [ -n "$_cfes_tag" ] && [ -n "$_cfes_name" ] || return 1
+    # Fetch SHA256SUMS strictly from official direct GitHub URL (never from untrusted mirrors).
+    # Fail closed if unreachable or entry missing so mirrors cannot forge checksums.
     _cfes_url="https://github.com/zyeyefyass/CubeX/releases/download/${_cfes_tag}/SHA256SUMS"
-    for _cfes_m in $(cubex_ordered_mirrors); do
-        if [ "$_cfes_m" != "DIRECT" ]; then
-            _cfes_link="${_cfes_m}/${_cfes_url}"
-        else
-            _cfes_link="${_cfes_url}"
+    _cfes_body=$(_cubex_http_get "$_cfes_url" 10 || true)
+    if [ -n "$_cfes_body" ]; then
+        _cfes_hash=$(printf '%s\n' "$_cfes_body" | awk -v fn="$_cfes_name" '$2 == fn || $2 == ("*" fn) { print $1; exit }' | tr 'A-F' 'a-f')
+        if [ "${#_cfes_hash}" -eq 64 ]; then
+            case "$_cfes_hash" in
+                *[!0-9a-f]*) return 1 ;;
+                *) printf '%s\n' "$_cfes_hash"; return 0 ;;
+            esac
         fi
-        _cfes_body=$(_cubex_http_get "$_cfes_link" 6 || true)
-        if [ -n "$_cfes_body" ]; then
-            _cfes_hash=$(printf '%s\n' "$_cfes_body" | awk -v fn="$_cfes_name" '$2 == fn || $2 == ("*" fn) { print $1; exit }' | tr 'A-F' 'a-f')
-            if [ -n "$_cfes_hash" ]; then
-                printf '%s\n' "$_cfes_hash"
-                return 0
-            fi
-        fi
-    done
+    fi
     return 1
 }
 
@@ -588,10 +585,9 @@ cubex_extract_native_into_store() {
     _ceni_idir="$2"
     _ceni_store="$3"
     [ -f "$_ceni_zf" ] && [ -n "$_ceni_idir" ] && [ -n "$_ceni_store" ] || return 1
-    _ceni_stage="/tmp/cubex_stage_$$"
-    rm -rf "$_ceni_stage" 2>/dev/null || true
-    mkdir -p "$_ceni_stage" "$_ceni_idir/bin" "${_ceni_store}/data" "${_ceni_store}/etc/rules" || return 1
-    zip_extract_pkg "$_ceni_zf" "$_ceni_stage" "0"
+    _ceni_stage=$(mktemp -d "${TMPDIR:-/tmp}/cubex_stage.XXXXXX") || return 1
+    mkdir -p "$_ceni_idir/bin" "${_ceni_store}/data" "${_ceni_store}/etc/rules" || { rm -rf "$_ceni_stage"; return 1; }
+    zip_extract_pkg "$_ceni_zf" "$_ceni_stage" "0" || { rm -rf "$_ceni_stage"; return 1; }
     _ceni_root="$_ceni_stage"
     if [ ! -d "${_ceni_root}/bin" ]; then
         for _ceni_sub in "$_ceni_stage"/*; do
@@ -605,27 +601,46 @@ cubex_extract_native_into_store() {
         for _ceni_bf in "${_ceni_root}/bin/"*; do
             [ -f "$_ceni_bf" ] || continue
             _ceni_bn=$(basename "$_ceni_bf")
-            rm -f "${_ceni_idir}/bin/${_ceni_bn}" 2>/dev/null || true
-            cp -f "$_ceni_bf" "${_ceni_idir}/bin/${_ceni_bn}" 2>/dev/null || true
+            _ceni_tmp_bin=$(mktemp "${_ceni_idir}/bin/.${_ceni_bn}.XXXXXX") || { rm -rf "$_ceni_stage"; return 1; }
+            if ! cp -f "$_ceni_bf" "$_ceni_tmp_bin"; then
+                rm -f "$_ceni_tmp_bin"
+                rm -rf "$_ceni_stage"
+                return 1
+            fi
+            if ! chmod 755 "$_ceni_tmp_bin"; then
+                rm -f "$_ceni_tmp_bin"
+                rm -rf "$_ceni_stage"
+                return 1
+            fi
+            if ! mv -fT "$_ceni_tmp_bin" "${_ceni_idir}/bin/${_ceni_bn}" 2>/dev/null; then
+                if ! mv -f "$_ceni_tmp_bin" "${_ceni_idir}/bin/${_ceni_bn}"; then
+                    rm -f "$_ceni_tmp_bin"
+                    rm -rf "$_ceni_stage"
+                    return 1
+                fi
+            fi
         done
-        chmod +x "${_ceni_idir}/bin/"* 2>/dev/null || true
     fi
     for _ceni_meta in meta.json README.md LICENSE docker-compose.yml; do
-        [ -f "${_ceni_root}/${_ceni_meta}" ] && cp -f "${_ceni_root}/${_ceni_meta}" "${_ceni_idir}/${_ceni_meta}" 2>/dev/null || true
+        if [ -f "${_ceni_root}/${_ceni_meta}" ]; then
+            cp -f "${_ceni_root}/${_ceni_meta}" "${_ceni_idir}/${_ceni_meta}" || { rm -rf "$_ceni_stage"; return 1; }
+        fi
     done
     if [ -d "${_ceni_root}/etc/rules" ]; then
-        cp -rf "${_ceni_root}/etc/rules/." "${_ceni_store}/etc/rules/" 2>/dev/null || true
+        cp -rf "${_ceni_root}/etc/rules/." "${_ceni_store}/etc/rules/" || { rm -rf "$_ceni_stage"; return 1; }
     fi
-    for _ceni_gf in GeoIP.dat geosite.dat; do
-        [ -f "${_ceni_root}/etc/${_ceni_gf}" ] && cp -f "${_ceni_root}/etc/${_ceni_gf}" "${_ceni_store}/etc/${_ceni_gf}" 2>/dev/null || true
+    for _ceni_gf in geoip.dat GeoIP.dat geosite.dat; do
+        if [ -f "${_ceni_root}/etc/${_ceni_gf}" ]; then
+            cp -f "${_ceni_root}/etc/${_ceni_gf}" "${_ceni_store}/etc/${_ceni_gf}" || { rm -rf "$_ceni_stage"; return 1; }
+        fi
     done
     for _ceni_cfg in config.yaml config.json; do
         if [ -f "${_ceni_root}/etc/${_ceni_cfg}" ] && [ ! -e "${_ceni_store}/etc/${_ceni_cfg}" ]; then
-            cp -f "${_ceni_root}/etc/${_ceni_cfg}" "${_ceni_store}/etc/${_ceni_cfg}" 2>/dev/null || true
+            cp -f "${_ceni_root}/etc/${_ceni_cfg}" "${_ceni_store}/etc/${_ceni_cfg}" || { rm -rf "$_ceni_stage"; return 1; }
         fi
     done
     if [ -f "${_ceni_root}/data/config.ir.json" ] && [ ! -s "${_ceni_store}/data/config.ir.json" ]; then
-        cp -f "${_ceni_root}/data/config.ir.json" "${_ceni_store}/data/config.ir.json" 2>/dev/null || true
+        cp -f "${_ceni_root}/data/config.ir.json" "${_ceni_store}/data/config.ir.json" || { rm -rf "$_ceni_stage"; return 1; }
     fi
     rm -rf "$_ceni_stage" 2>/dev/null || true
     return 0

@@ -630,8 +630,7 @@ MIGRATE_EOF
     UNPACKED_OK=0
     if [ -n "$CHOSEN_ZIP" ] && [ -s "$CHOSEN_ZIP" ]; then
         msg "${GREEN}✓ 宿主机完整发布包就绪 (${CHOSEN_ZIP})，执行宿主规范化解压与推入...${NC}"
-        UNPACK_TMP="/tmp/cubex_unpack_$$"
-        rm -rf "$UNPACK_TMP" && mkdir -p "$UNPACK_TMP"
+        UNPACK_TMP=$(mktemp -d "${TMPDIR:-/tmp}/cubex_unpack.XXXXXX") || exit 1
         UNPACKED=0
         if command -v python3 >/dev/null 2>&1; then
             if python3 -c '
