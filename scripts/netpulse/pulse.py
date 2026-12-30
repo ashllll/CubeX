@@ -33,10 +33,46 @@ CN = ("https://connectivitycheck.platform.hicloud.com/generate_204",
 PROXY = ("https://www.gstatic.com/generate_204", "https://cp.cloudflare.com/generate_204")
 
 
+def _resolve_cubex_token():
+    for env_key in ("NETPULSE_CUBEX_TOKEN", "NETDOCTOR_CUBEX_TOKEN", "CUBEX_API_TOKEN", "CUBEX_TOKEN"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return val
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY", "").strip()
+    if cred_dir:
+        for name in ("cubex-token", "cubex-api-token", "cubex_token", "cubex_api_token", "api-token"):
+            try:
+                val = (Path(cred_dir) / name).read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeError):
+                continue
+            if val:
+                return val
+    now = time.time()
+    for cand in ("/opt/cubex/store/data/console-sessions.json", "/opt/cubex/data/console-sessions.json",
+                 "store/data/console-sessions.json", "data/console-sessions.json"):
+        try:
+            data = json.loads(Path(cand).read_text(encoding="utf-8"))
+            sessions = data.get("sessions") or {}
+            best_tok, best_exp = "", 0.0
+            for tok, exp_raw in sessions.items():
+                exp_ts = timestamp(exp_raw)
+                if tok and exp_ts > now and exp_ts > best_exp:
+                    best_tok, best_exp = tok, exp_ts
+            if best_tok:
+                return best_tok
+        except (OSError, ValueError, TypeError, AttributeError, UnicodeError):
+            continue
+    return None
+
+
 def fetch(path, timeout=1):
     conn = http.client.HTTPConnection("127.0.0.1:2026", timeout=timeout)
     try:
-        conn.request("GET", path)
+        headers = {}
+        token = _resolve_cubex_token()
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        conn.request("GET", path, headers=headers)
         res = conn.getresponse()
         if res.status != 200 and not (path == "/healthz/dataplane" and res.status == 503):
             raise ValueError(f"HTTP {res.status}")
@@ -53,7 +89,9 @@ def fetch(path, timeout=1):
 
 def timestamp(value):
     try:
-        return datetime.fromisoformat(value).timestamp()
+        s = re.sub(r"Z$", "+00:00", str(value).strip())
+        s = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), s)
+        return datetime.fromisoformat(s).timestamp()
     except (TypeError, ValueError, OverflowError):
         return 0
 
@@ -446,7 +484,7 @@ class Pulse:
         await asyncio.sleep(offset)
         while True:
             start = time.monotonic()
-            if not proxy or self.paused is False:
+            if not proxy or self.paused is not True:
                 reason = ""
                 try:
                     result = await asyncio.to_thread(check, *args)

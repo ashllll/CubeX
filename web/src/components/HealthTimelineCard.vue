@@ -176,9 +176,11 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, inject, onMounted, onUnmounted, watch } from 'vue'
 import CbxIcon from './CbxIcon.vue'
 import { apiFetch } from '../utils/apiFetch.js'
+
+const app = inject('cubexApp', null)
 
 const categoryTabs = [
   { id: 'all', label: '全部' },
@@ -275,6 +277,7 @@ function formatLocalTime(tsMs, withSeconds = false) {
 }
 
 async function fetchTimeline(fullLimit = false) {
+  if (app?.needsAuthUnlock) return
   if (loading.value) return
   loading.value = true
   try {
@@ -335,6 +338,12 @@ onMounted(() => {
     if (document.visibilityState === 'visible') {
       pollTimer = setInterval(() => fetchTimeline(Boolean(dialogRef.value && dialogRef.value.open)), 30000)
     }
+  }
+})
+
+watch(() => app?.needsAuthUnlock, (locked, prev) => {
+  if (prev && !locked) {
+    fetchTimeline(Boolean(dialogRef.value && dialogRef.value.open))
   }
 })
 

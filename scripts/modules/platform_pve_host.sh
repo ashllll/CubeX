@@ -663,7 +663,17 @@ with zipfile.ZipFile(zpath, "r") as z:
                 UNPACKED=1
             fi
         elif command -v unzip >/dev/null 2>&1; then
-            if ! unzip -Z1 "$CHOSEN_ZIP" 2>/dev/null | grep -Eq '(^/|\\|(^|/)\.\.(/|$))'; then
+            _pve_znames=$(unzip -Z1 "$CHOSEN_ZIP" 2>/dev/null)
+            _pve_znames_rc=$?
+            _pve_zmodes=$(unzip -Z -l "$CHOSEN_ZIP" 2>/dev/null)
+            _pve_zmodes_rc=$?
+            if [ "$_pve_znames_rc" -ne 0 ] || [ -z "$_pve_znames" ] || [ "$_pve_zmodes_rc" -ne 0 ] || [ -z "$_pve_zmodes" ]; then
+                UNPACKED=0
+            elif printf '%s\n' "$_pve_znames" | grep -Eq '(^/|\\|(^|/)\.\.(/|$))'; then
+                UNPACKED=0
+            elif printf '%s\n' "$_pve_zmodes" | awk 'NR>2 && $1 ~ /^l/ {found=1} END {exit !found}'; then
+                UNPACKED=0
+            else
                 if unzip -q -o "$CHOSEN_ZIP" -d "$UNPACK_TMP/"; then
                     UNPACKED=1
                 fi

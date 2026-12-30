@@ -61,12 +61,18 @@ func (s *Server) applyDevicePolicyAndReload(ip, mac, mode, boundNode string) (bo
 	reloaded := false
 	var reloadErr error
 	if s.engMgr != nil {
+		s.subSyncMu.Lock()
 		ir := s.engMgr.GetIR()
+		var applyErr error
 		if ir != nil {
 			s.syncDevicePoliciesToIR(ir)
-			if err := s.applyConfigIR(ir); err != nil {
-				return false, err
-			}
+			applyErr = s.applyConfigIR(ir)
+		}
+		s.subSyncMu.Unlock()
+		if applyErr != nil {
+			return false, applyErr
+		}
+		if ir != nil {
 			if _, err := s.reloadActiveEngine(); err != nil {
 				reloadErr = err
 				log.Printf("⚠️ [DevicePolicy] 双核热重载失败 (ip=%s mode=%s): %v", ip, normMode, err)
@@ -561,11 +567,13 @@ func (s *Server) handleFamilyScenes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req schema.FamilyScenesConfig
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	s.subSyncMu.Lock()
 	ir := s.engMgr.GetIR()
 	ir.FamilyScenes = &req
 	var affectedIoT, affectedNAS int
@@ -594,7 +602,9 @@ func (s *Server) handleFamilyScenes(w http.ResponseWriter, r *http.Request) {
 		}
 		s.syncDevicePoliciesToIR(ir)
 	}
-	if err := s.applyConfigIR(ir); err != nil {
+	err := s.applyConfigIR(ir)
+	s.subSyncMu.Unlock()
+	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
 		return

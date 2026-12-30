@@ -221,7 +221,9 @@ func (r *Responder) Status() Status {
 func (r *Responder) serveLoop(ctx context.Context, conn *net.UDPConn, mcastAddr *net.UDPAddr) {
 	defer func() {
 		r.mu.Lock()
-		r.running = false
+		if r.conn == conn || r.conn == nil {
+			r.running = false
+		}
 		r.mu.Unlock()
 	}()
 	buf := make([]byte, 4096)

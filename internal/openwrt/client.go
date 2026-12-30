@@ -104,8 +104,10 @@ func (c *Client) getBaseURL() string {
 // Probe checks connectivity and returns OpenWrt system telemetry.
 func (c *Client) Probe() (*SystemInfo, error) {
 	// 1. Try UBUS first
-	if info, err := c.probeViaUbus(); err == nil && info != nil {
-		return info, nil
+	if c.cfg.Port != 22 {
+		if info, err := c.probeViaUbus(); err == nil && info != nil {
+			return info, nil
+		}
 	}
 
 	// 2. Fallback to SSH
@@ -316,7 +318,7 @@ func (c *Client) runSSHCommandWithTimeout(cmd string, execTimeout time.Duration)
 		return "", fmt.Errorf("openwrt host is empty")
 	}
 	sshPort := 22
-	if c.cfg.Port > 0 && c.cfg.Port != 80 && c.cfg.Port != 443 {
+	if c.cfg.Port > 0 && c.cfg.Port != 80 && c.cfg.Port != 443 && c.cfg.Port != 8080 && c.cfg.Port != 8443 {
 		sshPort = c.cfg.Port
 	}
 
@@ -325,32 +327,41 @@ func (c *Client) runSSHCommandWithTimeout(cmd string, execTimeout time.Duration)
 		dialTimeout = execTimeout
 	}
 
-	kiAttempts := 0
-	sshConfig := &ssh.ClientConfig{
-		User: c.cfg.User,
-		Auth: []ssh.AuthMethod{
-			ssh.Password(c.cfg.Password),
-			ssh.KeyboardInteractive(func(user, instruction string, questions []string, echos []bool) ([]string, error) {
-				if len(questions) == 0 {
-					return nil, nil
-				}
-				kiAttempts++
-				if kiAttempts > 2 {
-					return nil, fmt.Errorf("too many keyboard-interactive attempts")
-				}
-				answers := make([]string, len(questions))
-				for i := range questions {
-					answers[i] = c.cfg.Password
-				}
-				return answers, nil
-			}),
-		},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         dialTimeout,
+	dialSSH := func(port int) (*ssh.Client, string, error) {
+		kiAttempts := 0
+		sshConfig := &ssh.ClientConfig{
+			User: c.cfg.User,
+			Auth: []ssh.AuthMethod{
+				ssh.Password(c.cfg.Password),
+				ssh.KeyboardInteractive(func(user, instruction string, questions []string, echos []bool) ([]string, error) {
+					if len(questions) == 0 {
+						return nil, nil
+					}
+					kiAttempts++
+					if kiAttempts > 2 {
+						return nil, fmt.Errorf("too many keyboard-interactive attempts")
+					}
+					answers := make([]string, len(questions))
+					for i := range questions {
+						answers[i] = c.cfg.Password
+					}
+					return answers, nil
+				}),
+			},
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+			Timeout:         dialTimeout,
+		}
+		addr := net.JoinHostPort(c.cfg.Host, strconv.Itoa(port))
+		client, err := ssh.Dial("tcp", addr, sshConfig)
+		return client, addr, err
 	}
 
-	addr := net.JoinHostPort(c.cfg.Host, fmt.Sprintf("%d", sshPort))
-	client, err := ssh.Dial("tcp", addr, sshConfig)
+	client, addr, err := dialSSH(sshPort)
+	if err != nil && sshPort != 22 {
+		if fallbackClient, fallbackAddr, fallbackErr := dialSSH(22); fallbackErr == nil {
+			client, addr, err = fallbackClient, fallbackAddr, nil
+		}
+	}
 	if err != nil {
 		return "", fmt.Errorf("ssh dial to OpenWrt (%s) failed: %w", addr, err)
 	}
@@ -626,37 +637,43 @@ if ip link show macvlan-shim >/dev/null 2>&1; then
 fi
 uci commit network
 
-# 1.1 Seamless 2026 Port Forwarding (UCI Redirect + Hairpin NAT + Immediate Kernel DNAT)
+# 1.1 Seamless 2026 Port Forwarding (Scoped to LAN IP/device; never exposed to WAN)
+LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
+LAN_DEV=$(uci -q get network.lan.device 2>/dev/null || uci -q get network.lan.ifname 2>/dev/null || echo br-lan)
+LAN_DEV=${LAN_DEV%% *}
 uci -q delete firewall.cubex_dnat || true
-uci set firewall.cubex_dnat=redirect
-uci set firewall.cubex_dnat.name='CubeX-Panel-2026'
-uci set firewall.cubex_dnat.src='lan'
-uci set firewall.cubex_dnat.src_dport='2026'
-uci set firewall.cubex_dnat.dest='lan'
-uci set firewall.cubex_dnat.dest_ip='%[1]s'
-uci set firewall.cubex_dnat.dest_port='2026'
-uci set firewall.cubex_dnat.proto='tcp'
-uci set firewall.cubex_dnat.target='DNAT'
-
-# Hairpin NAT: only create UCI nat section on fw4 (fw3 / Xiaomi stock OpenWrt 18.06 misinterprets UCI nat and degrades LAN offload)
 uci -q delete firewall.cubex_hairpin || true
-if command -v fw4 >/dev/null 2>&1 || { [ -f /etc/init.d/firewall ] && grep -q "fw4" /etc/init.d/firewall; }; then
-    uci set firewall.cubex_hairpin=nat
-    uci set firewall.cubex_hairpin.name='CubeX-Hairpin-NAT'
-    uci set firewall.cubex_hairpin.src='lan'
-    uci set firewall.cubex_hairpin.dest_ip='%[1]s'
-    uci set firewall.cubex_hairpin.dest_port='2026'
-    uci set firewall.cubex_hairpin.proto='tcp'
-    uci set firewall.cubex_hairpin.target='MASQUERADE'
+if [ -n "$LAN_IP" ] && [ "$LAN_IP" != "%[1]s" ]; then
+    uci set firewall.cubex_dnat=redirect
+    uci set firewall.cubex_dnat.name='CubeX-Panel-2026'
+    uci set firewall.cubex_dnat.src='lan'
+    uci set firewall.cubex_dnat.src_dip="$LAN_IP"
+    uci set firewall.cubex_dnat.src_dport='2026'
+    uci set firewall.cubex_dnat.dest='lan'
+    uci set firewall.cubex_dnat.dest_ip='%[1]s'
+    uci set firewall.cubex_dnat.dest_port='2026'
+    uci set firewall.cubex_dnat.proto='tcp'
+    uci set firewall.cubex_dnat.target='DNAT'
+
+    # Hairpin NAT: only create UCI nat section on fw4 (fw3 / Xiaomi stock OpenWrt 18.06 misinterprets UCI nat and degrades LAN offload)
+    if command -v fw4 >/dev/null 2>&1 || { [ -f /etc/init.d/firewall ] && grep -q "fw4" /etc/init.d/firewall; }; then
+        uci set firewall.cubex_hairpin=nat
+        uci set firewall.cubex_hairpin.name='CubeX-Hairpin-NAT'
+        uci set firewall.cubex_hairpin.src='lan'
+        uci set firewall.cubex_hairpin.dest_ip='%[1]s'
+        uci set firewall.cubex_hairpin.dest_port='2026'
+        uci set firewall.cubex_hairpin.proto='tcp'
+        uci set firewall.cubex_hairpin.target='MASQUERADE'
+    fi
+
+    iptables -t nat -C PREROUTING -i "$LAN_DEV" -d "$LAN_IP" -p tcp --dport 2026 -j DNAT --to-destination %[1]s:2026 2>/dev/null || \
+    iptables -t nat -I PREROUTING 1 -i "$LAN_DEV" -d "$LAN_IP" -p tcp --dport 2026 -j DNAT --to-destination %[1]s:2026 2>/dev/null || true
+    iptables -t nat -C POSTROUTING -o "$LAN_DEV" -p tcp -d %[1]s --dport 2026 -j MASQUERADE 2>/dev/null || \
+    iptables -t nat -I POSTROUTING 1 -o "$LAN_DEV" -p tcp -d %[1]s --dport 2026 -j MASQUERADE 2>/dev/null || true
+    iptables -C FORWARD -i "$LAN_DEV" -p tcp -d %[1]s --dport 2026 -j ACCEPT 2>/dev/null || \
+    iptables -I FORWARD 1 -i "$LAN_DEV" -p tcp -d %[1]s --dport 2026 -j ACCEPT 2>/dev/null || true
 fi
 uci commit firewall
-
-iptables -t nat -C PREROUTING -p tcp --dport 2026 -j DNAT --to-destination %[1]s:2026 2>/dev/null || \
-iptables -t nat -I PREROUTING 1 -p tcp --dport 2026 -j DNAT --to-destination %[1]s:2026 2>/dev/null || true
-iptables -t nat -C POSTROUTING -p tcp -d %[1]s --dport 2026 -j MASQUERADE 2>/dev/null || \
-iptables -t nat -I POSTROUTING 1 -p tcp -d %[1]s --dport 2026 -j MASQUERADE 2>/dev/null || true
-iptables -C FORWARD -p tcp -d %[1]s --dport 2026 -j ACCEPT 2>/dev/null || \
-iptables -I FORWARD 1 -p tcp -d %[1]s --dport 2026 -j ACCEPT 2>/dev/null || true
 
 # 1.2 mwan3 Multi-WAN Anti-Hijack Exemption & Main Table Precedence
 ip rule del to 198.18.0.0/15 lookup main pref 100 2>/dev/null || true
@@ -806,21 +823,18 @@ done
 # 3. Universal Firewall Forwarding (Natively compatible with fw4 nftables & fw3 iptables)
 rm -f /etc/nftables.d/10-cubex-bypass.nft 2>/dev/null || true
 
-# Flow Offloading (流量加速) 避坑加固: 豁免 198.18.0.0/15, 杜绝旁路规则被快路径跳过
-if [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ] || [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = "1" ]; then
-    mkdir -p /etc/nftables.d 2>/dev/null || true
-    cat << 'NFT_EOF' > /etc/nftables.d/10-cubex-offload-exempt.nft
-chain cubex_flow_exempt {
-    type filter hook forward priority -5; policy accept;
-    ip daddr 198.18.0.0/15 counter return
-    ip saddr 198.18.0.0/15 counter return
-}
+rm -f /etc/nftables.d/10-cubex-offload-exempt.nft 2>/dev/null || true
+[ -z "$LAN_DEV" ] && LAN_DEV="br-lan"
+# Flow Offloading exemption before fw4 flow add @ft; scoped to LAN interfaces and persists across firewall reload
+mkdir -p /usr/share/nftables.d/chain-pre/forward
+cat << NFT_EOF > /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft
+iifname { "${LAN_DEV}", "macvlan-shim" } ip daddr 198.18.0.0/15 counter accept
+iifname { "${LAN_DEV}", "macvlan-shim" } ip saddr 198.18.0.0/15 counter accept
 NFT_EOF
-    nft insert rule inet fw4 forward ip daddr 198.18.0.0/15 counter return comment \"cubex_exempt\" 2>/dev/null || true
-    nft insert rule inet fw4 forward ip saddr 198.18.0.0/15 counter return comment \"cubex_exempt\" 2>/dev/null || true
-fi
+nft insert rule inet fw4 forward iifname "$LAN_DEV" ip daddr 198.18.0.0/15 counter accept comment \"cubex_exempt\" 2>/dev/null || true
+nft insert rule inet fw4 forward iifname "$LAN_DEV" ip saddr 198.18.0.0/15 counter accept comment \"cubex_exempt\" 2>/dev/null || true
 
-# UCI Firewall Rule: allow 198.18.0.0/15 bypass traffic across all zones; guard fw4-only options cleanly
+# UCI Firewall Rule: allow LAN-originated 198.18.0.0/15 IPv4 bypass traffic; guard fw4-only options cleanly
 IS_FW4=0
 if command -v fw4 >/dev/null 2>&1 || { [ -f /etc/init.d/firewall ] && grep -q "fw4" /etc/init.d/firewall; }; then
     IS_FW4=1
@@ -828,7 +842,8 @@ fi
 uci -q delete firewall.cubex_bypass || true
 uci set firewall.cubex_bypass=rule
 uci set firewall.cubex_bypass.name='CubeX-Bypass-Forward'
-uci set firewall.cubex_bypass.src='*'
+uci set firewall.cubex_bypass.family='ipv4'
+uci set firewall.cubex_bypass.src='lan'
 uci set firewall.cubex_bypass.dest='*'
 uci set firewall.cubex_bypass.dest_ip='198.18.0.0/15'
 uci set firewall.cubex_bypass.proto='all'
@@ -902,7 +917,11 @@ fi
 }
 
 func buildIPv6HardeningScript() string {
-	return `
+	return buildIPv6HardeningScriptFor(false)
+}
+
+func buildIPv6HardeningScriptFor(preserveHostDHCP bool) string {
+	script := `
 set -e
 # 1. Stop odhcpd from broadcasting operator IPv6 DNS in Router Advertisements (RA)
 # Only touch dhcp.lan when it exists; preserve existing ra / dhcpv6 modes (disabled / relay / server)
@@ -916,11 +935,23 @@ if uci -q get dhcp.lan >/dev/null 2>&1; then
     fi
 fi
 
-# 2. Intercept external DNS leaks on port 53 (redirect external port 53 to local/cubex)
+# 1.1 Persist LAN-scoped fw4 flow-offload exemption before flow add @ft
+LAN_DEV=$(uci -q get network.lan.device 2>/dev/null || uci -q get network.lan.ifname 2>/dev/null || echo "br-lan")
+LAN_DEV=${LAN_DEV%% *}
+[ -z "$LAN_DEV" ] && LAN_DEV="br-lan"
+mkdir -p /usr/share/nftables.d/chain-pre/forward
+cat << NFT_EOF > /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft
+iifname { "${LAN_DEV}", "macvlan-shim" } ip daddr 198.18.0.0/15 counter accept
+iifname { "${LAN_DEV}", "macvlan-shim" } ip saddr 198.18.0.0/15 counter accept
+NFT_EOF
+`
+	if preserveHostDHCP {
+		return script + "\n# 2. PreserveHostDHCP enabled: skip DNS intercept\n"
+	}
+	return script + `
+# 2. Intercept external DNS leaks on port 53 (DNAT to CubeX gateway + hairpin MASQUERADE; redirect only when unset)
 if command -v fw4 >/dev/null 2>&1 || ([ -f /etc/init.d/firewall ] && grep -q "fw4" /etc/init.d/firewall); then
-    LAN_DEV=$(uci -q get network.lan.device 2>/dev/null || uci -q get network.lan.ifname 2>/dev/null || echo "br-lan")
-    LAN_DEV=${LAN_DEV%% *}
-    [ -z "$LAN_DEV" ] && LAN_DEV="br-lan"
+    LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
     CUBEX_GW=$(uci -q get network.cubex_fakeip.gateway 2>/dev/null || true)
     mkdir -p /etc/nftables.d
     {
@@ -930,10 +961,18 @@ if command -v fw4 >/dev/null 2>&1 || ([ -f /etc/init.d/firewall ] && grep -q "fw
         if [ -n "$CUBEX_GW" ]; then
             echo "    ip saddr ${CUBEX_GW} return"
             echo "    ip daddr ${CUBEX_GW} return"
+            echo "    iifname \"${LAN_DEV}\" ip saddr != ${CUBEX_GW} meta l4proto { tcp, udp } th dport 53 counter dnat ip to ${CUBEX_GW}:53"
+        else
+            echo "    iifname \"${LAN_DEV}\" udp dport 53 redirect"
+            echo "    iifname \"${LAN_DEV}\" tcp dport 53 redirect"
         fi
-        echo "    iifname \"${LAN_DEV}\" udp dport 53 redirect"
-        echo "    iifname \"${LAN_DEV}\" tcp dport 53 redirect"
         echo "}"
+        if [ -n "$CUBEX_GW" ] && [ "$CUBEX_GW" != "$LAN_IP" ]; then
+            echo "chain cubex_dns_hairpin {"
+            echo "    type nat hook postrouting priority srcnat; policy accept;"
+            echo "    oifname \"${LAN_DEV}\" ip daddr ${CUBEX_GW} meta l4proto { tcp, udp } th dport 53 counter masquerade"
+            echo "}"
+        fi
     } > /etc/nftables.d/20-cubex-dns-intercept.nft
     /etc/init.d/firewall reload >/dev/null 2>&1 || true
 fi
@@ -943,7 +982,7 @@ fi
 // ApplyIPv6Hardening minimally locks odhcpd RDNSS broadcast to prevent operator IPv6 DNS leakage
 // without overriding the host's existing ra/dhcpv6 mode or failing on hosts without dhcp.lan/odhcpd.
 func (c *Client) ApplyIPv6Hardening() ([]string, error) {
-	script := buildIPv6HardeningScript()
+	script := buildIPv6HardeningScriptFor(c.cfg.PreserveHostDHCP)
 	out, err := c.runSSHCommand(script)
 	if err != nil {
 		return nil, fmt.Errorf("ApplyIPv6Hardening failed on OpenWrt: %w (%s)", err, out)
@@ -1018,6 +1057,9 @@ rm -f /etc/init.d/cubex-watchdog /usr/bin/cubex-watchdog.sh
 
 # 2. Clean kernel route, ip rules, iptables & nftables overrides
 OLD_CUBEX_IP=$(uci -q get network.cubex_fakeip.gateway 2>/dev/null || uci -q get firewall.cubex_dnat.dest_ip 2>/dev/null || true)
+OLD_LAN_IP=$(uci -q get firewall.cubex_dnat.src_dip 2>/dev/null || true)
+LAN_DEV=$(uci -q get network.lan.device 2>/dev/null || uci -q get network.lan.ifname 2>/dev/null || echo br-lan)
+LAN_DEV=${LAN_DEV%% *}
 for cidr in 198.18.0.0/15 198.18.0.0/16 198.19.0.0/16; do
     ip route del "$cidr" 2>/dev/null || true
 done
@@ -1031,6 +1073,11 @@ if [ -n "$OLD_CUBEX_IP" ]; then
     iptables -t nat -D PREROUTING -p tcp --dport 2026 -j DNAT --to-destination "${OLD_CUBEX_IP}:2026" 2>/dev/null || true
     iptables -t nat -D POSTROUTING -p tcp -d "$OLD_CUBEX_IP" --dport 2026 -j MASQUERADE 2>/dev/null || true
     iptables -D FORWARD -p tcp -d "$OLD_CUBEX_IP" --dport 2026 -j ACCEPT 2>/dev/null || true
+    if [ -n "$OLD_LAN_IP" ] && [ -n "$LAN_DEV" ]; then
+        iptables -t nat -D PREROUTING -i "$LAN_DEV" -d "$OLD_LAN_IP" -p tcp --dport 2026 -j DNAT --to-destination "${OLD_CUBEX_IP}:2026" 2>/dev/null || true
+        iptables -t nat -D POSTROUTING -o "$LAN_DEV" -p tcp -d "$OLD_CUBEX_IP" --dport 2026 -j MASQUERADE 2>/dev/null || true
+        iptables -D FORWARD -i "$LAN_DEV" -p tcp -d "$OLD_CUBEX_IP" --dport 2026 -j ACCEPT 2>/dev/null || true
+    fi
 fi
 iptables -D FORWARD -d 198.18.0.0/15 -j ACCEPT 2>/dev/null || true
 iptables -D FORWARD -s 198.18.0.0/15 -j ACCEPT 2>/dev/null || true
@@ -1040,7 +1087,7 @@ iptables -t mangle -D PREROUTING -s 198.18.0.0/15 -j ACCEPT 2>/dev/null || true
 if [ -f /etc/firewall.user ]; then
     sed -i '/198\.18\.0\.0\/15/d' /etc/firewall.user 2>/dev/null || true
 fi
-rm -f /etc/nftables.d/10-cubex-offload-exempt.nft /etc/nftables.d/20-cubex-dns-intercept.nft 2>/dev/null || true
+rm -f /etc/nftables.d/10-cubex-offload-exempt.nft /etc/nftables.d/20-cubex-dns-intercept.nft /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft 2>/dev/null || true
 if command -v nft >/dev/null 2>&1; then
     for chain in forward mwan3_hook; do
         nft -a list chain inet fw4 "$chain" 2>/dev/null | grep -E "198\.18\.0\.0/15|cubex_exempt" | sed -n 's/.*# handle \([0-9][0-9]*\).*/\1/p' | while read -r h; do
@@ -1049,6 +1096,7 @@ if command -v nft >/dev/null 2>&1; then
     done
     nft delete chain inet fw4 cubex_flow_exempt 2>/dev/null || true
     nft delete chain inet fw4 cubex_dns_fix 2>/dev/null || true
+    nft delete chain inet fw4 cubex_dns_hairpin 2>/dev/null || true
 fi
 if command -v conntrack >/dev/null 2>&1; then
     for cidr in 198.18.0.0/15 198.18.0.0/16 198.19.0.0/16; do

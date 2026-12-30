@@ -719,7 +719,9 @@ func (s *Server) handleSystemBackupExport(w http.ResponseWriter, r *http.Request
 	desensitize := strings.EqualFold(strings.TrimSpace(q.Get("desensitize")), "true") ||
 		strings.TrimSpace(q.Get("desensitize")) == "1" ||
 		strings.EqualFold(strings.TrimSpace(q.Get("mode")), "desensitized")
-	if !desensitize && strings.TrimSpace(os.Getenv("CUBEX_REQUIRE_AUTH_FOR_FULL_BACKUP")) == "1" {
+	allowUnauthFull := strings.TrimSpace(os.Getenv("CUBEX_REQUIRE_AUTH_FOR_FULL_BACKUP")) == "0" ||
+		strings.TrimSpace(os.Getenv("CUBEX_ALLOW_UNAUTHENTICATED_FULL_BACKUP")) == "1"
+	if !desensitize && !allowUnauthFull {
 		if (s.authMgr == nil || !s.authMgr.IsEnabled()) && !isLoopbackRemoteAddr(r.RemoteAddr) {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusForbidden)

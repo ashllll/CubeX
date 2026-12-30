@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -112,23 +113,25 @@ type Stats struct {
 
 // Manager manages adblock metrics and real-time intercepted domain records.
 type Manager struct {
-	mu            sync.RWMutex
-	records       []BlockedRecord
-	maxRecords    int
-	blockedToday  int
-	blockedTotal  int
-	cachedRules   int
-	lastCheck     time.Time
-	mihomoAPI      string
-	secretProvider func() string
-	queryCount    int
-	blockedCount  int
-	startTime     time.Time
-	topBlocked    []TopBlockedItem
-	dataDir       string
-	filterConfig  FilterConfig
-	stopCh        chan struct{}
-	stopOnce      sync.Once
+	mu                  sync.RWMutex
+	records             []BlockedRecord
+	maxRecords          int
+	blockedToday        int
+	blockedTotal        int
+	cachedRules         int
+	statsDate           string
+	lastAutoUpdateDate  string
+	lastCheck           time.Time
+	mihomoAPI           string
+	secretProvider      func() string
+	queryCount          int
+	blockedCount        int
+	startTime           time.Time
+	topBlocked          []TopBlockedItem
+	dataDir             string
+	filterConfig        FilterConfig
+	stopCh              chan struct{}
+	stopOnce            sync.Once
 	lastStatsSave       time.Time
 	statsDirty          bool
 	allowPrivateTargets bool
@@ -150,6 +153,7 @@ func NewManager(mihomoAPI string) *Manager {
 		maxRecords:   100,
 		blockedToday: 0,
 		blockedTotal: 0,
+		statsDate:    time.Now().Format("2006-01-02"),
 		cachedRules:  226026,
 		mihomoAPI:    mihomoAPI,
 		queryCount:   0,
@@ -234,6 +238,7 @@ func (m *Manager) InitStorage(dir string) {
 	}
 	if ps.Date != "" {
 		todayStr := time.Now().Format("2006-01-02")
+		m.statsDate = todayStr
 		m.blockedTotal = ps.BlockedTotal
 		if ps.Date == todayStr {
 			// 同一天，平滑恢复今日拦截数与分类计数
@@ -325,11 +330,27 @@ const maxRuleSourceResponseBytes = 16 << 20
 
 var errBlockedRuleSourceTarget = errors.New("blocked loopback/link-local rule source target")
 
+var blockedRuleSourceCIDRs = []*net.IPNet{
+	{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}, // CGNAT 100.64.0.0/10
+	{IP: net.IPv4(198, 18, 0, 0), Mask: net.CIDRMask(15, 32)}, // Fake-IP 198.18.0.0/15
+}
+
 func isBlockedRuleSourceIP(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsPrivate() {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	for _, n := range blockedRuleSourceCIDRs {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func allowPrivateRuleSourceTargets(flag bool) bool {
@@ -381,6 +402,7 @@ func normalizeProxyDialAddr(u *url.URL) string {
 }
 
 func createSafeRuleSourceDialer(allowPrivate bool, isAllowedProxy func(string) bool, customLookup func(ctx context.Context, host string) ([]net.IP, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	allowPrivate = allowPrivateRuleSourceTargets(allowPrivate)
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 15 * time.Second}
 	lookup := customLookup
 	if lookup == nil {
@@ -450,18 +472,25 @@ func (m *Manager) ReloadFromDisk() {
 	}
 }
 
+func cloneFilterConfig(cfg FilterConfig) FilterConfig {
+	out := cfg
+	out.RuleSources = append([]RuleSource(nil), cfg.RuleSources...)
+	out.WhitelistDomains = append([]string(nil), cfg.WhitelistDomains...)
+	return out
+}
+
 // GetFilterConfig returns current domain filter configuration.
 func (m *Manager) GetFilterConfig() FilterConfig {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.filterConfig
+	return cloneFilterConfig(m.filterConfig)
 }
 
 // SaveFilterConfig updates and persists complete filter configuration.
 func (m *Manager) SaveFilterConfig(cfg FilterConfig) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.filterConfig = cfg
+	m.filterConfig = cloneFilterConfig(cfg)
 	return m.saveFilterConfigLocked()
 }
 
@@ -702,15 +731,23 @@ func (m *Manager) StartScheduler(onUpdate func(msg string)) {
 					continue
 				}
 				now := time.Now()
-				curHHMM := now.Format("15:04")
-				if curHHMM == cfg.AutoUpdate.UpdateTime {
-					// Execute scheduled refresh on enabled sources
-					for _, src := range cfg.RuleSources {
-						if src.Enabled {
-							count, err := m.RefreshRuleSource(src.ID)
-							if err == nil && onUpdate != nil {
-								onUpdate(fmt.Sprintf("域名过滤自动更新计划: 规则源 [%s] 已更新至 %d 条规则", src.Name, count))
-							}
+				if !m.autoUpdateDue(cfg.AutoUpdate, now) {
+					continue
+				}
+				m.mu.Lock()
+				today := now.Format("2006-01-02")
+				if m.lastAutoUpdateDate == today {
+					m.mu.Unlock()
+					continue
+				}
+				m.lastAutoUpdateDate = today
+				m.mu.Unlock()
+				// Execute scheduled refresh on enabled sources
+				for _, src := range cfg.RuleSources {
+					if src.Enabled {
+						count, err := m.RefreshRuleSource(src.ID)
+						if err == nil && onUpdate != nil {
+							onUpdate(fmt.Sprintf("域名过滤自动更新计划: 规则源 [%s] 已更新至 %d 条规则", src.Name, count))
 						}
 					}
 				}
@@ -754,10 +791,70 @@ func ClassifyRule(rule string) InterceptCategory {
 }
 
 // RecordBlocked adds a blocked domain record to the live stream and increments atomic category counters.
+func (m *Manager) autoUpdateDue(cfg AutoUpdateConfig, now time.Time) bool {
+	if !cfg.Enabled || strings.TrimSpace(cfg.UpdateTime) == "" {
+		return false
+	}
+	parts := strings.Split(strings.TrimSpace(cfg.UpdateTime), ":")
+	if len(parts) != 2 {
+		return false
+	}
+	hh, err1 := strconv.Atoi(parts[0])
+	mm, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil || hh < 0 || hh > 23 || mm < 0 || mm > 59 {
+		return false
+	}
+	scheduled := time.Date(now.Year(), now.Month(), now.Day(), hh, mm, 0, 0, now.Location())
+	if now.Before(scheduled) {
+		return false
+	}
+	interval := cfg.IntervalDays
+	if interval < 1 {
+		interval = 1
+	}
+	m.mu.RLock()
+	lastDate := m.lastAutoUpdateDate
+	m.mu.RUnlock()
+	if lastDate != "" {
+		last, err := time.ParseInLocation("2006-01-02", lastDate, now.Location())
+		if err == nil {
+			today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+			elapsed := int(today.Sub(last).Hours() / 24)
+			if elapsed < interval {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (m *Manager) rollDailyStatsLocked(now time.Time) {
+	today := now.Format("2006-01-02")
+	if m.statsDate == "" {
+		m.statsDate = today
+		return
+	}
+	if m.statsDate == today {
+		return
+	}
+	m.blockedToday = 0
+	m.blockedCount = 0
+	m.queryCount = 0
+	m.catAds.Store(0)
+	m.catPrivacy.Store(0)
+	m.catMalicious.Store(0)
+	m.catOther.Store(0)
+	m.statsDate = today
+	m.statsDirty = true
+}
+
 func (m *Manager) RecordBlocked(domain, clientIP, rule string) {
 	if rule == "" {
 		rule = "ads_domain (217heidai)"
 	}
+	m.mu.Lock()
+	m.rollDailyStatsLocked(time.Now())
+	m.mu.Unlock()
 	// 🛡️ 战场三：无锁原子分类计数 (0 锁竞争、近 0 内存开销)
 	cat := ClassifyRule(rule)
 	switch cat {
@@ -886,12 +983,13 @@ func (m *Manager) SetCachedRules(total int) {
 func (m *Manager) GetStats(enabled bool, customRuleCount int) Stats {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := time.Now()
+	m.rollDailyStatsLocked(now)
 	// Refresh rule count if cached for over 60 seconds
 	if time.Since(m.lastCheck) > 60*time.Second {
 		m.lastCheck = time.Now()
 		netutil.SafeGo("GetStats_673", func() { m.FetchLiveRuleCount() })
 	}
-	now := time.Now()
 	liveQueries := m.queryCount
 	liveBlocked := m.blockedCount
 	blockedPct := 0.0
@@ -953,9 +1051,13 @@ func (m *Manager) GetStats(enabled bool, customRuleCount int) Stats {
 	copy(recCopy, m.records)
 	totalRules := m.cachedRules + customRuleCount
 	for _, src := range m.filterConfig.RuleSources {
-		if src.Enabled && src.RulesCount > 0 {
-			totalRules += src.RulesCount
+		if !src.Enabled || src.RulesCount <= 0 {
+			continue
 		}
+		if strings.EqualFold(strings.TrimSpace(src.ID), "217heidai") || strings.EqualFold(strings.TrimSpace(src.Name), "217heidai") {
+			continue
+		}
+		totalRules += src.RulesCount
 	}
 	// 🛡️ 师父防雷补丁 5: 遥测原子快照读取，Total 由子项直接派生求和，100% 绝对收敛自洽
 	ads := m.catAds.Load()
@@ -989,7 +1091,7 @@ func (m *Manager) GetStats(enabled bool, customRuleCount int) Stats {
 		HourlyBlockedTrend: hourlyBlocked,
 		TopBlocked:         top,
 		CategoryStats:      catStats,
-		FilterConfig:       m.filterConfig,
+		FilterConfig:       cloneFilterConfig(m.filterConfig),
 	}
 }
 

@@ -208,3 +208,49 @@ func TestV10_RegexRedactionAndPasswordlessGuard(t *testing.T) {
 		t.Fatalf("expected enabled console auth to bypass passwordless guard")
 	}
 }
+
+func TestHTTPHandler_StandaloneMountsDoctorAutoFix(t *testing.T) {
+	workDir := t.TempDir()
+	reg := NewRegistry()
+	orch := NewOrchestrator(workDir, "v10.0-test", reg)
+	guard, err := NewTokenGuard("autofix-token-2026")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewHTTPHandler(orch, guard, true, true)
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+
+	// Unauthenticated request rejected with 401
+	unauthRec := httptest.NewRecorder()
+	mux.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodPost, "/api/v1/doctor/auto-fix", strings.NewReader(`{}`)))
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token on standalone /api/v1/doctor/auto-fix, got %d", unauthRec.Code)
+	}
+
+	// Authenticated cross-origin request rejected with 403
+	crossReq := httptest.NewRequest(http.MethodPost, "/api/v1/doctor/auto-fix", strings.NewReader(`{}`))
+	crossReq.Header.Set("X-Deployer-Token", "autofix-token-2026")
+	crossReq.Header.Set("Origin", "https://evil.example.com")
+	crossRec := httptest.NewRecorder()
+	mux.ServeHTTP(crossRec, crossReq)
+	if crossRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin /api/v1/doctor/auto-fix, got %d", crossRec.Code)
+	}
+
+	// Authenticated same-host request returns 200 JSON
+	okReq := httptest.NewRequest(http.MethodPost, "/api/v1/doctor/auto-fix", strings.NewReader(`{"check_ids":[]}`))
+	okReq.Header.Set("X-Deployer-Token", "autofix-token-2026")
+	okRec := httptest.NewRecorder()
+	mux.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on standalone /api/v1/doctor/auto-fix, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(okRec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid JSON response: %v", err)
+	}
+	if okVal, _ := payload["ok"].(bool); !okVal {
+		t.Fatalf("expected ok=true, got %+v", payload)
+	}
+}

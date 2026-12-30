@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,6 +16,21 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/compiler"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
+
+func userInfoPrefix(raw map[string]any) string {
+	if raw == nil {
+		return ""
+	}
+	username, _ := raw["username"].(string)
+	password, _ := raw["password"].(string)
+	if username == "" && password == "" {
+		return ""
+	}
+	if password != "" {
+		return url.UserPassword(username, password).String() + "@"
+	}
+	return url.User(username).String() + "@"
+}
 
 var safeRuleFilenameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+\.(mrs|srs)$`)
 
@@ -152,7 +168,7 @@ func (c *Center) HandleShadowrocket(w http.ResponseWriter, r *http.Request) {
 			switch pt {
 			case "shadowsocks", "ss":
 				userinfo := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%s:%s", p.Cipher, p.Password)))
-				links = append(links, fmt.Sprintf("ss://%s@%s:%d#%s", userinfo, p.Server, p.Port, tag))
+				links = append(links, fmt.Sprintf("ss://%s@%s#%s", userinfo, net.JoinHostPort(p.Server, strconv.Itoa(p.Port)), tag))
 			case "trojan":
 				q := url.Values{}
 				if p.SNI != "" {
@@ -165,7 +181,7 @@ func (c *Center) HandleShadowrocket(w http.ResponseWriter, r *http.Request) {
 				if qs != "" {
 					qs = "?" + qs
 				}
-				links = append(links, fmt.Sprintf("trojan://%s@%s:%d%s#%s", url.QueryEscape(p.Password), p.Server, p.Port, qs, tag))
+				links = append(links, fmt.Sprintf("trojan://%s@%s%s#%s", url.QueryEscape(p.Password), net.JoinHostPort(p.Server, strconv.Itoa(p.Port)), qs, tag))
 			case "vless":
 				q := url.Values{}
 				q.Set("encryption", "none")
@@ -181,6 +197,8 @@ func (c *Center) HandleShadowrocket(w http.ResponseWriter, r *http.Request) {
 				if p.Path != "" {
 					q.Set("path", p.Path)
 				}
+				flow := p.Flow
+				fp := ""
 				if p.RawConfig != nil {
 					if wsOpts, ok := p.RawConfig["ws-opts"].(map[string]any); ok {
 						if hdrs, ok := wsOpts["headers"].(map[string]any); ok {
@@ -189,11 +207,37 @@ func (c *Center) HandleShadowrocket(w http.ResponseWriter, r *http.Request) {
 							}
 						}
 					}
+					if realityOpts, ok := p.RawConfig["reality-opts"].(map[string]any); ok {
+						q.Set("security", "reality")
+						if pbk, _ := realityOpts["public-key"].(string); pbk != "" {
+							q.Set("pbk", pbk)
+						}
+						if sid, _ := realityOpts["short-id"].(string); sid != "" {
+							q.Set("sid", sid)
+						}
+						if spx, _ := realityOpts["spider-x"].(string); spx != "" {
+							q.Set("spx", spx)
+						}
+					}
+					if v, _ := p.RawConfig["client-fingerprint"].(string); v != "" {
+						fp = v
+					}
+					if flow == "" {
+						if v, _ := p.RawConfig["flow"].(string); v != "" {
+							flow = v
+						}
+					}
+				}
+				if flow != "" {
+					q.Set("flow", flow)
+				}
+				if fp != "" {
+					q.Set("fp", fp)
 				}
 				if p.SkipCertVerify {
 					q.Set("allowInsecure", "1")
 				}
-				links = append(links, fmt.Sprintf("vless://%s@%s:%d?%s#%s", url.QueryEscape(p.UUID), p.Server, p.Port, q.Encode(), tag))
+				links = append(links, fmt.Sprintf("vless://%s@%s?%s#%s", url.QueryEscape(p.UUID), net.JoinHostPort(p.Server, strconv.Itoa(p.Port)), q.Encode(), tag))
 			case "vmess":
 				wsHost := ""
 				if p.RawConfig != nil {
@@ -237,7 +281,7 @@ func (c *Center) HandleShadowrocket(w http.ResponseWriter, r *http.Request) {
 				if qs != "" {
 					qs = "?" + qs
 				}
-				links = append(links, fmt.Sprintf("hysteria2://%s@%s:%d%s#%s", url.QueryEscape(p.Password), p.Server, p.Port, qs, tag))
+				links = append(links, fmt.Sprintf("hysteria2://%s@%s%s#%s", url.QueryEscape(p.Password), net.JoinHostPort(p.Server, strconv.Itoa(p.Port)), qs, tag))
 			case "tuic":
 				q := url.Values{}
 				if p.SNI != "" {
@@ -246,15 +290,15 @@ func (c *Center) HandleShadowrocket(w http.ResponseWriter, r *http.Request) {
 				if p.SkipCertVerify {
 					q.Set("allow_insecure", "1")
 				}
-				links = append(links, fmt.Sprintf("tuic://%s:%s@%s:%d?%s#%s", url.QueryEscape(p.UUID), url.QueryEscape(p.Password), p.Server, p.Port, q.Encode(), tag))
+				links = append(links, fmt.Sprintf("tuic://%s:%s@%s?%s#%s", url.QueryEscape(p.UUID), url.QueryEscape(p.Password), net.JoinHostPort(p.Server, strconv.Itoa(p.Port)), q.Encode(), tag))
 			case "socks", "socks5", "socks5h":
-				links = append(links, fmt.Sprintf("socks5://%s:%d#%s", p.Server, p.Port, tag))
+				links = append(links, fmt.Sprintf("socks5://%s%s#%s", userInfoPrefix(p.RawConfig), net.JoinHostPort(p.Server, strconv.Itoa(p.Port)), tag))
 			case "http", "https":
 				scheme := "http"
 				if p.TLS {
 					scheme = "https"
 				}
-				links = append(links, fmt.Sprintf("%s://%s:%d#%s", scheme, p.Server, p.Port, tag))
+				links = append(links, fmt.Sprintf("%s://%s%s#%s", scheme, userInfoPrefix(p.RawConfig), net.JoinHostPort(p.Server, strconv.Itoa(p.Port)), tag))
 			}
 		}
 	}

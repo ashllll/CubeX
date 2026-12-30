@@ -16,10 +16,25 @@ import (
 
 	"github.com/zyeyefyass/CubeX/internal/compiler"
 	"github.com/zyeyefyass/CubeX/internal/config"
+	"github.com/zyeyefyass/CubeX/internal/netenv"
 	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"github.com/zyeyefyass/CubeX/internal/perf"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
+
+func ipBin() string {
+	if p, ok := netenv.FindHostBinary("ip"); ok {
+		return p
+	}
+	return "ip"
+}
+
+func conntrackBin() string {
+	if p, ok := netenv.FindHostBinary("conntrack"); ok {
+		return p
+	}
+	return "conntrack"
+}
 
 // mbbStrategy 描述分级内存下的 Make-Before-Break 热切策略
 type mbbStrategy struct {
@@ -113,14 +128,25 @@ func (m *Manager) hasDrainingSlot() bool {
 
 // ensureFrontDispatcher 在 Linux 下按需启动常驻 :53 / :7890 / :9090 前置零断流分派器（不可绑定时优雅退回经典单槽模式）
 func (m *Manager) ensureFrontDispatcher(ir *schema.ConfigIR) bool {
-	if runtime.GOOS != "linux" {
-		return false
+	ok, _ := m.ensureFrontDispatcherWithErr(ir)
+	return ok
+}
+
+// ensureFrontDispatcherWithErr returns (true, nil) when FrontDispatcher is ready for MBB,
+// (false, nil) when falling back cleanly to classic single-slot mode (no live MBB slot),
+// and (false, rebindErr) when a live MBB slot was kept on its previous FrontDispatcher after new bind addresses failed.
+func (m *Manager) ensureFrontDispatcherWithErr(ir *schema.ConfigIR) (bool, error) {
+	return m.ensureFrontDispatcherForOS(ir, runtime.GOOS)
+}
+
+func (m *Manager) ensureFrontDispatcherForOS(ir *schema.ConfigIR, goos string) (bool, error) {
+	if goos != "linux" {
+		return false, nil
 	}
 	if v := strings.ToLower(strings.TrimSpace(os.Getenv("CUBEX_DISABLE_MBB"))); v == "1" || v == "true" {
-		return false
+		return false, nil
 	}
 	m.mbbMu.Lock()
-	defer m.mbbMu.Unlock()
 	dnsPort, mixedPort, clashPort := 53, 7890, 9090
 	if ir != nil {
 		if ir.Network.DNSPort > 0 {
@@ -138,11 +164,14 @@ func (m *Manager) ensureFrontDispatcher(ir *schema.ConfigIR) bool {
 	wantDNS := fmt.Sprintf("%s:%d", dataBindHost, dnsPort)
 	wantMixed := fmt.Sprintf("%s:%d", dataBindHost, mixedPort)
 	wantClash := fmt.Sprintf("%s:%d", clashBindHost, clashPort)
+	var prevWantDNS, prevWantMixed, prevWantClash string
 	var prevDNSUp, prevMixedUp, prevClashUp string
 	if m.frontDisp != nil && m.frontDisp.IsStarted() {
 		if m.frontDisp.MatchesConfiguredAddrs(wantDNS, wantMixed, wantClash) {
-			return true
+			m.mbbMu.Unlock()
+			return true, nil
 		}
+		prevWantDNS, prevWantMixed, prevWantClash = m.frontDisp.ConfiguredAddrs()
 		prevDNSUp, prevMixedUp, prevClashUp = m.frontDisp.CurrentUpstreams()
 		log.Printf("🔄 [MBB] 监听策略或端口发生变更，热重绑前置分派器 -> DNS=%s, Mixed=%s, ClashAPI=%s", wantDNS, wantMixed, wantClash)
 		m.frontDisp.Close()
@@ -153,19 +182,51 @@ func (m *Manager) ensureFrontDispatcher(ir *schema.ConfigIR) bool {
 	if err := disp.StartWithAddrs(wantDNS, wantMixed, wantClash); err != nil {
 		log.Printf("ℹ️ [MBB] 前置分派器暂未接管外部端口 (%v)，本次自动回退经典热切模式", err)
 		disp.Close()
-		return false
+		hasLiveMBB := m.activeSlot != "" && m.currentProc != nil
+		if hasLiveMBB && prevWantClash != "" {
+			rebindErr := fmt.Errorf("front dispatcher rebind failed (%s, %s, %s): %w", wantDNS, wantMixed, wantClash, err)
+			rbDisp := NewFrontDispatcher()
+			if rbErr := rbDisp.StartWithAddrs(prevWantDNS, prevWantMixed, prevWantClash); rbErr == nil {
+				if prevDNSUp != "" || prevMixedUp != "" || prevClashUp != "" {
+					rbDisp.SetUpstreams(prevDNSUp, prevMixedUp, prevClashUp)
+				}
+				m.frontDisp = rbDisp
+				m.mbbMu.Unlock()
+				log.Printf("🛡️ [MBB] 前置分派器重绑失败，已恢复原监听地址 -> DNS=%s, Mixed=%s, ClashAPI=%s", prevWantDNS, prevWantMixed, prevWantClash)
+				return false, rebindErr
+			} else {
+				rbDisp.Close()
+				log.Printf("⚠️ [MBB] 前置分派器恢复原监听地址失败 (%v)", rbErr)
+				m.mbbMu.Unlock()
+				return false, fmt.Errorf("%w (rollback bind failed: %v)", rebindErr, rbErr)
+			}
+		}
+		if !hasLiveMBB {
+			m.activeSlot = ""
+			m.activeTunIface = ""
+			m.activeSlotSecret = ""
+			m.mbbMu.Unlock()
+			m.reapDrainingSlot("")
+			return false, nil
+		}
+		m.mbbMu.Unlock()
+		return false, nil
 	}
 	if prevDNSUp != "" || prevMixedUp != "" || prevClashUp != "" {
 		disp.SetUpstreams(prevDNSUp, prevMixedUp, prevClashUp)
 	}
 	m.frontDisp = disp
 	dA, mA, cA := disp.LocalAddrs()
+	m.mbbMu.Unlock()
 	logFrontDispatcherReady(dA, mA, cA)
-	return true
+	return true, nil
 }
 
 func frontDispatcherDataBindHost(ir *schema.ConfigIR) string {
 	if ir != nil && ir.Network.AllowLAN {
+		if ir.Network.IPv6 {
+			return ""
+		}
 		return "0.0.0.0"
 	}
 	return "127.0.0.1"
@@ -205,8 +266,8 @@ func (m *Manager) reapDrainingSlot(targetSlot string) {
 	m.mbbMu.Unlock()
 	if runtime.GOOS == "linux" && dr.tunIface != "" && dr.tunIface != curActiveTun {
 		conntrackExecMu.Lock()
-		_ = exec.Command("ip", "route", "del", dr.poolCIDR, "dev", dr.tunIface).Run()
-		_ = exec.Command("ip", "link", "del", dr.tunIface).Run()
+		_ = exec.Command(ipBin(), "route", "del", dr.poolCIDR, "dev", dr.tunIface).Run()
+		_ = exec.Command(ipBin(), "link", "del", dr.tunIface).Run()
 		conntrackExecMu.Unlock()
 	}
 	if len(dr.ports) > 0 {
@@ -263,21 +324,21 @@ func applyMBBFakeIPRoutes(newEngine, oldEngine schema.EngineType, newTun string,
 	}
 	conntrackExecMu.Lock()
 	defer conntrackExecMu.Unlock()
-	_ = exec.Command("ip", "link", "set", "dev", newTun, "up").Run()
+	_ = exec.Command(ipBin(), "link", "set", "dev", newTun, "up").Run()
 	newPool := fakeIPPoolForEngine(newEngine)
 	if keepOldPoolDraining && oldEngine != "" && oldEngine != newEngine {
 		// 新池立刻切至新槽 TUN，旧池留给正在排空的旧槽 TUN，实现跨池零断流平滑过渡
-		_ = exec.Command("ip", "route", "replace", newPool, "dev", newTun).Run()
+		_ = exec.Command(ipBin(), "route", "replace", newPool, "dev", newTun).Run()
 		if ipv6Enabled {
-			_ = exec.Command("ip", "-6", "route", "replace", "fc00::/18", "dev", newTun).Run()
+			_ = exec.Command(ipBin(), "-6", "route", "replace", "fc00::/18", "dev", newTun).Run()
 		}
 		return
 	}
 	// 无排空旧池或同核重载：直接收敛整个 198.18.0.0/15 超网到当前活跃槽位
-	_ = exec.Command("ip", "route", "replace", "198.18.0.0/15", "dev", newTun).Run()
-	_ = exec.Command("ip", "route", "replace", newPool, "dev", newTun).Run()
+	_ = exec.Command(ipBin(), "route", "replace", "198.18.0.0/15", "dev", newTun).Run()
+	_ = exec.Command(ipBin(), "route", "replace", newPool, "dev", newTun).Run()
 	if ipv6Enabled {
-		_ = exec.Command("ip", "-6", "route", "replace", "fc00::/18", "dev", newTun).Run()
+		_ = exec.Command(ipBin(), "-6", "route", "replace", "fc00::/18", "dev", newTun).Run()
 	}
 }
 
@@ -327,6 +388,7 @@ func (m *Manager) switchEngineMBBLocked(
 	abortLiveSafe := func(errMsg string, cause error) (*SwitchResult, error) {
 		if fromEngine != "" && m.currentProc != nil && m.coreReady.Load() {
 			m.restoreIRFromLKGLocked(layout, fromEngine, snapshot)
+			m.ensureFrontDispatcher(m.ir)
 			m.setLifecycleState(LifecycleRunning, fmt.Sprintf("新槽预热拦截，保持 %s 零中断运行", fromEngine))
 			res.RolledBack = true
 		} else {
@@ -424,10 +486,7 @@ func (m *Manager) switchEngineMBBLocked(
 		}
 	}
 	hasLiveOldCore := fromEngine != "" && m.currentProc != nil
-	oldSecret := ""
-	if m.ir != nil {
-		oldSecret = m.ir.Network.ClashSecret
-	}
+	oldSecret := m.resolveOutgoingSlotSecretLocked()
 	if !strategy.Parallel && hasLiveOldCore {
 		tStop := time.Now()
 		m.frontDisp.SetFallbackBuffering(true)
@@ -532,7 +591,7 @@ func (m *Manager) switchEngineMBBLocked(
 		stopSpecificProcess(newProc, newDone, binName, HotSwitchGracePeriod)
 		_ = m.waitForPortsRelease([]int{slotOpts.DNSPort, slotOpts.MixedPort, slotOpts.ClashAPIPort}, 1200*time.Millisecond)
 		if runtime.GOOS == "linux" {
-			_ = exec.Command("ip", "link", "del", slotOpts.TunInterface).Run()
+			_ = exec.Command(ipBin(), "link", "del", slotOpts.TunInterface).Run()
 		}
 		return recoverOrFailMBB(errMsg, fmt.Errorf("%s", errMsg))
 	}
@@ -554,6 +613,7 @@ func (m *Manager) switchEngineMBBLocked(
 	m.mbbMu.Lock()
 	m.activeSlot = targetSlotName
 	m.activeTunIface = slotOpts.TunInterface
+	m.activeSlotSecret = clashSecret
 	m.mbbMu.Unlock()
 	// 将旧核转入排空期（25s / 8s），不强杀、不清 conntrack，到期后优雅停机并把整个 /15 归口至新槽
 	if keepOldDraining {
@@ -740,6 +800,7 @@ func (m *Manager) rollbackMBBLocked(
 		m.mbbMu.Lock()
 		m.activeSlot = rbSlot
 		m.activeTunIface = rbOpts.TunInterface
+		m.activeSlotSecret = clashSecret
 		m.mbbMu.Unlock()
 		m.coreReady.Store(true)
 		m.clearLastCoreError()
@@ -776,12 +837,12 @@ func (m *Manager) finishDrainingSlot(gen uint64) {
 	if runtime.GOOS == "linux" {
 		conntrackExecMu.Lock()
 		if dr.tunIface != "" && dr.tunIface != curActiveTun {
-			_ = exec.Command("ip", "route", "del", dr.poolCIDR, "dev", dr.tunIface).Run()
-			_ = exec.Command("ip", "link", "del", dr.tunIface).Run()
+			_ = exec.Command(ipBin(), "route", "del", dr.poolCIDR, "dev", dr.tunIface).Run()
+			_ = exec.Command(ipBin(), "link", "del", dr.tunIface).Run()
 		}
 		if !m.stoppingFlag.Load() && curActiveTun != "" {
 			// 旧槽彻底退场后，将完整 198.18.0.0/15 超网归口到当前活跃槽位，配合 parse-pure-ip 兜底长寿命连接
-			_ = exec.Command("ip", "route", "replace", "198.18.0.0/15", "dev", curActiveTun).Run()
+			_ = exec.Command(ipBin(), "route", "replace", "198.18.0.0/15", "dev", curActiveTun).Run()
 		}
 		conntrackExecMu.Unlock()
 	}

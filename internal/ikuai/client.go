@@ -236,14 +236,14 @@ func (c *Client) executeLoginAttempt(targetURL string, payload any) (*RPCRespons
 			loc := resp.Header.Get("Location")
 			resp.Body.Close()
 			if loc != "" {
-				if !strings.Contains(loc, "/Action/login") {
-					if strings.HasSuffix(loc, "/") {
-						loc = loc + "Action/login"
-					} else {
-						loc = loc + "/Action/login"
-					}
+				resolved, parseErr := req.URL.Parse(loc)
+				if parseErr != nil {
+					return nil, "", "", fmt.Errorf("解析爱快登录重定向地址失败: %w", parseErr)
 				}
-				currentURL = loc
+				resolved.Path = "/Action/login"
+				resolved.RawQuery = ""
+				resolved.Fragment = ""
+				currentURL = resolved.String()
 				continue
 			}
 		}
@@ -1505,8 +1505,8 @@ func (c *Client) ApplyMultiWANExemption(cubexIP, lanIf string) ([]string, error)
 				if currIf == lanIf && !alreadyConfigured {
 					alreadyConfigured = true
 					logs = append(logs, fmt.Sprintf("爱快多线分流 Fake-IP 豁免策略已就绪 (表: %s, 接口: %s)，无需重复配置", fn, lanIf))
-				} else if idVal != nil {
-					_, _ = c.Call(fn, "del", map[string]any{"id": idVal})
+				} else if delParam := ikuaiRowDeleteParam(r); delParam != nil {
+					_, _ = c.Call(fn, "del", delParam)
 					logs = append(logs, fmt.Sprintf("已自动清理爱快多线流控中的冗余/冲突规则 (表: %s, ID: %v, 原接口: %s)", fn, idVal, currIf))
 				}
 			}
@@ -1628,9 +1628,9 @@ func (c *Client) SetBypassEscape(cubexIP, backupDNS string, escape bool) ([]stri
 			return false, 0
 		}
 		for _, r := range rData.Data {
-			dst, _ := r["dst_addr"].(string)
-			gw, _ := r["gateway"].(string)
-			comment, _ := r["comment"].(string)
+			dst := firstNonEmptyString(r["dst_addr"], r["ip"])
+			gw := firstNonEmptyString(r["gateway"])
+			comment := firstNonEmptyString(r["comment"])
 			isFakeIP := strings.HasPrefix(dst, "198.18.0.0") || strings.HasPrefix(dst, "198.19.0.0") || strings.Contains(comment, "CubeX")
 			if !isFakeIP || gw != cubexIP {
 				continue
@@ -1650,10 +1650,8 @@ func (c *Client) SetBypassEscape(cubexIP, backupDNS string, escape bool) ([]stri
 		return true, toggled
 	}
 
-	if ok4, cnt4 := toggleRouteTable("static_rt"); ok4 {
-		if cnt4 > 0 {
-			logs = append(logs, fmt.Sprintf("爱快 4.0 静态回指路由 198.18.0.0/15 已%s (%d 条，规则完好保留)", actionLabel, cnt4))
-		}
+	if ok4, cnt4 := toggleRouteTable("static_rt"); ok4 && cnt4 > 0 {
+		logs = append(logs, fmt.Sprintf("爱快 4.0 静态回指路由 198.18.0.0/15 已%s (%d 条，规则完好保留)", actionLabel, cnt4))
 	} else if ok3, cnt3 := toggleRouteTable("route_static"); ok3 {
 		if cnt3 > 0 {
 			logs = append(logs, fmt.Sprintf("爱快 3.x 静态回指路由 198.18.0.0/15 已%s (%d 条，规则完好保留)", actionLabel, cnt3))
@@ -1818,8 +1816,8 @@ func (c *Client) RemoveBypass(cubexIP, backupDNS string) ([]string, error) {
 						if idVal == nil {
 							idVal = item["rowid"]
 						}
-						if idVal != nil {
-							if delResp, delErr := c.Call(fn, "del", map[string]any{"id": idVal}); delErr == nil && delResp.IsSuccess() {
+						if delParam := ikuaiRowDeleteParam(item); delParam != nil {
+							if delResp, delErr := c.Call(fn, "del", delParam); delErr == nil && delResp.IsSuccess() {
 								logs = append(logs, fmt.Sprintf("✓ [爱快] 已清理自定义 DHCP Option 6 (表: %s, ID: %v)", fn, idVal))
 							} else {
 								recordErr(fmt.Errorf("清理爱快 Option 6 (%s, id=%v) 失败: err=%v resp=%v", fn, idVal, delErr, delResp))
@@ -1844,11 +1842,16 @@ func (c *Client) RemoveBypass(cubexIP, backupDNS string) ([]string, error) {
 		if json.Unmarshal(route4Resp.Payload(), &rData) == nil {
 			for _, r := range rData.Data {
 				if strings.HasPrefix(r.DstAddr, "198.18.0.0") || strings.HasPrefix(r.DstAddr, "198.19.0.0") || strings.Contains(r.TagName, "CubeX") {
-					delParam := map[string]any{"rowid": fmt.Sprintf("%v", r.RowID)}
-					keyID := r.RowID
+					var delParam map[string]any
+					var keyID any
 					if r.ID != nil {
 						delParam = map[string]any{"id": r.ID}
 						keyID = r.ID
+					} else if r.RowID != nil {
+						delParam = map[string]any{"rowid": r.RowID}
+						keyID = r.RowID
+					} else {
+						continue
 					}
 					if delResp, delErr := c.Call("static_rt", "del", delParam); delErr == nil && delResp.IsSuccess() {
 						logs = append(logs, fmt.Sprintf("✓ [爱快 4.0] 已撤回静态回指路由 %s (id=%v)", r.DstAddr, keyID))
@@ -1891,11 +1894,19 @@ func (c *Client) RemoveBypass(cubexIP, backupDNS string) ([]string, error) {
 			if json.Unmarshal(mwResp.Payload(), &sData) == nil {
 				for _, r := range sData.Data {
 					comment := fmt.Sprintf("%v", r["comment"])
-					if (isCubeXMultiWANRecord(r) || strings.Contains(comment, "CubeX")) && r["id"] != nil {
-						if delResp, delErr := c.Call(mwFn, "del", map[string]any{"id": r["id"]}); delErr == nil && delResp.IsSuccess() {
-							logs = append(logs, fmt.Sprintf("✓ [爱快] 已撤回多线豁免策略 (表: %s, ID: %v)", mwFn, r["id"]))
+					if isCubeXMultiWANRecord(r) || strings.Contains(comment, "CubeX") {
+						delParam := ikuaiRowDeleteParam(r)
+						if delParam == nil {
+							continue
+						}
+						idVal := r["id"]
+						if idVal == nil {
+							idVal = r["rowid"]
+						}
+						if delResp, delErr := c.Call(mwFn, "del", delParam); delErr == nil && delResp.IsSuccess() {
+							logs = append(logs, fmt.Sprintf("✓ [爱快] 已撤回多线豁免策略 (表: %s, ID: %v)", mwFn, idVal))
 						} else {
-							recordErr(fmt.Errorf("撤回爱快多线豁免策略 (%s, %v) 失败: err=%v resp=%v", mwFn, r["id"], delErr, delResp))
+							recordErr(fmt.Errorf("撤回爱快多线豁免策略 (%s, %v) 失败: err=%v resp=%v", mwFn, idVal, delErr, delResp))
 						}
 					}
 				}
@@ -2002,6 +2013,23 @@ func (c *Client) FetchLANClients(maxLimit int) ([]LANClient, error) {
 		return nil, firstErr
 	}
 	return out, nil
+}
+
+func ikuaiRowDeleteParam(row map[string]any) map[string]any {
+	if row == nil {
+		return nil
+	}
+	if id, ok := row["id"]; ok && id != nil {
+		if s, isStr := id.(string); !isStr || strings.TrimSpace(s) != "" {
+			return map[string]any{"id": id}
+		}
+	}
+	if rowid, ok := row["rowid"]; ok && rowid != nil {
+		if s, isStr := rowid.(string); !isStr || strings.TrimSpace(s) != "" {
+			return map[string]any{"rowid": rowid}
+		}
+	}
+	return nil
 }
 
 func firstNonEmptyString(vals ...any) string {

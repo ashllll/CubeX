@@ -88,8 +88,11 @@ func TestOpenWrtFW4_LocateLANByNameNeverMutateZone0Wan(t *testing.T) {
 	if uciState["firewall.@zone[1].forward"] != "ACCEPT" {
 		t.Fatalf("expected lan zone (@zone[1]) forward=ACCEPT, got %q", uciState["firewall.@zone[1].forward"])
 	}
-	if uciState["firewall.cubex_bypass.dest_ip"] != "198.18.0.0/15" || uciState["firewall.cubex_bypass.no_flow_offload"] != "1" {
-		t.Fatalf("missing cubex_bypass fw4 properties: %+v", uciState)
+	if uciState["firewall.cubex_bypass.dest_ip"] != "198.18.0.0/15" ||
+		uciState["firewall.cubex_bypass.no_flow_offload"] != "1" ||
+		uciState["firewall.cubex_bypass.src"] != "lan" ||
+		uciState["firewall.cubex_bypass.family"] != "ipv4" {
+		t.Fatalf("missing or overly broad cubex_bypass fw4 properties: %+v", uciState)
 	}
 	if uciState["firewall.cubex_fakeip_hairpin.target"] != "MASQUERADE" {
 		t.Fatalf("missing cubex_fakeip_hairpin MASQUERADE: %+v", uciState)
@@ -104,5 +107,10 @@ func TestOpenWrtFW4_LocateLANByNameNeverMutateZone0Wan(t *testing.T) {
 	after := checkOpenWrtFW4ForwardWithDeps(context.Background(), deps)
 	if !after.Passed {
 		t.Fatalf("expected OpenWrt fw4 check to PASS after fix, got: %+v", after)
+	}
+
+	uciState["firewall.cubex_bypass.src"] = "*"
+	if wide := checkOpenWrtFW4ForwardWithDeps(context.Background(), deps); wide.Passed {
+		t.Fatalf("expected WAN-exposed cubex_bypass.src=* to fail check: %+v", wide)
 	}
 }

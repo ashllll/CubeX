@@ -23,14 +23,14 @@ type DiagBundlePayload struct {
 	RedactedIRRaw string        `json:"redacted_ir_summary"`
 }
 
-var sensitiveRegex = regexp.MustCompile(`(?i)("?(?:password|uuid|secret|token|private_key|auth|sub_url)"?\s*:\s*")([^"]+)(")`)
+var sensitiveRegex = regexp.MustCompile(`(?i)("([^"]*(?:password|passwd|uuid|secret|token|private[-_]?key|preshared[-_]?key|api[-_]?key|auth[-_]?str|short[-_]?id|sub_url)[^"]*)"\s*:\s*")([^"]*)(")`)
 
 // RedactSensitiveJSON 将 JSON/YAML 文本中的密码、UUID、Token、订阅链接自动脱敏为 ***REDACTED***
 func RedactSensitiveJSON(raw []byte) string {
 	if len(raw) == 0 {
 		return ""
 	}
-	return string(sensitiveRegex.ReplaceAll(raw, []byte(`${1}***REDACTED***${3}`)))
+	return string(sensitiveRegex.ReplaceAll(raw, []byte(`${1}***REDACTED***${4}`)))
 }
 
 // ServeDiagnosticBundle 挂载于 GET /api/v1/diag/bundle，流式输出 .json.gz 诊断包（0 磁盘写入）

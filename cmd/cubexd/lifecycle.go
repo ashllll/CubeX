@@ -36,6 +36,7 @@ func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 			return err
 		}
 	}
+	s.listenAddr = actualAddr
 	bootIR := s.engMgr.GetIR()
 	if bootIR == nil {
 		bootIR = schema.NewDefaultIR()
@@ -100,6 +101,10 @@ func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 		if s.standby.Load() {
 			os.Exit(1)
 		}
+		if s.handedOff.Load() {
+			log.Printf("🛑 控制器已完成热交接，跳过停机清理以保护接管中的内核。")
+			os.Exit(0)
+		}
 		log.Printf("🛑 接收到系统终止信号 [%v]，启动 LTS 确定性无阻塞退出序列...\n", sig)
 		// 立即关闭 HTTP 监听套接字，避免重启时新进程因等待引擎退出窗口 (GracefulDrain/Stop) 而误判端口占用并漂移至 2027+
 		httpShutdownCtx, httpCancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
@@ -142,7 +147,7 @@ func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 		s.startDataplaneHealthLoop(stopCtx)
 	})
 	if unit := os.Getenv("CUBEX_HANDOFF_UNIT"); unit != "" {
-		if err := s.enableHandoff(unit, listenAddr, ln, handoff); err != nil {
+		if err := s.enableHandoff(unit, actualAddr, ln, handoff); err != nil {
 			return err
 		}
 	}
@@ -273,6 +278,7 @@ func (s *Server) handleEngineSwitch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Engine string `json:"engine"`
 	}
@@ -331,6 +337,7 @@ func (s *Server) handleEngineMode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Mode        string `json:"mode"`
 		ConfirmMode string `json:"confirm_mode"`
@@ -347,8 +354,10 @@ func (s *Server) handleEngineMode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unsupported proxy mode (allowed: rule, global, direct)", http.StatusBadRequest)
 		return
 	}
+	s.subSyncMu.Lock()
 	ir := s.engMgr.GetIR()
 	if ir == nil {
+		s.subSyncMu.Unlock()
 		http.Error(w, "IR not initialized", http.StatusInternalServerError)
 		return
 	}
@@ -360,17 +369,19 @@ func (s *Server) handleEngineMode(w http.ResponseWriter, r *http.Request) {
 		ir.Meta.ProxyPaused = false
 		ir.Meta.PrePauseMode = ir.Meta.ProxyMode
 	}
+	var applyErr error
 	if s.engMgr.GetActiveEngine() == "" {
-		if err := s.applyConfigIR(ir); err != nil {
-			http.Error(w, "failed to persist mode change: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-	} else if _, err := s.applyConfigIRReload(ir); err != nil {
-		if reloadErr := configApplyReloadCause(err); reloadErr != nil {
+		applyErr = s.applyConfigIR(ir)
+	} else {
+		_, applyErr = s.applyConfigIRReload(ir)
+	}
+	s.subSyncMu.Unlock()
+	if applyErr != nil {
+		if reloadErr := configApplyReloadCause(applyErr); reloadErr != nil {
 			sendJSON(w, map[string]any{"status": "saved_with_warning", "mode": ir.Meta.ProxyMode, "proxy_paused": ir.Meta.ProxyPaused, "warning": reloadErr.Error()})
 			return
 		}
-		http.Error(w, "failed to persist mode change: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "failed to persist mode change: "+applyErr.Error(), http.StatusInternalServerError)
 		return
 	}
 	cc := s.armCommitConfirm(r, req.ConfirmMode, "代理模式切换 ("+mode+")", "ir_only", "", prevIRJSON, req.TTLSeconds)
@@ -390,14 +401,17 @@ func (s *Server) handleEnginePause(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Paused *bool `json:"paused"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 	}
+	s.subSyncMu.Lock()
 	ir := s.engMgr.GetIR()
 	if ir == nil {
+		s.subSyncMu.Unlock()
 		http.Error(w, "IR not initialized", http.StatusInternalServerError)
 		return
 	}
@@ -422,13 +436,15 @@ func (s *Server) handleEnginePause(w http.ResponseWriter, r *http.Request) {
 		ir.Meta.ProxyPaused = false
 		ir.Meta.ProxyMode = restoreMode
 	}
+	var pauseErr error
 	if s.engMgr.GetActiveEngine() == "" {
-		if err := s.applyConfigIR(ir); err != nil {
-			http.Error(w, "failed to persist pause state: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-	} else if _, err := s.applyConfigIRReload(ir); err != nil {
-		if reloadErr := configApplyReloadCause(err); reloadErr != nil {
+		pauseErr = s.applyConfigIR(ir)
+	} else {
+		_, pauseErr = s.applyConfigIRReload(ir)
+	}
+	s.subSyncMu.Unlock()
+	if pauseErr != nil {
+		if reloadErr := configApplyReloadCause(pauseErr); reloadErr != nil {
 			sendJSON(w, map[string]any{
 				"ok":             true,
 				"status":         "saved_with_warning",
@@ -439,7 +455,7 @@ func (s *Server) handleEnginePause(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		http.Error(w, "failed to persist pause state: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "failed to persist pause state: "+pauseErr.Error(), http.StatusInternalServerError)
 		return
 	}
 	if s.logBuffer != nil {

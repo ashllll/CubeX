@@ -182,13 +182,18 @@ func isProxyChain(chains []string) bool {
 	if len(chains) == 0 {
 		return false
 	}
-	// 遍历 chains 列表
+	// If any chain element (especially terminal Chains[0]) is DIRECT or REJECT, never bill as proxy traffic.
 	for _, c := range chains {
 		clean := strings.ToUpper(strings.TrimSpace(c))
-		if clean == "DIRECT" || clean == "REJECT" || clean == "GLOBAL" || clean == "COMPATIBLE" {
+		if clean == "DIRECT" || clean == "REJECT" {
+			return false
+		}
+	}
+	for _, c := range chains {
+		clean := strings.ToUpper(strings.TrimSpace(c))
+		if clean == "" || clean == "GLOBAL" || clean == "COMPATIBLE" {
 			continue
 		}
-		// 如果包含有效的代理节点或分流代理链
 		return true
 	}
 	return false

@@ -23,9 +23,12 @@ var (
 )
 
 const (
-	MaxPackageSizeBytes = 35 * 1024 * 1024 // 35 MB hard limit
-	DefaultThemeID      = "twilight-default"
-	LegacyThemeID       = "legacy-wallpapers"
+	MaxPackageSizeBytes    = 35 * 1024 * 1024 // 35 MB hard limit
+	MaxZipEntryCount       = 256
+	MaxZipEntryBytes       = 16 * 1024 * 1024 // 16 MiB per entry uncompressed
+	MaxZipTotalUncompBytes = 48 * 1024 * 1024 // 48 MiB total uncompressed
+	DefaultThemeID         = "twilight-default"
+	LegacyThemeID          = "legacy-wallpapers"
 )
 
 // Manager handles CubeX theme discovery, asset delivery, import, activation, and persistence.
@@ -170,7 +173,7 @@ func (m *Manager) rescanThemesLocked() {
 	entries, err := os.ReadDir(m.baseDir)
 	if err == nil {
 		for _, entry := range entries {
-			if !entry.IsDir() {
+			if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || strings.HasSuffix(entry.Name(), ".bak") {
 				continue
 			}
 			metaPath := filepath.Join(m.baseDir, entry.Name(), "theme.json")
@@ -296,7 +299,7 @@ func (m *Manager) ImportTheme(r io.Reader, size int64) (*ThemeMeta, error) {
 		_ = tmpZip.Close()
 		_ = os.Remove(tmpZip.Name())
 	}()
-	written, err := io.Copy(tmpZip, r)
+	written, err := io.Copy(tmpZip, io.LimitReader(r, MaxPackageSizeBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("failed to read package stream: %w", err)
 	}
@@ -309,8 +312,14 @@ func (m *Manager) ImportTheme(r io.Reader, size int64) (*ThemeMeta, error) {
 		return nil, fmt.Errorf("invalid zip archive: %w", err)
 	}
 	defer zr.Close()
-	// 3. Extract to staging directory with ZipSlip & Extension Whitelist checks
-	stagingDir, err := os.MkdirTemp("", "cbx_theme_unpack_*")
+	if len(zr.File) > MaxZipEntryCount {
+		return nil, fmt.Errorf("theme archive exceeds maximum entry count (%d): got %d", MaxZipEntryCount, len(zr.File))
+	}
+	// 3. Extract to staging directory inside baseDir (same filesystem for atomic rename) with ZipSlip, Symlink, ZipBomb & Extension Whitelist checks
+	if err := os.MkdirAll(m.baseDir, 0755); err != nil {
+		return nil, fmt.Errorf("failed to prepare themes dir: %w", err)
+	}
+	stagingDir, err := os.MkdirTemp(m.baseDir, ".cbx_theme_stage_*")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create staging dir: %w", err)
 	}
@@ -324,7 +333,12 @@ func (m *Manager) ImportTheme(r io.Reader, size int64) (*ThemeMeta, error) {
 		".jpg":  true,
 		".jpeg": true,
 	}
+	var totalExtracted int64
 	for _, f := range zr.File {
+		// Reject symlink entries
+		if f.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("security violation: symlink entry blocked in theme package: '%s'", f.Name)
+		}
 		// Strict ZipSlip check
 		cleanName := filepath.Clean(f.Name)
 		targetPath := filepath.Join(stagingDir, cleanName)
@@ -350,11 +364,18 @@ func (m *Manager) ImportTheme(r io.Reader, size int64) (*ThemeMeta, error) {
 			outFile.Close()
 			return nil, fmt.Errorf("failed to read zip member '%s': %w", f.Name, err)
 		}
-		_, copyErr := io.Copy(outFile, rc)
+		n, copyErr := io.Copy(outFile, io.LimitReader(rc, MaxZipEntryBytes+1))
 		rc.Close()
 		outFile.Close()
 		if copyErr != nil {
 			return nil, fmt.Errorf("failed to extract file '%s': %w", f.Name, copyErr)
+		}
+		if n > MaxZipEntryBytes {
+			return nil, fmt.Errorf("theme archive entry '%s' exceeds maximum uncompressed size (%d bytes)", f.Name, MaxZipEntryBytes)
+		}
+		totalExtracted += n
+		if totalExtracted > MaxZipTotalUncompBytes {
+			return nil, fmt.Errorf("theme archive exceeds maximum total uncompressed size (%d bytes)", MaxZipTotalUncompBytes)
 		}
 	}
 	// 4. Validate theme.json
@@ -391,11 +412,27 @@ func (m *Manager) ImportTheme(r io.Reader, size int64) (*ThemeMeta, error) {
 			return nil, fmt.Errorf("CSS token value not a valid color in '%s': '%s'", k, v)
 		}
 	}
-	// 6. Atomic Install: os.Rename into baseDir/meta.ID
+	// 6. Atomic Swap without data loss: backup existing destDir before renaming stagingDir
 	destDir := filepath.Join(m.baseDir, meta.ID)
-	_ = os.RemoveAll(destDir)
+	bakDir := destDir + ".bak"
+	hadExisting := false
+	if _, statErr := os.Stat(destDir); statErr == nil {
+		_ = os.RemoveAll(bakDir)
+		if err := os.Rename(destDir, bakDir); err != nil {
+			return nil, fmt.Errorf("failed to backup existing theme directory: %w", err)
+		}
+		hadExisting = true
+	}
 	if err := os.Rename(stagingDir, destDir); err != nil {
+		if hadExisting {
+			if rbErr := os.Rename(bakDir, destDir); rbErr != nil {
+				return nil, fmt.Errorf("failed to finalize theme installation (%v) and restore backup failed: %w", err, rbErr)
+			}
+		}
 		return nil, fmt.Errorf("failed to finalize theme installation: %w", err)
+	}
+	if hadExisting {
+		_ = os.RemoveAll(bakDir)
 	}
 	// 7. Update in-memory registry & auto-activate
 	m.mu.Lock()
@@ -410,13 +447,20 @@ func (m *Manager) ImportTheme(r io.Reader, size int64) (*ThemeMeta, error) {
 
 // DeleteTheme removes a custom theme and resets to default if it was active.
 func (m *Manager) DeleteTheme(id string) error {
+	if id == "" || !validIDRegex.MatchString(id) {
+		return errors.New("invalid theme id")
+	}
 	if id == DefaultThemeID || id == LegacyThemeID {
 		return errors.New("cannot delete built-in protected theme")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	targetDir := filepath.Join(m.baseDir, id)
-	if err := os.RemoveAll(targetDir); err != nil {
+	baseClean := filepath.Clean(m.baseDir)
+	targetClean := filepath.Clean(filepath.Join(m.baseDir, id))
+	if !strings.HasPrefix(targetClean, baseClean+string(os.PathSeparator)) {
+		return errors.New("access denied: path traversal detected")
+	}
+	if err := os.RemoveAll(targetClean); err != nil {
 		return fmt.Errorf("failed to remove theme directory: %w", err)
 	}
 	delete(m.cachedThemes, id)

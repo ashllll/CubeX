@@ -243,9 +243,9 @@ func DetectDualPathConflict(workDir string) *DualPathConflict {
 		return conflict
 	}
 	type checkPair struct {
-		rel      string
-		legacy   string
-		store    string
+		rel    string
+		legacy string
+		store  string
 	}
 	pairs := []checkPair{
 		{"data/config.ir.json", filepath.Join(legacyData, "config.ir.json"), filepath.Join(storeData, "config.ir.json")},
@@ -359,8 +359,23 @@ func RollbackMigrationSnapshot(snapshotDir, workDir string) error {
 		if !dirExists(srcDir) {
 			return nil
 		}
+		isDataTree := dstDir == dstData
 		if isSymlink(dstDir) {
 			_ = os.Remove(dstDir)
+		}
+		defaultDirPerm := os.FileMode(0755)
+		defaultFilePerm := os.FileMode(0644)
+		if isDataTree {
+			defaultDirPerm = 0700
+			defaultFilePerm = 0600
+		}
+		if err := os.MkdirAll(dstDir, defaultDirPerm); err != nil {
+			return err
+		}
+		if isDataTree {
+			if err := os.Chmod(dstDir, 0700); err != nil {
+				return err
+			}
 		}
 		return filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
@@ -371,14 +386,26 @@ func RollbackMigrationSnapshot(snapshotDir, workDir string) error {
 				return nil
 			}
 			target := filepath.Join(dstDir, rel)
+			info, statErr := d.Info()
 			if d.IsDir() {
-				return os.MkdirAll(target, 0755)
+				perm := defaultDirPerm
+				if statErr == nil && info.Mode().Perm() != 0 {
+					perm = info.Mode().Perm()
+				}
+				if err := os.MkdirAll(target, perm); err != nil {
+					return err
+				}
+				return os.Chmod(target, perm)
 			}
 			raw, readErr := os.ReadFile(path)
 			if readErr != nil {
 				return readErr
 			}
-			return WriteFileAtomic(target, raw, 0644)
+			perm := defaultFilePerm
+			if statErr == nil && info.Mode().Perm() != 0 {
+				perm = info.Mode().Perm()
+			}
+			return WriteFileAtomic(target, raw, perm)
 		})
 	}
 	if err := restoreTree(snapData, dstData); err != nil {

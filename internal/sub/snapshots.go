@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
 
@@ -98,15 +99,7 @@ func (s *SnapshotStore) saveLocked(path string, snaps []SubSnapshot) error {
 	if err != nil {
 		return err
 	}
-	tmpPath := fmt.Sprintf("%s.tmp.%d", path, time.Now().UnixNano())
-	if err := os.WriteFile(tmpPath, data, 0600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
+	return config.WriteFileAtomic(path, data, 0600)
 }
 
 // SaveIfChanged persists oldNodes for sub when non-empty and different from the latest snapshot.

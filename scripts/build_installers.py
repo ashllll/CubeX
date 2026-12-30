@@ -280,6 +280,7 @@ def expected_outputs() -> dict[str, str]:
 
 
 ISTOREOS_RUN_SIZE_LIMIT_BYTES = 32 * 1024 * 1024
+ISTOREOS_RUN_SIZE_LIMIT_BYTES_WITH_CORES = 128 * 1024 * 1024
 POSIX_BASHISM_PATTERNS = [
     (r"(^|[;&|(\s])\[\[(\s|$)", "[["),
     (r"(^|[;&|\s])declare\s+", "declare"),
@@ -374,6 +375,21 @@ def _build_istoreos_payload_tgz(arch: str) -> bytes:
     verify_posix_shell_script(uninstall_text, "scripts/modules/istoreos_uninstall.sh")
     uninstall_bytes = uninstall_text.encode("utf-8")
 
+    optional_files: list[tuple[str, str, int]] = []
+
+    def add_optional(rel_path: str, candidates: tuple[str, ...], mode: int) -> None:
+        for cand in candidates:
+            if os.path.isfile(cand):
+                optional_files.append((rel_path, cand, mode))
+                return
+
+    add_optional("bin/mihomo", (os.path.join(ROOT, "bin", arch, "mihomo"),), 0o755)
+    add_optional("bin/sing-box", (os.path.join(ROOT, "bin", arch, "sing-box"),), 0o755)
+    add_optional("etc/geoip.dat", (os.path.join(ROOT, "etc", "geoip.dat"),), 0o644)
+    add_optional("etc/GeoIP.dat", (os.path.join(ROOT, "etc", "GeoIP.dat"),), 0o644)
+    add_optional("etc/geoip.metadb", (os.path.join(ROOT, "etc", "geoip.metadb"),), 0o644)
+    add_optional("etc/geosite.dat", (os.path.join(ROOT, "etc", "geosite.dat"),), 0o644)
+
     gz_buf = io.BytesIO()
     with gzip.GzipFile(fileobj=gz_buf, mode="wb", compresslevel=9, mtime=0) as gzf:
         with tarfile.open(fileobj=gzf, mode="w") as tf:
@@ -404,6 +420,10 @@ def _build_istoreos_payload_tgz(arch: str) -> bytes:
                     if os.path.isfile(fpath):
                         with open(fpath, "rb") as rf:
                             add_bytes(f"etc/rules/{fname}", rf.read(), 0o644)
+
+            for rel_path, src_path, mode in optional_files:
+                with open(src_path, "rb") as af:
+                    add_bytes(rel_path, af.read(), mode)
 
     return gz_buf.getvalue()
 
@@ -456,9 +476,12 @@ def build_istoreos_run_packages(arches: list[str] | None = None) -> list[str]:
 
         total_bytes = len(raw)
         total_mb = total_bytes / (1024 * 1024)
-        if total_bytes > ISTOREOS_RUN_SIZE_LIMIT_BYTES:
+        size_limit = ISTOREOS_RUN_SIZE_LIMIT_BYTES
+        if "bin/mihomo" in names or "bin/sing-box" in names:
+            size_limit = ISTOREOS_RUN_SIZE_LIMIT_BYTES_WITH_CORES
+        if total_bytes > size_limit:
             raise RuntimeError(
-                f"SIZE GATE EXCEEDED: {os.path.basename(out_path)} is {total_mb:.2f} MB > 32.00 MB limit!"
+                f"SIZE GATE EXCEEDED: {os.path.basename(out_path)} is {total_mb:.2f} MB > {size_limit / (1024 * 1024):.2f} MB limit!"
             )
         print(
             f"✓ Built {os.path.relpath(out_path, ROOT)} "

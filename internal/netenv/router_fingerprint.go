@@ -6,7 +6,9 @@ import (
 	"crypto/tls"
 	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -373,11 +375,18 @@ func probeGatewayHTTPWithBudget(gatewayIP string, totalBudget time.Duration) (br
 	if perRequest > 1200*time.Millisecond {
 		perRequest = 1200 * time.Millisecond
 	}
+	gwHost := gatewayIP
+	if h, _, err := net.SplitHostPort(gatewayIP); err == nil && h != "" {
+		gwHost = h
+	}
+	plainTransport := &http.Transport{
+		Proxy:             nil,
+		DisableKeepAlives: true,
+	}
+	defer plainTransport.CloseIdleConnections()
 	plainClient := &http.Client{
-		Timeout: perRequest,
-		Transport: &http.Transport{
-			Proxy: nil,
-		},
+		Timeout:   perRequest,
+		Transport: plainTransport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -397,20 +406,22 @@ func probeGatewayHTTPWithBudget(gatewayIP string, totalBudget time.Duration) (br
 	sig := resp.Header.Get("Server") + " " + location + " " + string(bodyBytes)
 	// UniFi OS (UCG) answers http://gateway/ with a redirect to https://gateway/manage. Fetch that page with a
 	// throwaway TLS config because the default LAN address uses a self-signed certificate; its title joins the signature.
-	if strings.HasPrefix(strings.ToLower(location), "https://") {
+	if locURL, pErr := url.Parse(location); pErr == nil && strings.EqualFold(locURL.Scheme, "https") && locURL.Hostname() == gwHost {
 		tlsClient := &http.Client{
 			Timeout: perRequest,
 			Transport: &http.Transport{
+				DisableKeepAlives: true,
 				Proxy:           nil,
 				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // ponytail: LAN device self-signed cert only, scoped to this one read
 			},
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 1 {
+				if len(via) >= 1 || req.URL.Hostname() != gwHost {
 					return http.ErrUseLastResponse
 				}
 				return nil
 			},
 		}
+		defer tlsClient.CloseIdleConnections()
 		if tlsReq, err := http.NewRequestWithContext(ctx, http.MethodGet, location, nil); err == nil {
 			tlsReq.Header.Set("User-Agent", "CubeX-Fingerprint/1.0")
 			if tlsResp, err := tlsClient.Do(tlsReq); err == nil {

@@ -1,6 +1,7 @@
 package mdns
 
 import (
+	"context"
 	"encoding/binary"
 	"net"
 	"testing"
@@ -57,5 +58,36 @@ func TestResponderStatusDefaultsToPort2026(t *testing.T) {
 	st := r.Status()
 	if st.Hostname != "cubex.local" || st.BoundIP != "192.168.31.8" || st.AccessURL != "http://cubex.local:2026" {
 		t.Fatalf("unexpected mDNS status: %+v", st)
+	}
+}
+
+func TestResponder_ServeLoopDoesNotClobberReplacedConn(t *testing.T) {
+	oldConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		_ = oldConn.Close()
+		t.Fatal(err)
+	}
+	defer newConn.Close()
+
+	r := NewResponder("cubex.local", 2026, func() string { return "192.0.2.10" })
+	r.mu.Lock()
+	r.conn = newConn
+	r.running = true
+	r.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r.serveLoop(ctx, oldConn, &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353})
+	_ = oldConn.Close()
+
+	r.mu.RLock()
+	stillRunning := r.running
+	r.mu.RUnlock()
+	if !stillRunning {
+		t.Fatal("exiting old serveLoop must not clear r.running when a newer conn is active")
 	}
 }

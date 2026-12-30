@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/zyeyefyass/CubeX/internal/config"
@@ -83,7 +84,7 @@ func (c *Copilot) SaveConfig(v any) error {
 	if incoming.Provider != "" {
 		c.config.Provider = incoming.Provider
 	}
-	if incoming.APIKey != "" {
+	if incoming.APIKey != "" && incoming.APIKey != "****" && !strings.Contains(incoming.APIKey, "****") {
 		c.config.APIKey = incoming.APIKey
 	}
 	if incoming.Model != "" {
@@ -112,7 +113,7 @@ func (c *Copilot) loadConfig() {
 func (c *Copilot) saveConfigLocked() error {
 	_ = os.MkdirAll(filepath.Dir(c.configFile), 0755)
 	data, _ := json.MarshalIndent(c.config, "", "  ")
-	if err := config.WriteFileAtomic(c.configFile, data, 0644); err != nil {
+	if err := config.WriteFileAtomic(c.configFile, data, 0600); err != nil {
 		log.Printf("[AI] Failed to save config: %v", err)
 		return err
 	}

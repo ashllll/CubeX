@@ -324,10 +324,33 @@ EOF
             cubex_resolve_latest_tag "${CUSTOM_VER:-}"
             ZIP_NAME="CubeX-${REL_TAG}-linux-${TARGET_ARCH}.zip"
             ZIP_URL="https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/${ZIP_NAME}"
-            TMP_ZIP="/tmp/${ZIP_NAME}"
+            TMP_DL_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cubex-native.XXXXXX") || { msg "${RED}❌ 无法创建临时目录${NC}"; exit 1; }
+            TMP_ZIP="${TMP_DL_DIR}/${ZIP_NAME}"
 
             msg "${CYAN}   -> 正在通过国内多级高速镜像源下载并校验 ${ZIP_NAME}...${NC}"
             if cubex_download_with_mirrors "$ZIP_URL" "$TMP_ZIP" "zip_is_valid" "1200" "0"; then
+                _pl_stage="${TMP_DL_DIR}/extract"
+                mkdir -p "$_pl_stage"
+                _pl_verified=0
+                if zip_extract_pkg "$TMP_ZIP" "$_pl_stage" "0"; then
+                    _pl_root="$_pl_stage"
+                    if [ ! -d "${_pl_root}/bin" ]; then
+                        for _pl_sub in "$_pl_stage"/*; do
+                            if [ -d "${_pl_sub}/bin" ]; then
+                                _pl_root="$_pl_sub"
+                                break
+                            fi
+                        done
+                    fi
+                    if [ -s "${_pl_root}/bin/cubexd" ] && { [ -f "${_pl_root}/bin/mihomo" ] || [ -f "${_pl_root}/bin/sing-box" ]; }; then
+                        _pl_verified=1
+                    fi
+                fi
+                if [ "$_pl_verified" -ne 1 ]; then
+                    rm -rf "$TMP_DL_DIR" 2>/dev/null || true
+                    msg "${RED}❌ 发布包解压校验失败或缺少核心文件（已保留现有服务与配置不变）${NC}"
+                    exit 1
+                fi
                 if command -v systemctl >/dev/null 2>&1; then systemctl stop cubex cubexd 2>/dev/null || true; fi
                 if command -v rc-service >/dev/null 2>&1; then rc-service cubex stop 2>/dev/null || rc-service cubexd stop 2>/dev/null || true; fi
                 pkill -x cubexd 2>/dev/null || killall cubexd 2>/dev/null || true
@@ -335,9 +358,11 @@ EOF
                 pkill -x sing-box 2>/dev/null || killall sing-box 2>/dev/null || true
                 cubex_converge_single_store_links "$INSTALL_DIR" "$NATIVE_STORE_DIR" || true
                 cubex_extract_native_into_store "$TMP_ZIP" "$INSTALL_DIR" "$NATIVE_STORE_DIR"
+                rm -rf "$TMP_DL_DIR" 2>/dev/null || true
                 NEED_DOWNLOAD=0
                 msg "${GREEN}✅ 完整归档已成功释放至 ${INSTALL_DIR} (单卷 store: ${NATIVE_STORE_DIR})${NC}"
             else
+                rm -rf "$TMP_DL_DIR" 2>/dev/null || true
                 msg "${RED}❌ 完整离线包 (${ZIP_NAME}) 下载或 SHA256 校验失败！（已保留现有服务与配置不变）${NC}"
                 msg "${YELLOW}👉 国内无代理环境离线部署指引:${NC}"
                 msg "   1. 从 GitHub Releases（或国内镜像）下载完整发布包: ${BOLD}${ZIP_NAME}${NC}"
@@ -513,6 +538,26 @@ LR_EOF
 APP_PORT="${APP_PORT}"
 EOF
         cat << 'EOF' >> /usr/local/bin/cubex
+if command -v docker >/dev/null 2>&1 && docker inspect cubex >/dev/null 2>&1 && docker exec cubex test -x /app/bin/cubex >/dev/null 2>&1; then
+    exec docker exec cubex /app/bin/cubex "$@"
+fi
+_curl_api() {
+    _ca_method="$1"
+    _ca_path="$2"
+    if [ -n "${CUBEX_API_TOKEN:-}" ]; then
+        if [ -n "$_ca_method" ]; then
+            printf 'header = "Authorization: Bearer %s"\n' "$CUBEX_API_TOKEN" | curl -fsS --config - -X "$_ca_method" "http://127.0.0.1:${APP_PORT}${_ca_path}"
+        else
+            printf 'header = "Authorization: Bearer %s"\n' "$CUBEX_API_TOKEN" | curl -fsS --config - "http://127.0.0.1:${APP_PORT}${_ca_path}"
+        fi
+    else
+        if [ -n "$_ca_method" ]; then
+            curl -fsS -X "$_ca_method" "http://127.0.0.1:${APP_PORT}${_ca_path}"
+        else
+            curl -fsS "http://127.0.0.1:${APP_PORT}${_ca_path}"
+        fi
+    fi
+}
 ACTION="$1"
 case "$ACTION" in
     status)
@@ -521,7 +566,7 @@ case "$ACTION" in
         elif command -v systemctl >/dev/null 2>&1; then
             systemctl status cubex --no-pager
         fi
-        curl -s http://127.0.0.1:${APP_PORT}/api/v1/system/status | grep -o '"version":[^,]*' || true
+        _curl_api "" /api/v1/system/status | grep -o '"version":[^,]*' || true
         ;;
     restart)
         echo "🔄 正在重启 CubeX 守护进程..."
@@ -541,12 +586,12 @@ case "$ACTION" in
         ;;
     reload)
         echo "🔄 热重载分流策略与规则..."
-        curl -s -X POST http://127.0.0.1:${APP_PORT}/api/v1/system/reload-config
+        _curl_api POST /api/v1/system/reload-config
         echo ""
         ;;
     ikuai)
         echo "🌐 爱快 iKuai 宿主联动中枢"
-        curl -s -X POST http://127.0.0.1:${APP_PORT}/api/v1/host/auto-setup
+        _curl_api POST /api/v1/host/auto-setup
         echo ""
         ;;
     *)

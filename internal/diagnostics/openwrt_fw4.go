@@ -107,8 +107,9 @@ func checkOpenWrtFW4ForwardWithDeps(ctx context.Context, deps openwrtFW4Deps) Ch
 	}
 	bypassTarget, _ := deps.runUCICmd(ctx, "-q", "get", "firewall.cubex_bypass.target")
 	bypassDst, _ := deps.runUCICmd(ctx, "-q", "get", "firewall.cubex_bypass.dest_ip")
-	if strings.TrimSpace(bypassTarget) != "ACCEPT" || strings.TrimSpace(bypassDst) != "198.18.0.0/15" {
-		issues = append(issues, "缺少 firewall.cubex_bypass (198.18.0.0/15 ACCEPT) 放行规则")
+	bypassSrc, _ := deps.runUCICmd(ctx, "-q", "get", "firewall.cubex_bypass.src")
+	if strings.TrimSpace(bypassTarget) != "ACCEPT" || strings.TrimSpace(bypassDst) != "198.18.0.0/15" || strings.TrimSpace(bypassSrc) != "lan" {
+		issues = append(issues, "缺少或未收敛至 LAN 的 firewall.cubex_bypass (src=lan, 198.18.0.0/15 ACCEPT) 放行规则")
 	}
 	if deps.isFW4Host != nil && deps.isFW4Host(ctx) {
 		hairpinTarget, _ := deps.runUCICmd(ctx, "-q", "get", "firewall.cubex_fakeip_hairpin.target")
@@ -157,7 +158,8 @@ func autoFixOpenWrtFW4ForwardWithDeps(ctx context.Context, deps openwrtFW4Deps, 
 		{"-q", "delete", "firewall.cubex_bypass"},
 		{"set", "firewall.cubex_bypass=rule"},
 		{"set", "firewall.cubex_bypass.name=CubeX-Bypass-Forward"},
-		{"set", "firewall.cubex_bypass.src=*"},
+		{"set", "firewall.cubex_bypass.family=ipv4"},
+		{"set", "firewall.cubex_bypass.src=lan"},
 		{"set", "firewall.cubex_bypass.dest=*"},
 		{"set", "firewall.cubex_bypass.dest_ip=198.18.0.0/15"},
 		{"set", "firewall.cubex_bypass.proto=all"},

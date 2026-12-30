@@ -40,9 +40,44 @@ DISTRIBUTOR = "CubeX Lab"
 WEBSITE = "https://github.com/zyeyefyass/CubeX"
 GHCR_IMAGE = f"fyasshole/cubex:v{VERSION}"
 
+FNPACK_SHA256_PINS = {
+    "win32": "",
+    "darwin": "",
+    "linux": "",
+}
+
+
+def _verify_fnpack_binary(path):
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4)
+        if sys.platform == "win32":
+            magics = (b"MZ",)
+        elif sys.platform == "darwin":
+            magics = (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
+        else:
+            magics = (b"\x7fELF",)
+        if not any(head.startswith(m) for m in magics):
+            return False, "invalid executable magic"
+        digest = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                digest.update(chunk)
+        actual = digest.hexdigest()
+        expected = os.environ.get("CUBEX_FNPACK_SHA256", "").strip().lower()
+        if not expected:
+            pin_key = "win32" if sys.platform == "win32" else ("darwin" if sys.platform == "darwin" else "linux")
+            expected = str(FNPACK_SHA256_PINS.get(pin_key, "")).strip().lower()
+        if expected and actual != expected:
+            return False, f"sha256 mismatch (got {actual[:12]}...)"
+        return True, actual
+    except OSError as exc:
+        return False, str(exc)
+
+
 def ensure_fnpack_cli():
     """检测或自动下载官方 fnpack 命令行打包工具"""
-    tools_dir = os.path.abspath("tools")
+    tools_dir = os.path.join(ROOT_DIR, "tools")
     os.makedirs(tools_dir, exist_ok=True)
     
     if sys.platform == "win32":
@@ -55,15 +90,42 @@ def ensure_fnpack_cli():
         fnpack_path = os.path.join(tools_dir, "fnpack")
         remote_url = "https://static2.fnnas.com/fnpack/fnpack-1.2.1-linux-amd64"
 
+    if os.path.exists(fnpack_path):
+        ok, info = _verify_fnpack_binary(fnpack_path)
+        if ok:
+            if sys.platform != "win32":
+                os.chmod(fnpack_path, 0o755)
+            return fnpack_path
+        print(f"⚠️ 本地 fnpack 校验失败 ({info})，忽略并尝试重新获取。")
+        try:
+            os.remove(fnpack_path)
+        except OSError:
+            pass
+
     if not os.path.exists(fnpack_path):
         print(f"📥 正在获取飞牛官方打包脚手架 (fnpack)...")
+        tmp_path = fnpack_path + ".download"
         try:
             import urllib.request
-            urllib.request.urlretrieve(remote_url, fnpack_path)
+            urllib.request.urlretrieve(remote_url, tmp_path)
+            ok, info = _verify_fnpack_binary(tmp_path)
+            if not ok:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+                print(f"⚠️ 下载 fnpack 校验失败 ({info})，将启用内置纯 Python 双层规范打包引擎。")
+                return None
+            os.replace(tmp_path, fnpack_path)
             if sys.platform != "win32":
                 os.chmod(fnpack_path, 0o755)
             print(f"✓ 成功下载官方 fnpack 工具: {fnpack_path}")
         except Exception as e:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
             print(f"⚠️ 下载 fnpack 失败 ({e})，将启用内置纯 Python 双层规范打包引擎。")
             return None
 
@@ -97,7 +159,7 @@ def prepare_fnos_project_tree(arch="x86_64", platform=""):
         privilege, resource
       wizard/
     """
-    pkg_dir = os.path.abspath("packaging/fnos")
+    pkg_dir = os.path.join(ROOT_DIR, "packaging", "fnos")
     shutil.rmtree(pkg_dir, ignore_errors=True)
     os.makedirs(pkg_dir, exist_ok=True)
 
@@ -173,7 +235,7 @@ services:
         json.dump(ui_config, f, indent=4)
 
     # 5. 图标资源生成 (从 assets/logo.png 转换；无 Pillow 环境自动降级拷贝原始 PNG)
-    src_logo = "assets/logo.png"
+    src_logo = os.path.join(ROOT_DIR, "assets", "logo.png")
     if os.path.exists(src_logo):
         if Image is not None:
             img = Image.open(src_logo).convert("RGBA")
@@ -294,10 +356,22 @@ esac
         "uninstall_callback", "uninstall_init",
         "upgrade_callback", "upgrade_init"
     ]
+    uninstall_callback_sh = """#!/bin/sh
+nft delete table inet cubex_symbiotic 2>/dev/null || true
+nft delete table inet cubex 2>/dev/null || true
+ip rule del table 2022 2>/dev/null || true
+ip link del cubex-tun 2>/dev/null || true
+ip link del cubex-tun-a 2>/dev/null || true
+ip link del cubex-tun-b 2>/dev/null || true
+exit 0
+"""
     for cb in dummy_callbacks:
         cb_path = os.path.join(pkg_dir, "cmd", cb)
         with open(cb_path, "w", encoding="utf-8", newline="\n") as f:
-            f.write("#!/bin/sh\nexit 0\n")
+            if cb == "uninstall_callback":
+                f.write(uninstall_callback_sh)
+            else:
+                f.write("#!/bin/sh\nexit 0\n")
 
     return pkg_dir
 
@@ -341,7 +415,7 @@ def build_with_python_fallback(pkg_dir, target_fpk):
 
 def build_fpk_package(arch_name, fnos_arch, fnos_platform=""):
     """构建指定架构的 .fpk 安装包"""
-    dist_dir = os.path.abspath("dist-fpk")
+    dist_dir = os.path.join(ROOT_DIR, "dist-fpk")
     os.makedirs(dist_dir, exist_ok=True)
     fpk_name = f"cubex_fnos_v{VERSION}_{arch_name}.fpk"
     final_fpk_path = os.path.join(dist_dir, fpk_name)

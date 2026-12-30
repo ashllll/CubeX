@@ -89,4 +89,29 @@ func TestPrecompressedFileServer(t *testing.T) {
 	if rec4.Header().Get("Content-Encoding") != "gzip" {
 		t.Fatalf("Expected gzip encoding on fallback, got %s", rec4.Header().Get("Content-Encoding"))
 	}
+
+	// Test 5: Missing asset under /assets/ or file with extension returns 404 + no-store (never 200 index.html immutable)
+	for _, missing := range []string{"/assets/missing-hash.js", "/missing-icon.png"} {
+		reqMiss := httptest.NewRequest(http.MethodGet, missing, nil)
+		reqMiss.Header.Set("Accept-Encoding", "gzip")
+		recMiss := httptest.NewRecorder()
+		srv.ServeHTTP(recMiss, reqMiss)
+		if recMiss.Code != http.StatusNotFound {
+			t.Fatalf("Expected 404 for %s, got %d", missing, recMiss.Code)
+		}
+		if cc := recMiss.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Fatalf("Expected Cache-Control: no-store for %s, got %q", missing, cc)
+		}
+	}
+
+	// Test 6: HEAD request for non-gzip client returns 200 with empty body
+	reqHead := httptest.NewRequest(http.MethodHead, "/", nil)
+	recHead := httptest.NewRecorder()
+	srv.ServeHTTP(recHead, reqHead)
+	if recHead.Code != http.StatusOK {
+		t.Fatalf("Expected 200 for HEAD /, got %d", recHead.Code)
+	}
+	if recHead.Body.Len() != 0 {
+		t.Fatalf("Expected empty body for HEAD /, got %d bytes", recHead.Body.Len())
+	}
 }

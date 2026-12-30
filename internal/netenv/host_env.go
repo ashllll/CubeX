@@ -73,11 +73,17 @@ func SyncFirewallDNSGuardRules(ctx context.Context, cleanup bool) {
 			{"udp", "53"},
 			{"tcp", "53"},
 		} {
+			args := []string{"OUTPUT"}
+			if rule[1] == "53" {
+				// 放行 loopback 接口，避免拦截 [::1]:53 本地 DNS 解析
+				args = append(args, "!", "-o", "lo")
+			}
+			args = append(args, "-p", rule[0], "--dport", rule[1], "-j", "REJECT")
 			if cleanup {
-				_ = exec.CommandContext(ctx, ip6t, "-D", "OUTPUT", "-p", rule[0], "--dport", rule[1], "-j", "REJECT").Run()
+				_ = exec.CommandContext(ctx, ip6t, append([]string{"-D"}, args...)...).Run()
 			} else {
-				if exec.CommandContext(ctx, ip6t, "-C", "OUTPUT", "-p", rule[0], "--dport", rule[1], "-j", "REJECT").Run() != nil {
-					_ = exec.CommandContext(ctx, ip6t, "-A", "OUTPUT", "-p", rule[0], "--dport", rule[1], "-j", "REJECT").Run()
+				if exec.CommandContext(ctx, ip6t, append([]string{"-C"}, args...)...).Run() != nil {
+					_ = exec.CommandContext(ctx, ip6t, append([]string{"-A"}, args...)...).Run()
 				}
 			}
 		}

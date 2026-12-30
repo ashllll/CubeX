@@ -91,19 +91,21 @@ func (a *AtomicInstaller) InstallFile(
 			return fmt.Errorf("pre-install validation failed: %w", err)
 		}
 	}
-	// Step 4: Backup existing file to .bak and perform atomic rename (avoids ETXTBSY on running binaries)
+	// Step 4: Hardlink/copy backup to .bak (keeps targetPath present throughout), then atomic rename
 	bakPath := targetPath + ".bak"
 	hasBackup := false
-	if _, err := os.Stat(targetPath); err == nil {
+	if info, err := os.Stat(targetPath); err == nil {
 		_ = os.Remove(bakPath)
-		if err := os.Rename(targetPath, bakPath); err != nil {
-			return fmt.Errorf("backup existing file to .bak failed: %w", err)
+		if err := os.Link(targetPath, bakPath); err != nil {
+			if cpErr := copyBackupFile(targetPath, bakPath, info.Mode().Perm()); cpErr != nil {
+				return fmt.Errorf("backup existing file to .bak failed: %w (copy fallback: %v)", err, cpErr)
+			}
 		}
 		hasBackup = true
 	}
 	if err := os.Rename(stagePath, targetPath); err != nil {
 		if hasBackup {
-			_ = os.Rename(bakPath, targetPath)
+			_ = os.Remove(bakPath)
 		}
 		return fmt.Errorf("atomic rename stage to target failed: %w", err)
 	}
@@ -112,7 +114,9 @@ func (a *AtomicInstaller) InstallFile(
 		if err := postReload(ctx); err != nil {
 			if hasBackup {
 				_ = os.Rename(bakPath, targetPath)
-				_ = postReload(ctx) // restore previous state
+				rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				defer cancel()
+				_ = postReload(rbCtx) // restore previous state with non-canceled context
 			}
 			return fmt.Errorf("post-reload failed, rolled back automatically: %w", err)
 		}
@@ -121,6 +125,31 @@ func (a *AtomicInstaller) InstallFile(
 		_ = os.Remove(bakPath)
 	}
 	return nil
+}
+
+func copyBackupFile(srcPath, dstPath string, mode os.FileMode) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	bufPtr := copyBufPool.Get().(*[]byte)
+	defer copyBufPool.Put(bufPtr)
+	if _, err := io.CopyBuffer(dst, src, *bufPtr); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(dstPath)
+		return err
+	}
+	if err := dst.Sync(); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(dstPath)
+		return err
+	}
+	return dst.Close()
 }
 
 func (a *AtomicInstaller) streamDownloadToStage(ctx context.Context, url, stagePath string, mode os.FileMode) (string, error) {
@@ -133,7 +162,7 @@ func (a *AtomicInstaller) streamDownloadToStage(ctx context.Context, url, stageP
 		return "", err
 	}
 	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 		_ = resp.Body.Close()
 	}()
 	if resp.StatusCode != http.StatusOK {
@@ -144,13 +173,18 @@ func (a *AtomicInstaller) streamDownloadToStage(ctx context.Context, url, stageP
 		return "", err
 	}
 	hasher := sha256.New()
-	limitedReader := io.LimitReader(resp.Body, a.maxAssetSize)
+	limitedReader := io.LimitReader(resp.Body, a.maxAssetSize+1)
 	teeReader := io.TeeReader(limitedReader, hasher)
 	bufPtr := copyBufPool.Get().(*[]byte)
 	defer copyBufPool.Put(bufPtr)
-	if _, err := io.CopyBuffer(f, teeReader, *bufPtr); err != nil {
+	written, err := io.CopyBuffer(f, teeReader, *bufPtr)
+	if err != nil {
 		_ = f.Close()
 		return "", err
+	}
+	if written > a.maxAssetSize {
+		_ = f.Close()
+		return "", fmt.Errorf("downloaded asset exceeds maximum allowed size (%d bytes)", a.maxAssetSize)
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()

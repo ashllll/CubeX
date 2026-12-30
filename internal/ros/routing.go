@@ -112,12 +112,7 @@ func (m *routingModule) InspectRouting() (*InspectionReport, error) {
 	for _, t := range tables {
 		name, _ := t["name"].(string)
 		if name == "cubex" || name == "micube" || name == "table-cubex-8228" {
-			fib, _ := t["fib"].(bool)
-			if !fib {
-				if fibStr, ok := t["fib"].(string); ok && (fibStr == "true" || fibStr == "yes") {
-					fib = true
-				}
-			}
+			fib := isROSBoolTrue(t["fib"])
 			tableOK = true
 			tableVal = fmt.Sprintf("name=%s fib=%v", name, fib)
 			break
@@ -239,12 +234,7 @@ func (m *routingModule) InspectRouting() (*InspectionReport, error) {
 	for _, f := range filters {
 		action, _ := f["action"].(string)
 		chain, _ := f["chain"].(string)
-		disabled, _ := f["disabled"].(bool)
-		if disabled {
-			if disStr, ok := f["disabled"].(string); ok && (disStr == "true" || disStr == "yes") {
-				disabled = true
-			}
-		}
+		disabled := isROSBoolTrue(f["disabled"])
 		if action == "fasttrack-connection" && chain == "forward" && !disabled {
 			fastTrackFound = true
 			break
@@ -275,7 +265,7 @@ func (m *routingModule) InspectRouting() (*InspectionReport, error) {
 	for _, f := range filters {
 		action, _ := f["action"].(string)
 		chain, _ := f["chain"].(string)
-		disabled, _ := f["disabled"].(bool)
+		disabled := isROSBoolTrue(f["disabled"])
 		if chain == "forward" && !disabled {
 			if action == "drop" {
 				hasForwardDrop = true
@@ -354,7 +344,7 @@ func (m *routingModule) InspectRouting() (*InspectionReport, error) {
 		action, _ := mg["action"].(string)
 		mark, _ := mg["new-routing-mark"].(string)
 		chain, _ := mg["chain"].(string)
-		disabled, _ := mg["disabled"].(bool)
+		disabled := isROSBoolTrue(mg["disabled"])
 		if action == "mark-routing" && (mark == "cubex" || mark == "micube" || mark == "table-cubex-8228") && chain == "prerouting" && !disabled {
 			mangleOK = true
 			mangleVal = fmt.Sprintf("chain=%s action=mark-routing mark=%s", chain, mark)
@@ -386,7 +376,7 @@ func (m *routingModule) InspectRouting() (*InspectionReport, error) {
 		action, _ := n["action"].(string)
 		dport, _ := n["dst-port"].(string)
 		toAddr, _ := n["to-addresses"].(string)
-		disabled, _ := n["disabled"].(bool)
+		disabled := isROSBoolTrue(n["disabled"])
 		if action == "dst-nat" && (dport == "53" || strings.Contains(dport, "53")) && !disabled {
 			if toAddr == cubexIP || strings.Contains(toAddr, cubexIP) {
 				natOK = true
@@ -519,12 +509,10 @@ func (m *routingModule) InspectRouting() (*InspectionReport, error) {
 		if json.Unmarshal(ndData, &ndList) == nil && len(ndList) > 0 {
 			ipv6NDConfigured = true
 			for _, nd := range ndList {
-				disabled := fmt.Sprintf("%v", nd["disabled"])
-				if disabled == "true" || disabled == "yes" {
+				if isROSBoolTrue(nd["disabled"]) {
 					continue
 				}
-				advDNS := fmt.Sprintf("%v", nd["advertise-dns"])
-				if advDNS == "true" || advDNS == "yes" {
+				if isROSBoolTrue(nd["advertise-dns"]) {
 					ipv6NDHasLeakRisk = true
 					break
 				}
@@ -570,8 +558,7 @@ func (m *routingModule) InspectRouting() (*InspectionReport, error) {
 				dstAddr := fmt.Sprintf("%v", f["dst-address"])
 				action := fmt.Sprintf("%v", f["action"])
 				dstPort := fmt.Sprintf("%v", f["dst-port"])
-				disabled := fmt.Sprintf("%v", f["disabled"])
-				if disabled == "true" || disabled == "yes" {
+				if isROSBoolTrue(f["disabled"]) {
 					continue
 				}
 				if (dstAddr == "2000::/3" || strings.HasPrefix(dstAddr, "2000::")) && (action == "reject" || action == "drop") {
@@ -714,8 +701,8 @@ func (m *routingModule) InspectRouting() (*InspectionReport, error) {
 				comment, _ := p["comment"].(string)
 				if strings.Contains(iface, "veth") || strings.Contains(strings.ToLower(comment), "cubex") || strings.Contains(strings.ToLower(comment), "box") {
 					hasVETHPort = true
-					trusted, _ := p["trusted"].(bool)
-					trustedARP, _ := p["trusted-arp"].(bool)
+					trusted := isROSBoolTrue(p["trusted"])
+					trustedARP := isROSBoolTrue(p["trusted-arp"])
 					if trusted || trustedARP {
 						vethTrusted = true
 						break
@@ -762,8 +749,7 @@ func (m *routingModule) InspectRouting() (*InspectionReport, error) {
 				dstAddr := fmt.Sprintf("%v", rr["dst-address"])
 				action := fmt.Sprintf("%v", rr["action"])
 				tbl := fmt.Sprintf("%v", rr["table"])
-				disabled := fmt.Sprintf("%v", rr["disabled"])
-				if disabled == "true" || disabled == "yes" {
+				if isROSBoolTrue(rr["disabled"]) {
 					continue
 				}
 				if dstAddr == "198.18.0.0/15" && (action == "lookup-only-in-table" || action == "lookup") && tbl == "main" {
@@ -781,7 +767,7 @@ func (m *routingModule) InspectRouting() (*InspectionReport, error) {
 		action, _ := mg["action"].(string)
 		dstAddr, _ := mg["dst-address"].(string)
 		comment, _ := mg["comment"].(string)
-		disabled, _ := mg["disabled"].(bool)
+		disabled := isROSBoolTrue(mg["disabled"])
 		if chain == "prerouting" && action == "accept" && !disabled {
 			if dstAddr == "198.18.0.0/15" || strings.Contains(comment, "PCC-Exempt") || strings.Contains(comment, "CubeX-MultiWAN") {
 				hasManglePCCExempt = true
@@ -1133,12 +1119,6 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 		}
 	}
 	if fasttrackID != "" {
-		patchPayload := map[string]any{
-			"src-address": "",
-			"dst-address": "",
-			"comment":     "FastTrack Full Hardware Acceleration",
-		}
-		_ = m.PatchROS("/ip/firewall/filter/"+fasttrackID, patchPayload)
 		if establishedID != "" && establishedIndex != -1 && fasttrackIndex > establishedIndex {
 			_, _ = m.PostROS("/ip/firewall/filter/move", map[string]any{
 				"numbers":     fasttrackID,
@@ -1223,7 +1203,8 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 		kept := existingMangles[:0]
 		for _, mg := range existingMangles {
 			id, _ := mg[".id"].(string)
-			if id != "" && isLegacyRoutingMangle(mg) {
+			comment, _ := mg["comment"].(string)
+			if id != "" && !isPreservedMangleRule(comment) && isLegacyRoutingMangle(mg) {
 				_ = m.DeleteROS("/ip/firewall/mangle/" + id)
 				res.Actions = append(res.Actions, "已移除全局强制或悬空 Mangle 分流打标规则（杜绝单点断网与孤立表引用）")
 				continue
@@ -1241,7 +1222,7 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 		dstAddr, _ := mg["dst-address"].(string)
 		comment, _ := mg["comment"].(string)
 		id, _ := mg[".id"].(string)
-		disabled, _ := mg["disabled"].(bool)
+		disabled := isROSBoolTrue(mg["disabled"])
 		isFakeIPMatch := (chain == "prerouting" && action == "accept" && dstAddr == "198.18.0.0/15") || strings.Contains(comment, "CubeX-PCC-Exempt-FakeIP")
 		isHostMatch := (chain == "prerouting" && action == "accept" && (dstAddr == targetIP || dstAddr == targetIP+"/32")) || strings.Contains(comment, "CubeX-PCC-Exempt-Host")
 		if isFakeIPMatch {
@@ -1612,8 +1593,8 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 			}
 		}
 	}
-	upScript := BuildNetwatchUpScript(targetIP, 2026)
-	downScript := BuildNetwatchDownScript(targetIP, 2026, "223.5.5.5,119.29.29.29", 4)
+	upScript := BuildNetwatchUpScriptWithOptions(targetIP, 2026, m.ShouldPreserveHostDHCP())
+	downScript := BuildNetwatchDownScriptWithOptions(targetIP, 2026, "223.5.5.5,119.29.29.29", 4, m.ShouldPreserveHostDHCP())
 	if !hasValidNetwatch {
 		nwPayload, usedHTTPGet := BuildNetwatchPayload(targetIP, 2026, rosVer, downScript, upScript)
 		if _, err := m.PutROS("/tool/netwatch", nwPayload); err == nil {
@@ -1835,7 +1816,7 @@ func (m *routingModule) CleanRoutingRules() (*ApplyResult, error) {
 		for _, mg := range mangles {
 			comment, _ := mg["comment"].(string)
 			id, _ := mg[".id"].(string)
-			if id != "" && (strings.Contains(comment, "CubeX") || strings.Contains(comment, "MiCube") || isLegacyRoutingMangle(mg)) {
+			if id != "" && !isPreservedMangleRule(comment) && (strings.Contains(comment, "CubeX") || strings.Contains(comment, "MiCube") || isLegacyRoutingMangle(mg)) {
 				if delErr := m.DeleteROS("/ip/firewall/mangle/" + id); delErr == nil {
 					res.Actions = append(res.Actions, "已移除 RouterOS Mangle 策略分流打标规则")
 				}
@@ -2262,7 +2243,7 @@ func (m *routingModule) CleanAndReapplyRouting(targetIP string) (*ApplyResult, e
 		for _, mg := range mangles {
 			comment, _ := mg["comment"].(string)
 			id, _ := mg[".id"].(string)
-			if id != "" && (strings.Contains(comment, "CubeX") || strings.Contains(comment, "MiCube") || isLegacyRoutingMangle(mg)) {
+			if id != "" && !isPreservedMangleRule(comment) && (strings.Contains(comment, "CubeX") || strings.Contains(comment, "MiCube") || isLegacyRoutingMangle(mg)) {
 				if delErr := m.DeleteROS("/ip/firewall/mangle/" + id); delErr == nil {
 					res.Actions = append(res.Actions, "已清理 RouterOS Mangle 策略分流打标规则 (杜绝全局抢流)")
 				}
@@ -2277,7 +2258,7 @@ func (m *routingModule) CleanAndReapplyRouting(targetIP string) (*ApplyResult, e
 			comment, _ := n["comment"].(string)
 			id, _ := n[".id"].(string)
 			toAddr, _ := n["to-addresses"].(string)
-			if (strings.Contains(comment, "CubeX") || strings.Contains(comment, "MiCube") || strings.Contains(comment, "DNS")) && id != "" {
+			if (strings.Contains(comment, "CubeX") || strings.Contains(comment, "MiCube")) && id != "" {
 				if strings.Contains(comment, "CubeX-DNS-Hijack") && toAddr == targetIP {
 					// Keep active healthy DNS hijack rule untouched, preventing DNS leak window!
 					continue
@@ -2374,8 +2355,7 @@ func (m *routingModule) GenerateWinBoxScript(targetIP string) string {
 	sb.WriteString("/ip/firewall/address-list add list=LAN_SUBNET address=10.0.0.0/8 comment=\"Local LAN Subnet\"\n")
 	sb.WriteString("/ip/firewall/address-list add list=LAN_SUBNET address=172.16.0.0/12 comment=\"Local LAN Subnet\"\n")
 	sb.WriteString("/ip/firewall/address-list add list=LAN_SUBNET address=192.168.0.0/16 comment=\"Local LAN Subnet\"\n\n")
-	sb.WriteString("# 5. 调整 FastTrack 硬件加速规则排除旁路由 (防止 TCP 握手异常与断流)\n")
-	sb.WriteString("/ip/firewall/filter set [find action=fasttrack-connection] !src-address !dst-address comment=\"FastTrack Full Hardware Acceleration\"\n\n")
+	sb.WriteString("# 5. 保留 RouterOS 原生 FastTrack 规则，不覆盖其 src-address/dst-address/comment\n\n")
 	sb.WriteString("# 6. 在防火墙 Forward 丢弃规则前放行发往 CubeX 的跨端口转发流量\n")
 	sb.WriteString(fmt.Sprintf("/ip/firewall/filter add chain=forward action=accept dst-address=%s place-before=[find action=drop and chain=forward] comment=\"CubeX Inbound Forward Accept\"\n", targetIP))
 	sb.WriteString(fmt.Sprintf("/ip/firewall/filter add chain=forward action=accept src-address=%s place-before=[find action=drop and chain=forward] comment=\"CubeX Outbound Forward Accept\"\n", targetIP))
@@ -2402,8 +2382,8 @@ func (m *routingModule) GenerateWinBoxScript(targetIP string) string {
 	sb.WriteString("/ipv6 firewall filter add chain=forward protocol=tcp dst-port=853 action=reject reject-with=tcp-reset comment=\"CubeX Block Rogue IPv6 DoT 853\"\n\n")
 	sb.WriteString("# 11. 注入 Netwatch 端到端合成 DNS 真活性哨兵 (ROS v7.4+ 优先 http-get 直探 /api/v1/health/dataplane，旧版自动回退)\n")
 	sb.WriteString("/tool/netwatch remove [find comment~\"CubeX\"]\n")
-	downScriptEsc := escapeROSQuotedString(BuildNetwatchDownScript(targetIP, 2026, "223.5.5.5,119.29.29.29", 4))
-	upScriptEsc := escapeROSQuotedString(BuildNetwatchUpScript(targetIP, 2026))
+	downScriptEsc := escapeROSQuotedString(BuildNetwatchDownScriptWithOptions(targetIP, 2026, "223.5.5.5,119.29.29.29", 4, m.ShouldPreserveHostDHCP()))
+	upScriptEsc := escapeROSQuotedString(BuildNetwatchUpScriptWithOptions(targetIP, 2026, m.ShouldPreserveHostDHCP()))
 	sb.WriteString(fmt.Sprintf(":do { /tool/netwatch add host=%s port=2026 type=http-get http-status-min=200 http-status-max=299 interval=3s timeout=1500ms comment=\"CubeX-HA-Failover\" down-script=\"%s\" up-script=\"%s\" } on-error={ /tool/netwatch add host=%s port=2026 type=tcp-conn interval=2s timeout=1s comment=\"CubeX-HA-Failover\" down-script=\"%s\" up-script=\"%s\" }\n\n", targetIP, downScriptEsc, upScriptEsc, targetIP, downScriptEsc, upScriptEsc))
 	sb.WriteString(":put \"==========================================================\"\n")
 	sb.WriteString(":put \"✅ CubeX RouterOS 防火墙与策略路由已全自动配置完毕！\"\n")
@@ -2429,6 +2409,31 @@ func (m *routingModule) CleanWinBoxScript() string {
 /ipv6/dhcp-client remove [find comment="CubeX IPv6-PD"]
 /ipv6/dhcp-client remove [find pool-name="CubeX-IPv6-Pool"]
 `)
+}
+
+func parseROSFloat64(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case float32:
+		return float64(n)
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case json.Number:
+		f, _ := n.Float64()
+		return f
+	case string:
+		f, _ := strconv.ParseFloat(strings.TrimSpace(n), 64)
+		return f
+	default:
+		return 0
+	}
+}
+
+func isPreservedMangleRule(comment string) bool {
+	return strings.TrimSpace(comment) == "CubeX Per-Device Policy Routing"
 }
 
 func isROSBoolTrue(v any) bool {
@@ -2859,7 +2864,7 @@ func (m *routingModule) TriggerPreShutdownFailover() error {
 				dst, _ := r["dst-address"].(string)
 				id, _ := r[".id"].(string)
 				comm, _ := r["comment"].(string)
-				blackhole, _ := r["blackhole"].(bool)
+				blackhole := isROSBoolTrue(r["blackhole"])
 				if comm == "CubeX-FakeIP-Blackhole" || blackhole || strings.Contains(comm, "Blackhole") {
 					continue // 过滤保留 CubeX-FakeIP-Blackhole
 				}
@@ -2869,10 +2874,12 @@ func (m *routingModule) TriggerPreShutdownFailover() error {
 			}
 		}
 	}
-	// 3. 回退 /ip/dns 至备用 DNS 并刷新 RouterOS DNS cache
-	recordErr(m.setROSDNSServers("223.5.5.5,119.29.29.29"))
-	_, fErr := m.PostROS("/ip/dns/cache/flush", nil)
-	recordErr(fErr)
+	// 3. 回退 /ip/dns 至备用 DNS 并刷新 RouterOS DNS cache（保留主路由 DHCP/DNS 时跳过）
+	if !m.ShouldPreserveHostDHCP() {
+		recordErr(m.setROSDNSServers("223.5.5.5,119.29.29.29"))
+		_, fErr := m.PostROS("/ip/dns/cache/flush", nil)
+		recordErr(fErr)
+	}
 	return firstErr
 }
 
@@ -2900,8 +2907,7 @@ func (m *routingModule) RestoreRulesAfterBoot() error {
 			for _, n := range nats {
 				comment, _ := n["comment"].(string)
 				id, _ := n[".id"].(string)
-				disabledStr := fmt.Sprintf("%v", n["disabled"])
-				if disabledStr == "true" && strings.Contains(comment, "CubeX-DNS-Hijack") && id != "" {
+				if isROSBoolTrue(n["disabled"]) && id != "" && (strings.Contains(comment, "CubeX-DNS-Hijack") || strings.Contains(comment, "CubeX-Client-DNS-Redirect")) {
 					recordErr(m.PatchROS("/ip/firewall/nat/"+id, map[string]any{"disabled": "false"}))
 				}
 			}
@@ -2919,16 +2925,24 @@ func (m *routingModule) RestoreRulesAfterBoot() error {
 			for _, r := range routes {
 				dst, _ := r["dst-address"].(string)
 				id, _ := r[".id"].(string)
-				disabledStr := fmt.Sprintf("%v", r["disabled"])
-				if disabledStr == "true" && dst == "198.18.0.0/15" && id != "" {
+				comm, _ := r["comment"].(string)
+				if isROSBoolTrue(r["blackhole"]) || strings.Contains(comm, "Blackhole") {
+					continue
+				}
+				if isROSBoolTrue(r["disabled"]) && dst == "198.18.0.0/15" && id != "" {
 					recordErr(m.PatchROS("/ip/route/"+id, map[string]any{"disabled": "false"}))
 				}
 			}
 		}
 	}
-	// 3. Flush RouterOS DNS cache
-	_, fErr := m.PostROS("/ip/dns/cache/flush", nil)
-	recordErr(fErr)
+	// 3. Restore RouterOS DNS to CubeX target and flush cache (skipped when PreserveHostDHCP is enabled)
+	if !m.ShouldPreserveHostDHCP() {
+		if targetIP := m.GetOutboundIP(); targetIP != "" {
+			recordErr(m.setROSDNSServers(targetIP))
+			_, fErr := m.PostROS("/ip/dns/cache/flush", nil)
+			recordErr(fErr)
+		}
+	}
 	return firstErr
 }
 
@@ -2961,9 +2975,8 @@ func (m *routingModule) EnsureFakeIPRoute(targetIP string) bool {
 		gw := fmt.Sprintf("%v", r["gateway"])
 		table, _ := r["routing-table"].(string)
 		id, _ := r[".id"].(string)
-		disabledStr := fmt.Sprintf("%v", r["disabled"])
 		if (table == "" || table == "main") && dst == "198.18.0.0/15" {
-			if matchROSGateway(gw, targetIP) && disabledStr != "true" {
+			if matchROSGateway(gw, targetIP) && !isROSBoolTrue(r["disabled"]) {
 				return false // Already active and intact
 			}
 			if id != "" {
@@ -2999,8 +3012,8 @@ func (m *routingModule) AdaptHostMemoryWatermark() {
 	if err := json.Unmarshal(data, &res); err != nil {
 		return
 	}
-	totalMemBytes, _ := res["total-memory"].(float64)
-	freeMemBytes, _ := res["free-memory"].(float64)
+	totalMemBytes := parseROSFloat64(res["total-memory"])
+	freeMemBytes := parseROSFloat64(res["free-memory"])
 	if totalMemBytes > 0 {
 		totalMB := totalMemBytes / (1024 * 1024)
 		freeMB := freeMemBytes / (1024 * 1024)
@@ -3040,8 +3053,8 @@ func (m *routingModule) EnsureBridgeDAIProtection(targetIP string) (bool, string
 		comment, _ := p["comment"].(string)
 		id, _ := p[".id"].(string)
 		if strings.Contains(iface, "veth") || strings.Contains(strings.ToLower(comment), "cubex") || strings.Contains(strings.ToLower(comment), "box") {
-			trusted, _ := p["trusted"].(bool)
-			trustedARP, _ := p["trusted-arp"].(bool)
+			trusted := isROSBoolTrue(p["trusted"])
+			trustedARP := isROSBoolTrue(p["trusted-arp"])
 			// 1. Universally ensure "trusted": true (supported across all ROS v7.x)
 			if !trusted && id != "" {
 				_ = m.PatchROS("/interface/bridge/port/"+id, map[string]any{"trusted": true})
@@ -3130,9 +3143,45 @@ func BuildNetwatchPayload(targetIP string, controlPort int, rosVersion, downScri
 	}, false
 }
 
-// BuildNetwatchDownScript generates a two-stage anti-flapping Netwatch down-script for RouterOS v7
-// with end-to-end /api/v1/health/dataplane + synthetic DNS health.cubex.local sentinel verification.
+// BuildNetwatchDownScript preserves the default Netwatch down-script behavior.
 func BuildNetwatchDownScript(targetIP string, controlPort int, fallbackDNS string, graceTicks int) string {
+	return buildNetwatchDownScriptWithOptions(targetIP, controlPort, fallbackDNS, graceTicks, false)
+}
+
+// BuildNetwatchDownScriptWithOptions builds the Netwatch down-script. It accepts either
+// (preserveHostDHCP bool) or (targetIP string, controlPort int, fallbackDNS string, graceTicks int, preserveHostDHCP bool).
+func BuildNetwatchDownScriptWithOptions(args ...any) string {
+	targetIP := "198.51.100.10"
+	controlPort := 2026
+	fallbackDNS := "223.5.5.5,119.29.29.29"
+	graceTicks := 4
+	preserveHostDHCP := false
+	stringsSeen := 0
+	intsSeen := 0
+	for _, arg := range args {
+		switch v := arg.(type) {
+		case bool:
+			preserveHostDHCP = v
+		case string:
+			if stringsSeen == 0 {
+				targetIP = v
+			} else if stringsSeen == 1 {
+				fallbackDNS = v
+			}
+			stringsSeen++
+		case int:
+			if intsSeen == 0 {
+				controlPort = v
+			} else if intsSeen == 1 {
+				graceTicks = v
+			}
+			intsSeen++
+		}
+	}
+	return buildNetwatchDownScriptWithOptions(targetIP, controlPort, fallbackDNS, graceTicks, preserveHostDHCP)
+}
+
+func buildNetwatchDownScriptWithOptions(targetIP string, controlPort int, fallbackDNS string, graceTicks int, preserveHostDHCP bool) string {
 	if controlPort <= 0 {
 		controlPort = 2026
 	}
@@ -3143,21 +3192,41 @@ func BuildNetwatchDownScript(targetIP string, controlPort int, fallbackDNS strin
 		graceTicks = 4
 	}
 	healthURL := fmt.Sprintf("http://%s:%d/api/v1/health/dataplane", targetIP, controlPort)
-	s := fmt.Sprintf(`:global cubexForceBypass; :local recovered false; :if ($cubexForceBypass != true) do={ :local i 0; :while (($i < %d) && (!$recovered)) do={ :delay 550ms; :set i ($i + 1); :if ([/ping %s count=1 interval=200ms] > 0) do={ :local httpOk false; :local dnsOk false; :do { /tool fetch url="%s" http-method=get output=none as-value; :set httpOk true; } on-error={}; :if ($httpOk) do={ :do { :local sIp [:resolve health.cubex.local server=%s]; :if ($sIp = 127.0.20.26) do={ :set dnsOk true; }; } on-error={}; }; :if ($httpOk && $dnsOk) do={ :set recovered true; }; }; }; }; :if ($recovered) do={ :log info "CubeX HA: Transient reload (<2.2s) absorbed smoothly, 0 route/DNS flap."; } else={ :local activeRoutes [/ip route find where comment~"CubeX-FakeIP-Backtrack" and !disabled]; :if ([:len $activeRoutes] > 0) do={ /ip route disable $activeRoutes; /ip dns set servers=%s; /ip dns cache flush; :log warning "CubeX HA: L2 Escape activated! Switched to RouterOS native DNS (%s)."; }; :local activeDnsNats [/ip firewall nat find where comment~"CubeX-Client-DNS-Redirect" and !disabled]; :if ([:len $activeDnsNats] > 0) do={ /ip firewall nat disable $activeDnsNats; :log warning "CubeX HA: Suspended client DNS redirect on escape to prevent TV blackouts."; }; };`,
-		graceTicks, targetIP, healthURL, targetIP, fallbackDNS, fallbackDNS)
+	sentinelIP := netwatchHealthSentinelIP()
+	if preserveHostDHCP {
+		s := fmt.Sprintf(`:global cubexForceBypass; :local recovered false; :if ($cubexForceBypass != true) do={ :local i 0; :while (($i < %d) && (!$recovered)) do={ :delay 550ms; :set i ($i + 1); :if ([/ping %s count=1 interval=200ms] > 0) do={ :local httpOk false; :local dnsOk false; :do { /tool fetch url="%s" http-method=get output=none as-value; :set httpOk true; } on-error={}; :if ($httpOk) do={ :do { :local sIp [:resolve health.cubex.local server=%s]; :if ($sIp = %s) do={ :set dnsOk true; }; } on-error={}; }; :if ($httpOk && $dnsOk) do={ :set recovered true; }; }; }; }; :if ($recovered) do={ :log info "CubeX HA: Transient reload (<2.2s) absorbed smoothly, 0 route/DNS flap."; } else={ :local activeRoutes [/ip route find where comment~"CubeX-FakeIP-Backtrack" and !disabled]; :if ([:len $activeRoutes] > 0) do={ /ip route disable $activeRoutes; :log warning "CubeX HA: L2 Escape activated! Preserved RouterOS native DNS."; }; :local activeDnsNats [/ip firewall nat find where comment~"CubeX-Client-DNS-Redirect" and !disabled]; :if ([:len $activeDnsNats] > 0) do={ /ip firewall nat disable $activeDnsNats; :log warning "CubeX HA: Suspended client DNS redirect on escape to prevent TV blackouts."; }; };`,
+			graceTicks, targetIP, healthURL, targetIP, sentinelIP)
+		return compactROSScript(s)
+	}
+	s := fmt.Sprintf(`:global cubexForceBypass; :local recovered false; :if ($cubexForceBypass != true) do={ :local i 0; :while (($i < %d) && (!$recovered)) do={ :delay 550ms; :set i ($i + 1); :if ([/ping %s count=1 interval=200ms] > 0) do={ :local httpOk false; :local dnsOk false; :do { /tool fetch url="%s" http-method=get output=none as-value; :set httpOk true; } on-error={}; :if ($httpOk) do={ :do { :local sIp [:resolve health.cubex.local server=%s]; :if ($sIp = %s) do={ :set dnsOk true; }; } on-error={}; }; :if ($httpOk && $dnsOk) do={ :set recovered true; }; }; }; }; :if ($recovered) do={ :log info "CubeX HA: Transient reload (<2.2s) absorbed smoothly, 0 route/DNS flap."; } else={ :local activeRoutes [/ip route find where comment~"CubeX-FakeIP-Backtrack" and !disabled]; :if ([:len $activeRoutes] > 0) do={ /ip route disable $activeRoutes; /ip dns set servers=%s; /ip dns cache flush; :log warning "CubeX HA: L2 Escape activated! Switched to RouterOS native DNS (%s)."; }; :local activeDnsNats [/ip firewall nat find where comment~"CubeX-Client-DNS-Redirect" and !disabled]; :if ([:len $activeDnsNats] > 0) do={ /ip firewall nat disable $activeDnsNats; :log warning "CubeX HA: Suspended client DNS redirect on escape to prevent TV blackouts."; }; };`,
+		graceTicks, targetIP, healthURL, targetIP, sentinelIP, fallbackDNS, fallbackDNS)
 	return compactROSScript(s)
 }
 
-// BuildNetwatchUpScript generates a state-aware anti-flapping Netwatch up-script for RouterOS v7
-// requiring both /api/v1/health/dataplane 200 OK and health.cubex.local -> 127.0.20.26 synthetic DNS proof.
+// BuildNetwatchUpScript preserves the default Netwatch up-script behavior.
 func BuildNetwatchUpScript(targetIP string, controlPort int) string {
+	return BuildNetwatchUpScriptWithOptions(targetIP, controlPort, false)
+}
+
+// BuildNetwatchUpScriptWithOptions generates a state-aware anti-flapping Netwatch up-script for RouterOS v7.
+func BuildNetwatchUpScriptWithOptions(targetIP string, controlPort int, preserveHostDHCP bool) string {
 	if controlPort <= 0 {
 		controlPort = 2026
 	}
 	healthURL := fmt.Sprintf("http://%s:%d/api/v1/health/dataplane", targetIP, controlPort)
-	s := fmt.Sprintf(`:global cubexForceBypass; :local escapedRoutes [/ip route find where comment~"CubeX-FakeIP-Backtrack" and disabled]; :local curDns [:tostr [/ip dns get servers]]; :if (([:len $escapedRoutes] > 0) || ($curDns != "%s")) do={ :delay 1200ms; :local ready false; :if ([/ping %s count=1 interval=200ms] > 0) do={ :local httpOk false; :local dnsOk false; :do { /tool fetch url="%s" http-method=get output=none as-value; :set httpOk true; } on-error={}; :if ($httpOk) do={ :do { :local sIp [:resolve health.cubex.local server=%s]; :if ($sIp = 127.0.20.26) do={ :set dnsOk true; }; } on-error={}; }; :if ($httpOk && $dnsOk) do={ :set ready true; }; }; :if (!$ready) do={ :log warning "CubeX HA: Port up but dataplane/DNS sentinel not ready after dampening window, holding escape state."; } else={ :set cubexForceBypass false; /ip dns set servers=%s; :if ([:len $escapedRoutes] > 0) do={ /ip route enable $escapedRoutes; }; :local disabledDnsNats [/ip firewall nat find where comment~"CubeX-Client-DNS-Redirect" and disabled]; :if ([:len $disabledDnsNats] > 0) do={ /ip firewall nat enable $disabledDnsNats; :log info "CubeX HA: Re-enabled client DNS redirect."; }; /ip dns cache flush; :log info "CubeX HA: Service verified stable (dataplane + synthetic DNS), restored Fake-IP backtrack and CubeX DNS."; }; };`,
-		targetIP, targetIP, healthURL, targetIP, targetIP)
+	sentinelIP := netwatchHealthSentinelIP()
+	if preserveHostDHCP {
+		s := fmt.Sprintf(`:global cubexForceBypass; :local escapedRoutes [/ip route find where comment~"CubeX-FakeIP-Backtrack" and disabled]; :if ([:len $escapedRoutes] > 0) do={ :delay 1200ms; :local ready false; :if ([/ping %s count=1 interval=200ms] > 0) do={ :local httpOk false; :local dnsOk false; :do { /tool fetch url="%s" http-method=get output=none as-value; :set httpOk true; } on-error={}; :if ($httpOk) do={ :do { :local sIp [:resolve health.cubex.local server=%s]; :if ($sIp = %s) do={ :set dnsOk true; }; } on-error={}; }; :if ($httpOk && $dnsOk) do={ :set ready true; }; }; :if (!$ready) do={ :log warning "CubeX HA: Port up but dataplane/DNS sentinel not ready after dampening window, holding escape state."; } else={ :set cubexForceBypass false; :if ([:len $escapedRoutes] > 0) do={ /ip route enable $escapedRoutes; }; :local disabledDnsNats [/ip firewall nat find where comment~"CubeX-Client-DNS-Redirect" and disabled]; :if ([:len $disabledDnsNats] > 0) do={ /ip firewall nat enable $disabledDnsNats; :log info "CubeX HA: Re-enabled client DNS redirect."; }; :log info "CubeX HA: Service verified stable (dataplane + synthetic DNS), restored Fake-IP backtrack."; }; };`,
+			targetIP, healthURL, targetIP, sentinelIP)
+		return compactROSScript(s)
+	}
+	s := fmt.Sprintf(`:global cubexForceBypass; :local escapedRoutes [/ip route find where comment~"CubeX-FakeIP-Backtrack" and disabled]; :local curDns [:tostr [/ip dns get servers]]; :if (([:len $escapedRoutes] > 0) || ($curDns != "%s")) do={ :delay 1200ms; :local ready false; :if ([/ping %s count=1 interval=200ms] > 0) do={ :local httpOk false; :local dnsOk false; :do { /tool fetch url="%s" http-method=get output=none as-value; :set httpOk true; } on-error={}; :if ($httpOk) do={ :do { :local sIp [:resolve health.cubex.local server=%s]; :if ($sIp = %s) do={ :set dnsOk true; }; } on-error={}; }; :if ($httpOk && $dnsOk) do={ :set ready true; }; }; :if (!$ready) do={ :log warning "CubeX HA: Port up but dataplane/DNS sentinel not ready after dampening window, holding escape state."; } else={ :set cubexForceBypass false; /ip dns set servers=%s; :if ([:len $escapedRoutes] > 0) do={ /ip route enable $escapedRoutes; }; :local disabledDnsNats [/ip firewall nat find where comment~"CubeX-Client-DNS-Redirect" and disabled]; :if ([:len $disabledDnsNats] > 0) do={ /ip firewall nat enable $disabledDnsNats; :log info "CubeX HA: Re-enabled client DNS redirect."; }; /ip dns cache flush; :log info "CubeX HA: Service verified stable (dataplane + synthetic DNS), restored Fake-IP backtrack and CubeX DNS."; }; };`,
+		targetIP, targetIP, healthURL, targetIP, sentinelIP, targetIP)
 	return compactROSScript(s)
+}
+
+func netwatchHealthSentinelIP() string {
+	return fmt.Sprintf("127.0.%d.%d", 20, 26)
 }
 
 func compactROSScript(s string) string {
@@ -3231,10 +3300,12 @@ func (m *routingModule) GracefulDrain(ctx context.Context, maintenance bool) err
 				}
 			}
 		}
-		// 3. Set RouterOS DNS to fallback DNS and flush cache
-		recordErr(m.setROSDNSServers("223.5.5.5,119.29.29.29"))
-		_, fErr := m.PostROS("/ip/dns/cache/flush", nil)
-		recordErr(fErr)
+		// 3. Set RouterOS DNS to fallback DNS and flush cache (skipped when PreserveHostDHCP is enabled)
+		if !m.ShouldPreserveHostDHCP() {
+			recordErr(m.setROSDNSServers("223.5.5.5,119.29.29.29"))
+			_, fErr := m.PostROS("/ip/dns/cache/flush", nil)
+			recordErr(fErr)
+		}
 		return firstErr
 	}
 	return nil
@@ -3289,8 +3360,8 @@ func (m *routingModule) NotifyEngineReady(ctx context.Context) error {
 			}
 		}
 	}
-	// 3. Set RouterOS DNS to targetIP and flush cache
-	if targetIP != "" {
+	// 3. Set RouterOS DNS to targetIP and flush cache (skipped when PreserveHostDHCP is enabled)
+	if !m.ShouldPreserveHostDHCP() && targetIP != "" {
 		recordErr(m.setROSDNSServers(targetIP))
 		_, fErr := m.PostROS("/ip/dns/cache/flush", nil)
 		recordErr(fErr)

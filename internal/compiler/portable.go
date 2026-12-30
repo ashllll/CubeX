@@ -66,18 +66,12 @@ func CountPortableFilteredProxies(ir *schema.ConfigIR) (usableCount int, filtere
 	if ir == nil {
 		return 0, 0
 	}
-	disabledSubs := make(map[string]bool)
-	for _, s := range ir.Subscriptions {
-		if !s.Enabled {
-			disabledSubs[s.ID] = true
-		}
-	}
 	for _, p := range ir.Proxies {
 		pt := strings.ToLower(strings.TrimSpace(p.Type))
 		if pt == "" || pt == "direct" || pt == "block" || pt == "reject" {
 			continue
 		}
-		if p.Disabled || (p.SubID != "" && disabledSubs[p.SubID]) {
+		if schema.IsProxyNodeDisabled(p, ir.Subscriptions) {
 			continue
 		}
 		if p.Server == "" || p.Port <= 0 || p.Name == "" || schema.IsInformationalOrInvalidNode(p.Name) {
@@ -94,6 +88,11 @@ func CountPortableFilteredProxies(ir *schema.ConfigIR) (usableCount int, filtere
 
 // FilterProxiesForPortable 返回剔除本机回环与内网私网节点后的便携节点切片。
 func FilterProxiesForPortable(proxies []schema.ProxyNode) ([]schema.ProxyNode, map[string]bool) {
+	return FilterProxiesForPortableWithSubs(proxies, nil)
+}
+
+// FilterProxiesForPortableWithSubs 返回剔除已禁用（含所属禁用订阅及 DisabledNodes）、本机回环与内网私网节点后的便携节点切片。
+func FilterProxiesForPortableWithSubs(proxies []schema.ProxyNode, subs []schema.Subscription) ([]schema.ProxyNode, map[string]bool) {
 	removed := make(map[string]bool)
 	out := make([]schema.ProxyNode, 0, len(proxies))
 	for _, p := range proxies {
@@ -102,7 +101,7 @@ func FilterProxiesForPortable(proxies []schema.ProxyNode) ([]schema.ProxyNode, m
 			out = append(out, p)
 			continue
 		}
-		if p.Disabled || IsLocalLoopbackOrPrivateHost(p.Server) {
+		if schema.IsProxyNodeDisabled(p, subs) || IsLocalLoopbackOrPrivateHost(p.Server) {
 			if p.Name != "" {
 				removed[p.Name] = true
 			}
@@ -144,7 +143,7 @@ func prepareIRForPortable(ir *schema.ConfigIR) {
 	if ir == nil {
 		return
 	}
-	filtered, _ := FilterProxiesForPortable(ir.Proxies)
+	filtered, _ := FilterProxiesForPortableWithSubs(ir.Proxies, ir.Subscriptions)
 	ir.Proxies = filtered
 	ir.Groups = ReconcilePolicyGroups(ir.Groups, ir.Proxies)
 	// 清空家庭局域网设备策略、本地 DNS 重写与内网 IP 锚点

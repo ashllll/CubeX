@@ -61,8 +61,14 @@ func TestCommitConfirm_ConfirmCancelsRollbackAndPersistAcrossRestart(t *testing.
 	})
 	defer mgr2.Close()
 
+	// Verify restore does NOT run automatically during NewCommitConfirmManager before Start()
+	if mgr2.Status().State != CommitStateIdle {
+		t.Fatalf("expected NewCommitConfirmManager to defer restore until Start(), got %+v", mgr2.Status())
+	}
+	mgr2.Start()
+
 	if mgr2.Status().State != CommitStatePendingConfirm || mgr2.Status().TxID != st.TxID {
-		t.Fatalf("expected persisted pending_confirm restored after restart, got %+v", mgr2.Status())
+		t.Fatalf("expected persisted pending_confirm restored after Start(), got %+v", mgr2.Status())
 	}
 
 	confirmed, err := mgr2.Confirm(st.TxID)

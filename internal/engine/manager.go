@@ -246,13 +246,30 @@ type Manager struct {
 	lifecycleSeq           uint64
 	lifecycleHistory       []CoreLifecycleState
 	// v10.0.9 Make-Before-Break 双槽零断流与前置分派状态
-	mbbMu          sync.Mutex
-	drainOpMu      sync.Mutex
-	frontDisp      *FrontDispatcher
-	activeSlot     string
-	activeTunIface string
-	draining       *drainingSlotState
-	drainGen       atomic.Uint64
+	mbbMu            sync.Mutex
+	drainOpMu        sync.Mutex
+	frontDisp        *FrontDispatcher
+	activeSlot       string
+	activeTunIface   string
+	activeSlotSecret string
+	draining         *drainingSlotState
+	drainGen         atomic.Uint64
+}
+
+func (m *Manager) resolveOutgoingSlotSecretLocked() string {
+	m.mbbMu.Lock()
+	s := m.activeSlotSecret
+	m.mbbMu.Unlock()
+	if s != "" {
+		return s
+	}
+	if m.lastKnownGoodIR != nil && m.lastKnownGoodIR.Network.ClashSecret != "" {
+		return m.lastKnownGoodIR.Network.ClashSecret
+	}
+	if m.ir != nil {
+		return m.ir.Network.ClashSecret
+	}
+	return ""
 }
 
 // NewManager creates a dual-engine manager.
@@ -1406,10 +1423,7 @@ func (m *Manager) Stop() {
 		if curSlot != "" {
 			stopClashURL = fmt.Sprintf("http://127.0.0.1:%d", compiler.DefaultSlotOptions(curSlot).ClashAPIPort)
 		}
-		stopSecret := ""
-		if m.ir != nil {
-			stopSecret = m.ir.Network.ClashSecret
-		}
+		stopSecret := m.resolveOutgoingSlotSecretLocked()
 		m.flushConnectionsDirect(stopClashURL, stopSecret, 200*time.Millisecond)
 	}
 	m.stopCurrentCoreWithGrace(active, ShutdownGracePeriod)
@@ -1420,6 +1434,7 @@ func (m *Manager) Stop() {
 	}
 	m.activeSlot = ""
 	m.activeTunIface = ""
+	m.activeSlotSecret = ""
 	m.mbbMu.Unlock()
 	if len(waitPorts) > 0 && !m.waitForPortsRelease(waitPorts, 2*time.Second) {
 		log.Printf("⚠️ [Engine] Timeout waiting for ports %v release during Stop()", waitPorts)
@@ -1831,7 +1846,33 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		}
 	}
 	// v10.0.9 Make-Before-Break 双槽零断流快车道（Linux 下前置分派器成功接管 :53/:7890/:9090 时自动启用）
-	if m.ensureFrontDispatcher(m.ir) {
+	useMBB, rebindErr := m.ensureFrontDispatcherWithErr(m.ir)
+	if rebindErr != nil {
+		m.setLastCoreError(rebindErr.Error())
+		m.mbbMu.Lock()
+		dispAlive := m.frontDisp != nil && m.frontDisp.IsStarted()
+		m.mbbMu.Unlock()
+		if !dispAlive {
+			m.log("ERROR", "ENGINE", fmt.Sprintf("❌ 前置分派器热重绑与监听回退均失败，停机排空进入逃生态: %v", rebindErr))
+			m.restoreIRFromLKGLocked(layout, fromEngine, snapshot)
+			m.stopCurrentCoreWithGrace(fromEngine, HotSwitchGracePeriod)
+			m.mbbMu.Lock()
+			m.activeSlot = ""
+			m.activeTunIface = ""
+			m.activeSlotSecret = ""
+			m.mbbMu.Unlock()
+			m.reapDrainingSlot("")
+			notifyFailure = m.markAllCoresDownLocked(rebindErr.Error())
+			res.Success = false
+			res.ErrorMessage = rebindErr.Error()
+			res.LifecycleState = m.GetLifecycleState()
+			m.lastResult = res
+			return res, rebindErr
+		}
+		m.log("ERROR", "ENGINE", fmt.Sprintf("❌ 前置分派器热重绑失败，已恢复上一可用监听并拦截本次变更: %v", rebindErr))
+		return abortBeforeStop(rebindErr.Error(), rebindErr)
+	}
+	if useMBB {
 		return m.switchEngineMBBLocked(target, fromEngine, switchEpoch, startTime, layout, etcDir, snapshot, dSnapshot, res, &notifyFailure)
 	}
 	// Step 2: Compile target config (checking pre-compiled standby cache first)
@@ -2168,10 +2209,11 @@ func (m *Manager) prewarmEngineForEpoch(target schema.EngineType, epoch uint64) 
 		ipv6Enabled := m.ir != nil && m.ir.Network.IPv6
 		m.mu.RUnlock()
 		// Make-Before-Break 排空窗口期内严禁清空 conntrack 或覆盖正在排空的旧核 /16 路由
-		if !m.hasDrainingSlot() {
+		// 先检查 epoch 状态再拿 conntrackExecMu，锁内仅读 atomic 字段，避免与 SwitchEngine/reapDrainingSlot 形成 ABBA 死锁
+		if !m.hasDrainingSlot() && m.isSwitchEpochActive(epoch, target) {
 			conntrackExecMu.Lock()
-			if m.isSwitchEpochActive(epoch, target) {
-				_ = exec.Command("ip", "route", "replace", "198.18.0.0/15", "dev", tunIface).Run()
+			if !m.stoppingFlag.Load() && !m.switching.Load() && m.coreReady.Load() && m.switchSeq.Load() == epoch {
+				_ = exec.Command(ipBin(), "route", "replace", "198.18.0.0/15", "dev", tunIface).Run()
 				flushFakeIPConntrackLocked(ipv6Enabled)
 			}
 			conntrackExecMu.Unlock()
@@ -2748,7 +2790,7 @@ func flushFakeIPConntrackLocked(ipv6Enabled bool) {
 	runWithTimeout := func(args ...string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
-		_ = exec.CommandContext(ctx, "conntrack", args...).Run()
+		_ = exec.CommandContext(ctx, conntrackBin(), args...).Run()
 	}
 	runWithTimeout("-D", "-d", "198.18.0.0/15")
 	runWithTimeout("-D", "-s", "198.18.0.0/15")

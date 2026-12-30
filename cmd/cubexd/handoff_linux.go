@@ -101,8 +101,13 @@ func (s *Server) enableHandoff(unit, addr string, ln net.Listener, child bool) e
 	}
 	if err := os.Chmod(socket, 0600); err != nil {
 		control.Close()
+		_ = os.Remove(socket)
 		return err
 	}
+	s.handoffMu.Lock()
+	s.handoffListener = control
+	s.handoffSocketPath = socket
+	s.handoffMu.Unlock()
 	s.liveUpgrade = func() error {
 		if s.standby.Load() || !s.handoffReady() || s.draining.Load() {
 			return fmt.Errorf("dataplane not ready for handoff")
@@ -111,6 +116,7 @@ func (s *Server) enableHandoff(unit, addr string, ln net.Listener, child bool) e
 			if err := s.transferPanel(unit, addr, tcp, pid, pipes); err != nil {
 				return err
 			}
+			s.handedOff.Store(true)
 			s.draining.Store(true)
 			engName := "core"
 			if s.engMgr != nil {
@@ -264,8 +270,15 @@ func (s *Server) transferPanel(unit, addr string, ln *net.TCPListener, pid int, 
 	if _, err := sock.Write([]byte("MAINPID=" + id)); err != nil {
 		return err
 	}
-	// Never kill a possibly promoted controller just because a status query timed out.
+	// Never kill a possibly promoted controller just because a single status query timed out,
+	// but enforce a strict wall-clock deadline and detect premature candidate exit so switchMu
+	// and maintenance.lock cannot be held indefinitely.
+	deadline := time.Now().Add(15 * time.Second)
 	for attempts := 0; ; {
+		var ws unix.WaitStatus
+		if wpid, wErr := unix.Wait4(cmd.Process.Pid, &ws, unix.WNOHANG, nil); wErr == nil && wpid == cmd.Process.Pid {
+			return fmt.Errorf("candidate controller exited before systemd MainPID promotion")
+		}
 		main, err := unitProperty(unit, "MainPID")
 		if err == nil && main == id {
 			committed = true
@@ -279,6 +292,9 @@ func (s *Server) transferPanel(unit, addr string, ln *net.TCPListener, pid int, 
 			if attempts == 20 {
 				return fmt.Errorf("systemd did not acknowledge new controller")
 			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for systemd MainPID promotion to %s", id)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

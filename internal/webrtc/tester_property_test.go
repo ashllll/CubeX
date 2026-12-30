@@ -1,8 +1,10 @@
 package webrtc
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 	"sync/atomic"
 	"testing"
 	"testing/quick"
@@ -107,5 +109,87 @@ func TestPropertyWebRTCAuditParallelAndOrdered(t *testing.T) {
 	}
 	if err := quick.Check(check, &quick.Config{MaxCount: 4}); err != nil {
 		t.Fatalf("%v; reason=%s", err, reason)
+	}
+}
+
+func TestWebRTCAudit_NoFalseGreenAndCustomFakeIPRange(t *testing.T) {
+	if !isFakeIPAddressInRange("198.20.0.5", netip.MustParsePrefix("198.20.0.0/15")) {
+		t.Fatal("expected custom Fake-IP range match")
+	}
+	if isFakeIPAddressInRange("198.18.0.5", netip.MustParsePrefix("198.20.0.0/15")) {
+		t.Fatal("expected default range IP not to match custom 198.20.0.0/15 range")
+	}
+
+	// Start a minimal local DNS responder that answers domestic.example with 203.0.113.10
+	// and returns NXDOMAIN for overseas.example so overseasVerified == 0 while verified == 1.
+	dnsConn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dnsConn.Close()
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, from, err := dnsConn.ReadFrom(buf)
+			if err != nil || n < 12 {
+				return
+			}
+			// Find end of question section
+			idx := 12
+			var labels []string
+			for idx < n && buf[idx] != 0 {
+				l := int(buf[idx])
+				idx++
+				if idx+l > n {
+					break
+				}
+				labels = append(labels, string(buf[idx:idx+l]))
+				idx += l
+			}
+			qEnd := idx + 5
+			if qEnd > n {
+				continue
+			}
+			resp := make([]byte, qEnd)
+			copy(resp, buf[:qEnd])
+			qname := ""
+			for i, lb := range labels {
+				if i > 0 {
+					qname += "."
+				}
+				qname += lb
+			}
+			if qname == "domestic.example" {
+				binary.BigEndian.PutUint16(resp[2:4], 0x8180) // NOERROR
+				binary.BigEndian.PutUint16(resp[6:8], 1)      // ANCOUNT=1
+				ans := []byte{
+					0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01,
+					0x00, 0x00, 0x00, 0x3c, 0x00, 0x04,
+					203, 0, 113, 10,
+				}
+				resp = append(resp, ans...)
+			} else {
+				binary.BigEndian.PutUint16(resp[2:4], 0x8183) // NXDOMAIN
+			}
+			_, _ = dnsConn.WriteTo(resp, from)
+		}
+	}()
+
+	orig := append([]STUNTarget(nil), DefaultSTUNTags...)
+	defer func() { DefaultSTUNTags = orig }()
+	DefaultSTUNTags = []STUNTarget{
+		{Name: "Overseas Fail", Host: "overseas.example", Port: 3478, Region: "international", Provider: "test"},
+		{Name: "Domestic OK", Host: "domestic.example", Port: 3478, Region: "domestic", Provider: "test"},
+	}
+
+	ir := schema.NewDefaultIR()
+	ir.Network.DNSPort = dnsConn.LocalAddr().(*net.UDPAddr).Port
+	ir.DNS.FakeIPRange = "198.20.0.0/15"
+	report := RunWebRTCAudit(ir)
+	if report.OverallSecurity == "VERIFIED_LEAK_SHIELD" {
+		t.Fatalf("must not report VERIFIED_LEAK_SHIELD when overseasVerified==0: %+v", report)
+	}
+	if report.VerifiedCount != 1 || report.DomesticDirect != 1 {
+		t.Fatalf("expected 1 verified domestic direct probe via custom DNSPort, got %+v", report)
 	}
 }

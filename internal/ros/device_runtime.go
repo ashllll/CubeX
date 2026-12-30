@@ -40,6 +40,8 @@ import (
 
 	"runtime"
 
+	"regexp"
+
 	"strconv"
 
 	"strings"
@@ -447,6 +449,9 @@ func (m *deviceRuntime) UpgradePanel(force bool, restartFn func() error) (string
 	if err != nil {
 		return "", fmt.Errorf("cannot check latest panel release: %w", err)
 	}
+	if !isValidReleaseTag(latestTag) {
+		return "", fmt.Errorf("invalid release tag %q", latestTag)
+	}
 	currTag := m.getEffectiveLocalPanelVersion()
 	if allow, reason := ShouldAllowPanelUpgrade(latestTag, currTag, force); !allow {
 		return currTag, fmt.Errorf("当前版本 (%s) 已是最新或高于云端版本 (%s)，无需升级 (%s)", currTag, latestTag, reason)
@@ -464,19 +469,23 @@ func (m *deviceRuntime) UpgradePanel(force bool, restartFn func() error) (string
 	tmpPath := destPath + ".new"
 	backupPath := destPath + ".bak"
 	effectiveTag := strings.ReplaceAll(latestTag, " ", "-")
+	if !isValidReleaseTag(effectiveTag) {
+		return "", fmt.Errorf("invalid release tag %q", effectiveTag)
+	}
+	escapedTag := url.PathEscape(effectiveTag)
 	// Try candidate 1: direct binary asset
 	assetName := cubexPanelAssetNameForArch(runtime.GOOS, arch)
 	customBase := strings.TrimRight(strings.TrimSpace(os.Getenv("CUBEX_PANEL_UPDATE_BASE_URL")), "/")
 	binURL := fmt.Sprintf(
 		"https://github.com/zyeyefyass/CubeX/releases/download/%s/%s",
-		effectiveTag, assetName,
+		escapedTag, assetName,
 	)
 	if customBase != "" {
-		binURL = fmt.Sprintf("%s/download/%s/%s", customBase, effectiveTag, assetName)
+		binURL = fmt.Sprintf("%s/download/%s/%s", customBase, escapedTag, assetName)
 	} else {
 		binURL = m.optimizeURL(binURL)
 	}
-	directManifestURL := fmt.Sprintf("https://github.com/zyeyefyass/CubeX/releases/download/%s/SHA256SUMS", effectiveTag)
+	directManifestURL := fmt.Sprintf("https://github.com/zyeyefyass/CubeX/releases/download/%s/SHA256SUMS", escapedTag)
 	mixedProxy := m.resolveMixedProxyURL()
 	downloadErr := m.downloadFile(binURL, tmpPath)
 	usedZipFallback := false
@@ -487,9 +496,9 @@ func (m *deviceRuntime) UpgradePanel(force bool, restartFn func() error) (string
 		if runtime.GOOS == "windows" {
 			zipPkgName = fmt.Sprintf("CubeX-%s-windows-%s.zip", effectiveTag, arch)
 		}
-		zipURL := fmt.Sprintf("https://github.com/zyeyefyass/CubeX/releases/download/%s/%s", effectiveTag, zipPkgName)
+		zipURL := fmt.Sprintf("https://github.com/zyeyefyass/CubeX/releases/download/%s/%s", escapedTag, url.PathEscape(zipPkgName))
 		if customBase != "" {
-			zipURL = fmt.Sprintf("%s/download/%s/%s", customBase, effectiveTag, zipPkgName)
+			zipURL = fmt.Sprintf("%s/download/%s/%s", customBase, escapedTag, url.PathEscape(zipPkgName))
 		} else {
 			zipURL = m.optimizeURL(zipURL)
 		}
@@ -706,6 +715,9 @@ func (m *deviceRuntime) UpgradeMihomoCore(restartFn func() error) (string, error
 	if err != nil {
 		return "", fmt.Errorf("cannot fetch latest version: %w", err)
 	}
+	if !isValidReleaseTag(latestTag) {
+		return "", fmt.Errorf("invalid release tag %q", latestTag)
+	}
 	currentVer := m.getLocalMihomoVersion()
 	if latestTag == currentVer {
 		return currentVer, fmt.Errorf("already at latest version %s", currentVer)
@@ -717,7 +729,7 @@ func (m *deviceRuntime) UpgradeMihomoCore(restartFn func() error) (string, error
 	}
 	downloadURL := m.optimizeURL(fmt.Sprintf(
 		"https://github.com/MetaCubeX/mihomo/releases/download/%s/%s",
-		latestTag, assetName,
+		url.PathEscape(latestTag), url.PathEscape(assetName),
 	))
 	mihomoPath, tmpPath, backupPath := m.coreUpgradePaths("mihomo")
 	archiveSHA256, err := m.downloadAndDecompressWithArchiveHash(downloadURL, tmpPath)
@@ -793,6 +805,9 @@ func (m *deviceRuntime) UpgradeSingboxCore(restartFn func() error) (string, erro
 	if err != nil {
 		return "", fmt.Errorf("cannot fetch latest sing-box version: %w", err)
 	}
+	if !isValidReleaseTag(latestTag) {
+		return "", fmt.Errorf("invalid release tag %q", latestTag)
+	}
 	currentVer := m.getLocalSingboxVersion()
 	if latestTag == currentVer {
 		return currentVer, fmt.Errorf("already at latest version %s", currentVer)
@@ -805,14 +820,15 @@ func (m *deviceRuntime) UpgradeSingboxCore(restartFn func() error) (string, erro
 	verNum := strings.TrimPrefix(latestTag, "v")
 	// Try musl first (mandatory for Alpine Linux in RouterOS container)
 	assetMusl := fmt.Sprintf("sing-box-%s-linux-%s-musl.tar.gz", verNum, targetArch)
-	downloadURL := m.optimizeURL(fmt.Sprintf("https://github.com/SagerNet/sing-box/releases/download/%s/%s", latestTag, assetMusl))
+	escapedTag := url.PathEscape(latestTag)
+	downloadURL := m.optimizeURL(fmt.Sprintf("https://github.com/SagerNet/sing-box/releases/download/%s/%s", escapedTag, url.PathEscape(assetMusl)))
 	singboxPath, tmpPath, backupPath := m.coreUpgradePaths("sing-box")
 	var chosenSBAsset string
 	var archiveSHA256 string
 	if sum, err := m.downloadAndExtractTarGzWithArchiveHash(downloadURL, "sing-box", tmpPath); err != nil {
 		// Fallback to standard build
 		assetStd := fmt.Sprintf("sing-box-%s-linux-%s.tar.gz", verNum, targetArch)
-		downloadURL2 := m.optimizeURL(fmt.Sprintf("https://github.com/SagerNet/sing-box/releases/download/%s/%s", latestTag, assetStd))
+		downloadURL2 := m.optimizeURL(fmt.Sprintf("https://github.com/SagerNet/sing-box/releases/download/%s/%s", escapedTag, url.PathEscape(assetStd)))
 		sum2, err2 := m.downloadAndExtractTarGzWithArchiveHash(downloadURL2, "sing-box", tmpPath)
 		if err2 != nil {
 			return "", fmt.Errorf("download sing-box failed: %w (fallback: %v)", err, err2)
@@ -1350,6 +1366,7 @@ func fetchGitHubLatestTag(repo string) (string, error) {
 }
 
 func fetchGitHubLatestTagWithProxy(repo, proxyURLStr string) (string, error) {
+	var lastErr error
 	// Tier 0: Direct query via local active proxy port if engine is running
 	proxyURL, err := url.Parse(proxyURLStr)
 	if err == nil {
@@ -1375,13 +1392,18 @@ func fetchGitHubLatestTagWithProxy(repo, proxyURLStr string) (string, error) {
 					}
 					if json.NewDecoder(pResp.Body).Decode(&rel) == nil && rel.TagName != "" {
 						_ = pResp.Body.Close()
-						return rel.TagName, nil
+						if isValidReleaseTag(rel.TagName) {
+							return rel.TagName, nil
+						}
+						lastErr = fmt.Errorf("invalid release tag %q", rel.TagName)
+						goto tier1
 					}
 				}
 				_ = pResp.Body.Close()
 			}
 		}
 	}
+tier1:
 	// Tier 1: Web 302 Redirect via verified fast GitHub mirrors (aligned with install.sh gh-proxy.com first)
 	redirectCandidates := domesticGitHubDownloadCandidates("https://github.com/" + repo + "/releases/latest")
 	client := &http.Client{
@@ -1416,7 +1438,10 @@ func fetchGitHubLatestTagWithProxy(repo, proxyURLStr string) (string, error) {
 			}
 			tag := path.Base(targetPath)
 			if tag != "" && tag != "." && tag != "/" && tag != "tag" {
-				return tag, nil
+				if isValidReleaseTag(tag) {
+					return tag, nil
+				}
+				lastErr = fmt.Errorf("invalid release tag %q", tag)
 			}
 		}
 	}
@@ -1425,7 +1450,6 @@ func fetchGitHubLatestTagWithProxy(repo, proxyURLStr string) (string, error) {
 		"https://api.github.com/repos/" + repo + "/releases/latest",
 	}
 	apiClient := &http.Client{Timeout: 6 * time.Second}
-	var lastErr error
 	for _, targetURL := range apiCandidates {
 		req, err := http.NewRequest(http.MethodGet, targetURL, nil)
 		if err != nil {
@@ -1450,7 +1474,10 @@ func fetchGitHubLatestTagWithProxy(repo, proxyURLStr string) (string, error) {
 		err = json.NewDecoder(resp.Body).Decode(&release)
 		resp.Body.Close()
 		if err == nil && release.TagName != "" {
-			return release.TagName, nil
+			if isValidReleaseTag(release.TagName) {
+				return release.TagName, nil
+			}
+			lastErr = fmt.Errorf("invalid release tag %q", release.TagName)
 		}
 	}
 	// Tier 3: If repo is CubeX itself, fallback to raw meta.json on main branch
@@ -1475,7 +1502,11 @@ func fetchGitHubLatestTagWithProxy(repo, proxyURLStr string) (string, error) {
 					}
 					if json.NewDecoder(resp.Body).Decode(&meta) == nil && meta.Version != "" {
 						_ = resp.Body.Close()
-						return meta.Version, nil
+						if isValidReleaseTag(meta.Version) {
+							return meta.Version, nil
+						}
+						lastErr = fmt.Errorf("invalid release tag %q", meta.Version)
+						continue
 					}
 				}
 				_ = resp.Body.Close()
@@ -1496,6 +1527,9 @@ func (m *deviceRuntime) fetchLatestPanelVersion() (string, error) {
 					TagName string `json:"tag_name"`
 				}
 				if json.NewDecoder(resp.Body).Decode(&rel) == nil && rel.TagName != "" {
+					if !isValidReleaseTag(rel.TagName) {
+						return "", fmt.Errorf("invalid release tag %q", rel.TagName)
+					}
 					return rel.TagName, nil
 				}
 			}
@@ -1504,6 +1538,9 @@ func (m *deviceRuntime) fetchLatestPanelVersion() (string, error) {
 	tag, err := fetchGitHubLatestTagWithProxy("zyeyefyass/CubeX", m.resolveMixedProxyURL())
 	if err != nil || tag == "" {
 		return m.getLocalPanelVersion(), nil
+	}
+	if !isValidReleaseTag(tag) {
+		return "", fmt.Errorf("invalid release tag %q", tag)
 	}
 	return tag, nil
 }
@@ -2257,7 +2294,22 @@ func isValidSHA256Hex(s string) bool {
 	return err == nil
 }
 
+var releaseTagPattern = regexp.MustCompile(`^[vV]?[0-9A-Za-z._-]+$`)
+
+func isValidReleaseTag(tag string) bool {
+	if tag == "" || strings.HasPrefix(tag, ".") || strings.HasSuffix(tag, ".") {
+		return false
+	}
+	if strings.Contains(tag, "..") || strings.ContainsAny(tag, "/\\?#") {
+		return false
+	}
+	return releaseTagPattern.MatchString(tag)
+}
+
 func (m *deviceRuntime) resolveExpectedGitHubAssetSHA256(ownerRepo, tag, assetName, mixedProxyURL string) (string, error) {
+	if !isValidReleaseTag(tag) {
+		return "", fmt.Errorf("invalid release tag %q", tag)
+	}
 	if m != nil && m.releaseSHA256Hook != nil {
 		return m.releaseSHA256Hook(ownerRepo, tag, assetName)
 	}
@@ -2316,7 +2368,7 @@ func (m *deviceRuntime) resolveExpectedGitHubAssetSHA256(ownerRepo, tag, assetNa
 	}
 	// 2. Fallback to direct release asset manifest filenames
 	for _, manifestName := range []string{"SHA256SUMS", "sha256sums.txt", "checksums.txt"} {
-		mURL := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", ownerRepo, tag, manifestName)
+		mURL := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", ownerRepo, url.PathEscape(tag), manifestName)
 		body, status, err := fetchVerifiedGitHubHTTPS(mURL, mixedProxyURL, 512*1024)
 		if err == nil && status == http.StatusOK {
 			if h := lookupSHA256InManifest(string(body), assetName); isValidSHA256Hex(h) {
@@ -3013,7 +3065,7 @@ func (m *deviceRuntime) GetOutboundIP() string {
 	host := m.config.Host
 	m.mu.Unlock()
 	if host != "" {
-		if conn, err := net.DialTimeout("udp", host+":80", 1*time.Second); err == nil {
+		if conn, err := net.DialTimeout("udp", net.JoinHostPort(host, "80"), 1*time.Second); err == nil {
 			defer conn.Close()
 			if localAddr, ok := conn.LocalAddr().(*net.UDPAddr); ok && localAddr.IP != nil && !localAddr.IP.IsLoopback() {
 				return localAddr.IP.String()

@@ -319,7 +319,8 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 		func() []byte {
 			if s.engMgr != nil {
 				if ir := s.engMgr.GetIR(); ir != nil {
-					b, _ := json.Marshal(ir)
+					scrubbed := scrubIRForDiagnostics(ir)
+					b, _ := json.Marshal(scrubbed)
 					return b
 				}
 			}
@@ -792,6 +793,7 @@ func (s *Server) handleThemeActivate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "theme manager not initialized", http.StatusInternalServerError)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID           string `json:"id"`
 		PlaybackMode string `json:"playback_mode"`
@@ -863,7 +865,11 @@ func (s *Server) handleThemesSub(w http.ResponseWriter, r *http.Request) {
 	path = strings.TrimPrefix(path, "/api/themes/")
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	if r.Method == http.MethodDelete && len(parts) == 1 {
-		id := parts[0]
+		id := strings.TrimSpace(parts[0])
+		if id == "" {
+			http.Error(w, "invalid theme id", http.StatusBadRequest)
+			return
+		}
 		if err := s.themeMgr.DeleteTheme(id); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -910,6 +916,7 @@ func (s *Server) handleUIState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 		var payload map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1272,6 +1279,7 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 		var req map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			sendJSON(w, map[string]any{"status": "error", "error": "invalid payload"})
@@ -1373,6 +1381,7 @@ func (s *Server) handleUpgradeCore(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Core string `json:"core"` // "mihomo" or "singbox"
 	}
@@ -1622,12 +1631,146 @@ func restartDetectedHostService() bool {
 	return ok
 }
 
+func (s *Server) resolveListenPort() int {
+	if s != nil {
+		if _, pStr, err := net.SplitHostPort(strings.TrimSpace(s.listenAddr)); err == nil {
+			if p, pErr := strconv.Atoi(pStr); pErr == nil && p > 0 && p <= 65535 {
+				return p
+			}
+		}
+	}
+	return 2026
+}
+
+func (s *Server) shouldUseLiveUpgradeDirectly() bool {
+	if s == nil || s.liveUpgrade == nil {
+		return false
+	}
+	// Preserve direct invocation when UpgradePanel manager is absent (e.g., supervised unit tests).
+	if s.rosMgr == nil {
+		return true
+	}
+	candidates := []string{}
+	if s.workDir != "" {
+		candidates = append(candidates, filepath.Join(s.workDir, "bin", "cubexd.next"))
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		candidates = append(candidates, exe+".next")
+	}
+	for _, next := range candidates {
+		if st, err := os.Stat(next); err == nil && !st.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) schedulePanelRestart() error {
+	log.Printf("[CubeX] Restarting process for upgrade...")
+	SafeGo("PanelRestart", func() {
+		time.Sleep(100 * time.Millisecond)
+		executePanelRestart(
+			s,
+			isSupervisedContainerEnv(),
+			restartDetectedHostService,
+			func(exe string, args []string) error {
+				cmd := exec.Command(exe, args...)
+				cmd.Dir = filepath.Dir(exe)
+				return cmd.Start()
+			},
+			os.Exit,
+		)
+	})
+	return nil
+}
+
+func isSensitiveDiagKey(k string) bool {
+	low := strings.ToLower(strings.TrimSpace(k))
+	for _, needle := range []string{
+		"password", "passwd", "uuid", "secret", "token",
+		"private-key", "private_key", "privatekey",
+		"preshared-key", "preshared_key", "pre-shared-key", "pre_shared_key",
+		"api-key", "api_key", "apikey",
+		"auth-str", "auth_str", "auth",
+		"short-id", "short_id", "shortid",
+		"obfs-password", "obfs_password",
+		"sub_url", "sub-url",
+	} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func scrubDiagValue(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, item := range val {
+			if isSensitiveDiagKey(k) {
+				if s, ok := item.(string); ok {
+					if s != "" {
+						out[k] = "***REDACTED***"
+					} else {
+						out[k] = ""
+					}
+				} else if item != nil {
+					out[k] = "***REDACTED***"
+				} else {
+					out[k] = nil
+				}
+				continue
+			}
+			out[k] = scrubDiagValue(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, item := range val {
+			out[i] = scrubDiagValue(item)
+		}
+		return out
+	default:
+		return val
+	}
+}
+
+func scrubIRForDiagnostics(ir *schema.ConfigIR) *schema.ConfigIR {
+	if ir == nil {
+		return nil
+	}
+	cp := ir.Clone()
+	if cp.Network.ClashSecret != "" {
+		cp.Network.ClashSecret = "***REDACTED***"
+	}
+	for i := range cp.Subscriptions {
+		if cp.Subscriptions[i].URL != "" {
+			cp.Subscriptions[i].URL = "***REDACTED***"
+		}
+	}
+	for i := range cp.Proxies {
+		if cp.Proxies[i].Password != "" {
+			cp.Proxies[i].Password = "***REDACTED***"
+		}
+		if cp.Proxies[i].UUID != "" {
+			cp.Proxies[i].UUID = "***REDACTED***"
+		}
+		if len(cp.Proxies[i].RawConfig) > 0 {
+			if scrubbed, ok := scrubDiagValue(cp.Proxies[i].RawConfig).(map[string]any); ok {
+				cp.Proxies[i].RawConfig = scrubbed
+			}
+		}
+	}
+	return cp
+}
+
 func (s *Server) handleUpgradePanel(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if s.liveUpgrade != nil {
+	if s.shouldUseLiveUpgradeDirectly() {
 		if err := s.liveUpgrade(); err != nil {
 			sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
 			return
@@ -1636,24 +1779,7 @@ func (s *Server) handleUpgradePanel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	force := r.URL.Query().Get("force") == "true"
-	ver, err := s.rosMgr.UpgradePanel(force, func() error {
-		log.Printf("[CubeX] Restarting process for upgrade...")
-		SafeGo("PanelRestart", func() {
-			time.Sleep(100 * time.Millisecond)
-			executePanelRestart(
-				s,
-				isSupervisedContainerEnv(),
-				restartDetectedHostService,
-				func(exe string, args []string) error {
-					cmd := exec.Command(exe, args...)
-					cmd.Dir = filepath.Dir(exe)
-					return cmd.Start()
-				},
-				os.Exit,
-			)
-		})
-		return nil
-	})
+	ver, err := s.rosMgr.UpgradePanel(force, s.schedulePanelRestart)
 	if err != nil {
 		if strings.Contains(err.Error(), "already at the latest version") || strings.Contains(err.Error(), "已是最新") {
 			sendJSON(w, map[string]any{"status": "already_latest", "version": ver, "message": "CubeX 系统已是最新版本"})

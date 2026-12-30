@@ -236,8 +236,8 @@ func (mg *MemoryGuard) StartIdleScavenger(ctx context.Context, interval time.Dur
 			if mg.isWebUIActiveFunc == nil || !mg.isWebUIActiveFunc() {
 				var m runtime.MemStats
 				runtime.ReadMemStats(&m)
-				// 仅在有空闲或待释放堆内存 (> 2MB) 时才主动触发，避免无意义的频繁 CPU 唤醒
-				if m.HeapIdle > 2*1024*1024 || m.HeapReleased > 0 {
+				// 仅在真正未归还给 OS 的空闲堆内存 (> 2MB) 时才主动触发，避免无意义的频繁 CPU 唤醒
+				if m.HeapIdle > m.HeapReleased && (m.HeapIdle-m.HeapReleased) > 2*1024*1024 {
 					mg.ScavengeNow()
 				}
 			}

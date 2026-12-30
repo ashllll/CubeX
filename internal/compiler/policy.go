@@ -120,13 +120,16 @@ func CompilePolicy(ir *schema.ConfigIR, slot *SlotCompileOptions, opts PolicyOpt
 
 func selectForeignGroup(groups []schema.StrategyGroup) string {
 	for _, g := range groups {
+		if g.Disabled || g.Name == "🎯 国内流量" {
+			continue
+		}
 		switch g.Name {
 		case "🌐 国外流量", "🚀 国外", "PROXY", "🐟 漏网之鱼":
 			return g.Name
 		}
 	}
 	for _, g := range groups {
-		if !g.Disabled && g.Name != "DIRECT" && g.Name != "REJECT" && g.Name != "🎯 全球直连" && g.Name != "🛑 广告拦截" {
+		if !g.Disabled && g.Name != "🎯 国内流量" && g.Name != "DIRECT" && g.Name != "REJECT" && g.Name != "🎯 全球直连" && g.Name != "🛑 广告拦截" {
 			return g.Name
 		}
 	}

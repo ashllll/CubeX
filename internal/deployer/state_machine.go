@@ -218,6 +218,10 @@ func (o *Orchestrator) RunPreflight(ctx context.Context, spec TargetSpec) (*Pref
 	report.WarningCount = warnings
 	report.Ready = blockers == 0
 	o.mu.Lock()
+	if o.phase != PhaseIdle && !o.phase.IsTerminal() && o.phase != PhasePreflight && o.phase != PhasePlanned {
+		o.mu.Unlock()
+		return nil, ErrJobAlreadyRunning
+	}
 	o.phase = PhasePreflight
 	o.lastReport = report
 	o.mu.Unlock()
@@ -262,6 +266,10 @@ func (o *Orchestrator) BuildPlan(ctx context.Context, spec TargetSpec) (*DeployP
 	}
 	plan.Target = spec.Redacted()
 	o.mu.Lock()
+	if o.phase != PhaseIdle && !o.phase.IsTerminal() && o.phase != PhasePreflight && o.phase != PhasePlanned {
+		o.mu.Unlock()
+		return nil, ErrJobAlreadyRunning
+	}
 	if !CanTransition(o.phase, PhasePlanned) {
 		o.mu.Unlock()
 		return nil, fmt.Errorf("%w: %s -> %s", ErrInvalidTransition, o.phase, PhasePlanned)

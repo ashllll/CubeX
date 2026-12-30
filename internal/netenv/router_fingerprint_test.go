@@ -92,6 +92,27 @@ func TestProbeGatewayHTTPUniFiOSThroughHTTPSRedirect(t *testing.T) {
 	}
 }
 
+func TestProbeGatewayHTTPRejectsCrossHostHTTPSRedirect(t *testing.T) {
+	crossHostCalled := false
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		crossHostCalled = true
+		_, _ = w.Write([]byte("<html><head><title>UniFi OS</title></head></html>"))
+	}))
+	defer tlsSrv.Close()
+
+	crossURL := strings.Replace(tlsSrv.URL, "127.0.0.1", "localhost", 1) + "/secret"
+	plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", crossURL)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer plainSrv.Close()
+
+	_, _, _, _, _, _ = probeGatewayHTTP(strings.TrimPrefix(plainSrv.URL, "http://"))
+	if crossHostCalled {
+		t.Fatal("probeGatewayHTTP must not follow cross-host HTTPS redirect")
+	}
+}
+
 func TestDetectRouterFingerprintFastBoundedOnHungGateway(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(300 * time.Millisecond)

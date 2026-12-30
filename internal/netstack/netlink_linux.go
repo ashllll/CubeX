@@ -4,6 +4,7 @@ package netstack
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"log"
@@ -19,6 +20,7 @@ import (
 // IPv6PrefixWatcher monitors Linux kernel Netlink RTMGRP_IPV6_IFADDR events
 // with precise GUA filtering, DAD tentative suppression, multi-prefix deduplication, and 2.5s debounce.
 type IPv6PrefixWatcher struct {
+	mu       sync.Mutex
 	fd       int
 	stopCh   <-chan struct{}
 	tracker  *ipv6PrefixTracker
@@ -34,6 +36,8 @@ func NewIPv6PrefixWatcher(stopCh <-chan struct{}, onChanged func(event IPv6Addre
 	}
 	// 🛡️ 师父防雷补丁 1: 扩充内核 Socket 接收缓冲区至 512KB，防止重拨震荡引发 ENOBUFS
 	_ = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, 512*1024)
+	// 设置 1s 接收超时，确保 Close() 后 readLoop 及时唤醒退出无 goroutine 泄漏
+	_ = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 1})
 	sa := &unix.SockaddrNetlink{
 		Family: unix.AF_NETLINK,
 		Groups: unix.RTMGRP_IPV6_IFADDR,
@@ -59,8 +63,12 @@ func (w *IPv6PrefixWatcher) Close() {
 		if w.tracker != nil {
 			w.tracker.Close()
 		}
-		if w.fd > 0 {
-			_ = unix.Close(w.fd)
+		w.mu.Lock()
+		fd := w.fd
+		w.fd = -1
+		w.mu.Unlock()
+		if fd >= 0 {
+			_ = unix.Close(fd)
 		}
 	})
 }
@@ -79,13 +87,23 @@ func (w *IPv6PrefixWatcher) readLoop() {
 		if w.isClosed.Load() {
 			return
 		}
-		nr, _, err := unix.Recvfrom(w.fd, buf, 0)
+		w.mu.Lock()
+		fd := w.fd
+		w.mu.Unlock()
+		if fd < 0 {
+			return
+		}
+		nr, _, err := unix.Recvfrom(fd, buf, 0)
 		if err != nil {
 			if w.isClosed.Load() {
 				return
 			}
+			// Go 运行时 SIGURG 抢占会触发 EINTR，SO_RCVTIMEO 会触发 EAGAIN/EWOULDBLOCK，必须重试而非退出监控
+			if errors.Is(err, unix.EINTR) || errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK) {
+				continue
+			}
 			// 🛡️ 师父防雷补丁 1: 捕获 ENOBUFS 不崩溃，记录告警并触发降级恢复
-			if err == unix.ENOBUFS {
+			if errors.Is(err, unix.ENOBUFS) {
 				log.Printf("⚠️ [IPv6-Netlink] Socket 接收缓冲区溢出 (ENOBUFS)，触发降级探查保持状态自愈")
 				continue
 			}

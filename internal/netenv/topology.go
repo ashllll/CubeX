@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -90,7 +91,7 @@ func DetectHostTopologyWithProcRoute(procPath, envHostIPOverride, envGatewayOver
 	return topo
 }
 
-// parseProcNetDefaultRoute 解析 /proc/net/route 中 Destination == 00000000 的默认路由行
+// parseProcNetDefaultRoute 解析 /proc/net/route 中 Destination == 00000000 且 Mask == 00000000 的最优默认路由行
 func parseProcNetDefaultRoute(procPath string) (iface string, gatewayIP string) {
 	f, err := os.Open(procPath)
 	if err != nil {
@@ -102,21 +103,39 @@ func parseProcNetDefaultRoute(procPath string) (iface string, gatewayIP string) 
 	if !scanner.Scan() {
 		return "", ""
 	}
+	bestMetric := int64(^uint64(0) >> 1)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
-		if len(fields) < 4 {
+		if len(fields) < 8 {
 			continue
 		}
-		// Destination 为全 0 代表默认路由 (0.0.0.0/0)
-		if fields[1] != "00000000" {
+		ifName := fields[0]
+		if strings.HasPrefix(ifName, "tun") || strings.HasPrefix(ifName, "cubex") {
+			continue
+		}
+		// Destination 与 Mask 必须同为全 0，排除 0.0.0.0/1 等 TUN 分流路由
+		if fields[1] != "00000000" || fields[7] != "00000000" {
+			continue
+		}
+		flags, fErr := strconv.ParseUint(fields[3], 16, 32)
+		if fErr != nil || (flags&0x1) == 0 {
 			continue
 		}
 		ipStr, ok := parseHexLittleEndianIPv4(fields[2])
-		if ok && ipStr != "0.0.0.0" {
-			return fields[0], ipStr
+		if !ok || ipStr == "0.0.0.0" {
+			continue
+		}
+		metric, mErr := strconv.ParseInt(fields[6], 10, 64)
+		if mErr != nil {
+			metric = 0
+		}
+		if metric < bestMetric {
+			bestMetric = metric
+			iface = ifName
+			gatewayIP = ipStr
 		}
 	}
-	return "", ""
+	return iface, gatewayIP
 }
 
 func parseHexLittleEndianIPv4(hexStr string) (string, bool) {

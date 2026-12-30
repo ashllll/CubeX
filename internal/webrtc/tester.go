@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -74,8 +75,20 @@ var DefaultSTUNTags = []STUNTarget{
 // It never fabricates DNS answers or latency values when a probe cannot run.
 func RunWebRTCAudit(ir *schema.ConfigIR) *AuditReport {
 	engineName := "mihomo"
-	if ir != nil && ir.Meta.ActiveEngine == schema.EngineSingbox {
-		engineName = "sing-box"
+	dnsPort := 53
+	fakeIPPrefix := netip.MustParsePrefix("198.18.0.0/15")
+	if ir != nil {
+		if ir.Meta.ActiveEngine == schema.EngineSingbox {
+			engineName = "sing-box"
+		}
+		if ir.Network.DNSPort > 0 {
+			dnsPort = ir.Network.DNSPort
+		}
+		if rawRange := strings.TrimSpace(ir.DNS.FakeIPRange); rawRange != "" {
+			if p, err := netip.ParsePrefix(rawRange); err == nil {
+				fakeIPPrefix = p
+			}
+		}
 	}
 	report := &AuditReport{
 		ActiveEngine:    engineName,
@@ -91,8 +104,8 @@ func RunWebRTCAudit(ir *schema.ConfigIR) *AuditReport {
 		netutil.SafeGo("WebRTCProbe", func() {
 			defer wg.Done()
 			endpoint := fmt.Sprintf("%s:%d", t.Host, t.Port)
-			resolvedIP, viaLocalDNS := resolveHost(t.Host)
-			isFake := isFakeIPAddress(resolvedIP)
+			resolvedIP, viaLocalDNS := resolveHostWithPort(t.Host, dnsPort)
+			isFake := isFakeIPAddressInRange(resolvedIP, fakeIPPrefix)
 			probe := ProbeResult{
 				Name:       t.Name,
 				Endpoint:   endpoint,
@@ -191,7 +204,7 @@ func RunWebRTCAudit(ir *schema.ConfigIR) *AuditReport {
 	switch {
 	case verified == 0:
 		report.OverallSecurity = "CONFIG_ONLY_UNVERIFIED"
-	case overseasShielded == overseasVerified && domesticDirect == domesticVerified:
+	case overseasVerified > 0 && overseasVerified == overseasTotal && overseasShielded == overseasVerified && domesticDirect == domesticVerified:
 		report.OverallSecurity = "VERIFIED_LEAK_SHIELD"
 	default:
 		report.OverallSecurity = "PARTIAL_VERIFIED_WARN"
@@ -204,16 +217,32 @@ func RunWebRTCAudit(ir *schema.ConfigIR) *AuditReport {
 }
 
 func isFakeIPAddress(ip string) bool {
-	return strings.HasPrefix(ip, "198.18.") || strings.HasPrefix(ip, "198.19.")
+	return isFakeIPAddressInRange(ip, netip.MustParsePrefix("198.18.0.0/15"))
+}
+
+func isFakeIPAddressInRange(ip string, prefix netip.Prefix) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return false
+	}
+	return prefix.Contains(addr)
 }
 
 func resolveHost(host string) (string, bool) {
-	// Resolve via CubeX local DNS 127.0.0.1:53 first to verify real Fake-IP synthesis.
+	return resolveHostWithPort(host, 53)
+}
+
+func resolveHostWithPort(host string, dnsPort int) (string, bool) {
+	if dnsPort <= 0 {
+		dnsPort = 53
+	}
+	dnsAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(dnsPort))
+	// Resolve via CubeX local DNS first to verify real Fake-IP synthesis.
 	resolver := &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 			d := net.Dialer{Timeout: 300 * time.Millisecond}
-			return d.DialContext(ctx, "udp", "127.0.0.1:53")
+			return d.DialContext(ctx, "udp", dnsAddr)
 		},
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)

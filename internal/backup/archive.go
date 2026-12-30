@@ -89,7 +89,13 @@ func ExportConfigTarGzWithOptions(rootDir string, w io.Writer, desensitize bool)
 		}
 		payload := raw
 		if desensitize {
-			payload = desensitizeConfigFile(name, raw)
+			var dErr error
+			payload, dErr = desensitizeConfigFile(name, raw)
+			if dErr != nil {
+				_ = tw.Close()
+				_ = gw.Close()
+				return fmt.Errorf("desensitize %s: %w", name, dErr)
+			}
 		}
 		hdr := &tar.Header{
 			Name:     name,
@@ -120,39 +126,43 @@ func ExportConfigTarGzWithOptions(rootDir string, w io.Writer, desensitize bool)
 }
 
 var sensitiveMaskKeys = map[string]bool{
-	"password":      true,
-	"uuid":          true,
-	"private_key":   true,
-	"private-key":   true,
-	"public_key":    true,
-	"public-key":    true,
-	"short_id":      true,
-	"short-id":      true,
-	"psk":           true,
-	"token":         true,
-	"auth":          true,
-	"auth_str":      true,
-	"auth-str":      true,
-	"obfs_password": true,
-	"obfs-password": true,
-	"obfs":          true,
-	"passwd":        true,
-	"pre-shared-key": true,
-	"pre_shared_key": true,
-	"secret":        true,
-	"api_key":       true,
-	"apikey":        true,
-	"clash_secret":  true,
-	"spider_x":      true,
-	"spider-x":      true,
+	"password":            true,
+	"uuid":                true,
+	"private_key":         true,
+	"private-key":         true,
+	"public_key":          true,
+	"public-key":          true,
+	"short_id":            true,
+	"short-id":            true,
+	"psk":                 true,
+	"token":               true,
+	"auth":                true,
+	"auth_str":            true,
+	"auth-str":            true,
+	"obfs_password":       true,
+	"obfs-password":       true,
+	"obfs":                true,
+	"passwd":              true,
+	"pre-shared-key":      true,
+	"pre_shared_key":      true,
+	"preshared-key":       true,
+	"preshared_key":       true,
+	"authorization":       true,
+	"proxy-authorization": true,
+	"secret":              true,
+	"api_key":             true,
+	"apikey":              true,
+	"clash_secret":        true,
+	"spider_x":            true,
+	"spider-x":            true,
 }
 
-func desensitizeConfigFile(name string, raw []byte) []byte {
+func desensitizeConfigFile(name string, raw []byte) ([]byte, error) {
 	switch name {
 	case "config.ir.json":
 		var irMap map[string]any
-		if json.Unmarshal(raw, &irMap) != nil {
-			return raw
+		if err := json.Unmarshal(raw, &irMap); err != nil {
+			return nil, fmt.Errorf("config.ir.json invalid JSON: %w", err)
 		}
 		if netMap, ok := irMap["network"].(map[string]any); ok {
 			if sec, exists := netMap["clash_secret"].(string); exists && sec != "" {
@@ -179,20 +189,24 @@ func desensitizeConfigFile(name string, raw []byte) []byte {
 				maskSensitiveRecursive(pm)
 			}
 		}
-		if out, err := json.MarshalIndent(irMap, "", "  "); err == nil {
-			return out
+		out, err := json.MarshalIndent(irMap, "", "  ")
+		if err != nil {
+			return nil, fmt.Errorf("config.ir.json marshal failed: %w", err)
 		}
+		return out, nil
 	case "host-config.json", "ros-config.json", "ai-config.json":
 		var cfgMap map[string]any
-		if json.Unmarshal(raw, &cfgMap) != nil {
-			return raw
+		if err := json.Unmarshal(raw, &cfgMap); err != nil {
+			return nil, fmt.Errorf("%s invalid JSON: %w", name, err)
 		}
 		maskSensitiveRecursive(cfgMap)
-		if out, err := json.MarshalIndent(cfgMap, "", "  "); err == nil {
-			return out
+		out, err := json.MarshalIndent(cfgMap, "", "  ")
+		if err != nil {
+			return nil, fmt.Errorf("%s marshal failed: %w", name, err)
 		}
+		return out, nil
 	}
-	return raw
+	return raw, nil
 }
 
 func isKnownObfsProtocolType(val string) bool {

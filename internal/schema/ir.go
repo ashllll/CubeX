@@ -809,6 +809,7 @@ type DNSRewriteType string
 const (
 	DNSRewriteTypeCNAME DNSRewriteType = "CNAME"
 	DNSRewriteTypeA     DNSRewriteType = "A"
+	DNSRewriteTypeAAAA  DNSRewriteType = "AAAA"
 )
 
 type DNSRewriteRule struct {

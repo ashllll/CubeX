@@ -117,6 +117,7 @@ if [ "$ACTION_MODE" = "uninstall" ]; then
     rm -f /etc/init.d/cubex /etc/rc.d/S*cubex /etc/rc.d/K*cubex \
           /usr/bin/cubex /usr/local/bin/cubex \
           /etc/sysctl.d/99-cubex.conf /etc/nftables.d/10-cubex-offload-exempt.nft \
+          /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft \
           /usr/share/luci/menu.d/luci-app-cubex.json /usr/share/rpcd/acl.d/luci-app-cubex.json \
           /www/luci-static/resources/view/cubex/dashboard.js 2>/dev/null || true
     rmdir /www/luci-static/resources/view/cubex 2>/dev/null || true
@@ -152,6 +153,11 @@ if [ "$ACTION_MODE" = "uninstall" ]; then
         nft delete table inet cubex >/dev/null 2>&1 || true
         nft delete table inet cubex_symbiotic >/dev/null 2>&1 || true
         nft delete chain inet fw4 cubex_flow_exempt 2>/dev/null || true
+        nft delete chain inet fw4 cubex_dns_fix 2>/dev/null || true
+        nft delete chain inet fw4 cubex_dns_hairpin 2>/dev/null || true
+        for _fb_nh in $(nft -a list chain inet fw4 forward 2>/dev/null | awk '(/198\.18\.0\.0\/15|198\.18\.0\.0\/16|198\.19\.0\.0\/16/ && (/return/ || /accept/)) || /cubex_exempt/ {for(i=1;i<=NF;i++) if($i=="handle") print $(i+1)}'); do
+            nft delete rule inet fw4 forward handle "$_fb_nh" 2>/dev/null || true
+        done
     fi
     if command -v ip >/dev/null 2>&1; then
         while ip rule del table 2022 >/dev/null 2>&1; do :; done
@@ -267,9 +273,8 @@ case "$_ARCHIVE_LINE" in
         ;;
 esac
 
-_TMP_WORK="/tmp/cubex_istore_run_$$"
+_TMP_WORK=$(mktemp -d "${TMPDIR:-/tmp}/cubex_istore_run.XXXXXX") || { istore_err "Error: failed to create temporary directory."; exit 1; }
 trap 'rm -rf "$_TMP_WORK" 2>/dev/null || true' EXIT INT TERM
-mkdir -p "$_TMP_WORK"
 
 _PAYLOAD_TGZ="${_TMP_WORK}/payload.tar.gz"
 tail -n +"$_ARCHIVE_LINE" "$_SELF_PATH" > "$_PAYLOAD_TGZ"
@@ -371,6 +376,28 @@ if [ -f "${_STAGE_DIR}/bin/cubex" ]; then
     chmod 755 "${INSTALL_DIR}/bin/cubex"
 fi
 
+for _stage_core in mihomo sing-box; do
+    if [ -f "${_STAGE_DIR}/bin/${_stage_core}" ]; then
+        rm -f "${INSTALL_DIR}/bin/${_stage_core}" 2>/dev/null || true
+        cp -f "${_STAGE_DIR}/bin/${_stage_core}" "${INSTALL_DIR}/bin/${_stage_core}"
+        chmod 0755 "${INSTALL_DIR}/bin/${_stage_core}"
+    fi
+done
+
+for _stage_geo in geoip.dat GeoIP.dat geoip.metadb geosite.dat; do
+    if [ -f "${_STAGE_DIR}/etc/${_stage_geo}" ]; then
+        mkdir -p "${INSTALL_DIR}/etc" 2>/dev/null || true
+        cp -f "${_STAGE_DIR}/etc/${_stage_geo}" "${INSTALL_DIR}/etc/${_stage_geo}"
+        chmod 0644 "${INSTALL_DIR}/etc/${_stage_geo}"
+    fi
+done
+
+if [ ! -x "${INSTALL_DIR}/bin/mihomo" ] && [ ! -x "${INSTALL_DIR}/bin/sing-box" ]; then
+    istore_err "Warning: no proxy core (mihomo / sing-box) was found in the payload; dataplane is NOT ready."
+    istore_err "  Action: install a core manually (cp /path/to/mihomo ${INSTALL_DIR}/bin/mihomo && chmod 0755 ${INSTALL_DIR}/bin/mihomo),"
+    istore_err "  or re-run with a full CubeX release payload that includes bin/mihomo and bin/sing-box."
+fi
+
 if [ -f "${_STAGE_DIR}/meta.json" ]; then
     cp -f "${_STAGE_DIR}/meta.json" "${INSTALL_DIR}/meta.json"
     chmod 644 "${INSTALL_DIR}/meta.json"
@@ -452,7 +479,8 @@ if command -v uci >/dev/null 2>&1; then
     uci -q delete firewall.cubex_bypass || true
     uci set firewall.cubex_bypass=rule
     uci set firewall.cubex_bypass.name='CubeX-Bypass-Forward'
-    uci set firewall.cubex_bypass.src='*'
+    uci set firewall.cubex_bypass.family='ipv4'
+    uci set firewall.cubex_bypass.src='lan'
     uci set firewall.cubex_bypass.dest='*'
     uci set firewall.cubex_bypass.dest_ip='198.18.0.0/15'
     uci set firewall.cubex_bypass.proto='all'
@@ -472,17 +500,18 @@ if command -v uci >/dev/null 2>&1; then
 
     if [ "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || true)" = "1" ] || \
        [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || true)" = "1" ]; then
-        mkdir -p /etc/nftables.d 2>/dev/null || true
-        cat <<'EOF' > /etc/nftables.d/10-cubex-offload-exempt.nft
-chain cubex_flow_exempt {
-    type filter hook forward priority -5; policy accept;
-    ip daddr 198.18.0.0/15 counter return
-    ip saddr 198.18.0.0/15 counter return
-}
+        _OW_LAN_IF=$(uci -q get network.lan.device 2>/dev/null || uci -q get network.lan.ifname 2>/dev/null || echo "br-lan")
+        _OW_LAN_IF=${_OW_LAN_IF%% *}
+        [ -z "$_OW_LAN_IF" ] && _OW_LAN_IF="br-lan"
+        rm -f /etc/nftables.d/10-cubex-offload-exempt.nft 2>/dev/null || true
+        mkdir -p /usr/share/nftables.d/chain-pre/forward 2>/dev/null || true
+        cat <<EOF > /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft
+iifname { "${_OW_LAN_IF}", "cubex-tun", "cubex-tun-a", "cubex-tun-b" } ip daddr 198.18.0.0/15 counter accept
+iifname { "${_OW_LAN_IF}", "cubex-tun", "cubex-tun-a", "cubex-tun-b" } ip saddr 198.18.0.0/15 counter accept
 EOF
         _NFT_CREATED=1
-        nft insert rule inet fw4 forward ip daddr 198.18.0.0/15 counter return 2>/dev/null || true
-        nft insert rule inet fw4 forward ip saddr 198.18.0.0/15 counter return 2>/dev/null || true
+        nft insert rule inet fw4 forward iifname "${_OW_LAN_IF}" ip daddr 198.18.0.0/15 counter accept comment "cubex_exempt" 2>/dev/null || true
+        nft insert rule inet fw4 forward iifname "${_OW_LAN_IF}" ip saddr 198.18.0.0/15 counter accept comment "cubex_exempt" 2>/dev/null || true
     fi
     if [ "$_OW_FW_RELOAD" -eq 1 ] || [ "$_NFT_CREATED" -eq 1 ]; then
         /etc/init.d/firewall reload >/dev/null 2>&1 || true
@@ -720,7 +749,7 @@ if [ "$_LOCAL_BIN_CREATED" -eq 1 ]; then
     printf 'FILE=/usr/local/bin/cubex\n' >> "${INSTALL_DIR}/install.manifest"
 fi
 if [ "$_NFT_CREATED" -eq 1 ]; then
-    printf 'FILE=/etc/nftables.d/10-cubex-offload-exempt.nft\n' >> "${INSTALL_DIR}/install.manifest"
+    printf 'FILE=/usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft\n' >> "${INSTALL_DIR}/install.manifest"
 fi
 chmod 644 "${INSTALL_DIR}/install.manifest"
 

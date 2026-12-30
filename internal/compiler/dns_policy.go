@@ -74,7 +74,7 @@ func hasUsableProxyNodes(ir *schema.ConfigIR) bool {
 		return false
 	}
 	for _, p := range ir.Proxies {
-		if p.Disabled || strings.EqualFold(p.Type, "direct") || strings.EqualFold(p.Type, "block") || strings.EqualFold(p.Type, "reject") {
+		if schema.IsProxyNodeDisabled(p, ir.Subscriptions) || strings.EqualFold(p.Type, "direct") || strings.EqualFold(p.Type, "block") || strings.EqualFold(p.Type, "reject") {
 			continue
 		}
 		if strings.TrimSpace(p.Server) != "" && p.Port > 0 {
@@ -82,6 +82,25 @@ func hasUsableProxyNodes(ir *schema.ConfigIR) bool {
 		}
 	}
 	return false
+}
+
+// isCNToOverseasCNAMERewrite reports whether rw is an enabled CNAME rewrite from a .cn domain
+// to a non-.cn domain (e.g. services.googleapis.cn -> services.googleapis.com).
+func isCNToOverseasCNAMERewrite(rw schema.DNSRewriteRule) bool {
+	if !rw.Enabled {
+		return false
+	}
+	domainClean := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rw.Domain)), ".")
+	targetClean := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rw.Target)), ".")
+	if domainClean == "" || targetClean == "" {
+		return false
+	}
+	rType := schema.DNSRewriteType(strings.ToUpper(strings.TrimSpace(string(rw.Type))))
+	isCNAME := rType == schema.DNSRewriteTypeCNAME || (rType == "" && net.ParseIP(targetClean) == nil)
+	if !isCNAME {
+		return false
+	}
+	return strings.HasSuffix(domainClean, ".cn") && !strings.HasSuffix(targetClean, ".cn")
 }
 
 // FormatMihomoDoHWithProxy binds a Mihomo encrypted DNS endpoint to proxyGroup using RFC-3986 path escaping
@@ -400,36 +419,18 @@ func MergeOverrideDomainRules(forceProxy, forceDirect []string) []OverrideDomain
 // collectEnabledRoutingTargets returns enabled group names and enabled, valid proxy node names,
 // excluding disabled subscriptions, p.Disabled, IsInformationalOrInvalidNode, and sub.DisabledNodes.
 func collectEnabledRoutingTargets(ir *schema.ConfigIR) map[string]struct{} {
-	targets := make(map[string]struct{}, len(ir.Groups)+len(ir.Proxies))
 	if ir == nil {
-		return targets
+		return map[string]struct{}{}
 	}
+	targets := make(map[string]struct{}, len(ir.Groups)+len(ir.Proxies))
 	for _, g := range ir.Groups {
 		if !g.Disabled && g.Name != "" {
 			targets[g.Name] = struct{}{}
 		}
 	}
-	subsByID := make(map[string]schema.Subscription, len(ir.Subscriptions))
-	disabledSubs := make(map[string]bool, len(ir.Subscriptions))
-	for _, s := range ir.Subscriptions {
-		if s.ID != "" {
-			subsByID[s.ID] = s
-			if !s.Enabled {
-				disabledSubs[s.ID] = true
-			}
-		}
-	}
 	for _, p := range ir.Proxies {
-		if p.Disabled || p.Name == "" || schema.IsInformationalOrInvalidNode(p.Name) {
+		if schema.IsProxyNodeDisabled(p, ir.Subscriptions) || p.Name == "" || schema.IsInformationalOrInvalidNode(p.Name) {
 			continue
-		}
-		if p.SubID != "" {
-			if disabledSubs[p.SubID] {
-				continue
-			}
-			if sub, ok := subsByID[p.SubID]; ok && sub.ShouldDisableNode(p) {
-				continue
-			}
 		}
 		pt := strings.ToLower(strings.TrimSpace(p.Type))
 		if pt == "" || pt == "direct" || pt == "block" || pt == "reject" {
@@ -669,6 +670,30 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 			appendFilterRule(fg.Type + "," + fg.Pattern + ",fake-ip")
 		}
 	}
+	// Exempt enabled .cn -> non-.cn CNAME rewrites (e.g. services.googleapis.cn -> services.googleapis.com)
+	// from Mihomo's +.cn real-ip filter & direct DNS so they resolve via Fake-IP / remote DoH.
+	var cnToOverseasCNAMEDomains []string
+	if ir.DNSRewriteEnabled {
+		seenCNAME := make(map[string]struct{})
+		for _, rw := range ir.DNSRewrites {
+			if !isCNToOverseasCNAMERewrite(rw) {
+				continue
+			}
+			d := normalizeBaseDomain(rw.Domain)
+			if d == "" || isCoveredByDomainSet(d, directSet) || isCoveredByDomainSet(d, fgDirectSuffixSet) {
+				continue
+			}
+			if _, exact := fgDirectExact[d]; exact {
+				continue
+			}
+			if _, dup := seenCNAME[d]; dup {
+				continue
+			}
+			seenCNAME[d] = struct{}{}
+			cnToOverseasCNAMEDomains = append(cnToOverseasCNAMEDomains, d)
+			policy.MihomoProxyNSPolicyDomains = append(policy.MihomoProxyNSPolicyDomains, d)
+		}
+	}
 	for i, entry := range mergedOverrides {
 		if entry.IsProxy {
 			appendFilterRule("DOMAIN-SUFFIX," + entry.Domain + ",fake-ip")
@@ -676,6 +701,9 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 			// Emit promoted direct subdomain ahead of its broader proxy ancestor so real-ip wins first-match.
 			appendFilterRule("DOMAIN-SUFFIX," + entry.Domain + ",real-ip")
 		}
+	}
+	for _, d := range cnToOverseasCNAMEDomains {
+		appendFilterRule("DOMAIN," + d + ",fake-ip")
 	}
 	policy.MihomoUserFakeIPPrefixLen = len(policy.MihomoFakeIPFilterRules)
 	for _, gs := range policy.GameProxySuffixes {

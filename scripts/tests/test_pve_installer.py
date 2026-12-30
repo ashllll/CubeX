@@ -3,6 +3,8 @@
 
 import hashlib
 from pathlib import Path
+import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -155,6 +157,83 @@ cubex_download_with_mirrors "https://github.com/zyeyefyass/CubeX/releases/downlo
         pve_text = PVE_SH.read_text(encoding="utf-8")
         self.assertIn('"$UNPACK_ROOT/etc/geoip.dat" /opt/cubex/etc/geoip.dat', pve_text)
         self.assertIn('"$UNPACK_ROOT/etc/geosite.dat" /opt/cubex/etc/geosite.dat', pve_text)
+
+    def test_unzip_fallback_rejects_symlink_entries_fail_closed(self):
+        pve_text = PVE_SH.read_text(encoding="utf-8")
+        self.assertIn('unzip -Z -l "$CHOSEN_ZIP"', pve_text)
+        self.assertIn("awk 'NR>2 && $1 ~ /^l/ {found=1} END {exit !found}'", pve_text)
+        self.assertIn(
+            'if [ "$_pve_znames_rc" -ne 0 ] || [ -z "$_pve_znames" ] || [ "$_pve_zmodes_rc" -ne 0 ] || [ -z "$_pve_zmodes" ]; then',
+            pve_text,
+        )
+        common_text = COMMON_SH.read_text(encoding="utf-8")
+        self.assertIn('unzip -Z -l "$_zep_zf"', common_text)
+        self.assertIn("awk 'NR>2 && $1 ~ /^l/ {found=1} END {exit !found}'", common_text)
+        self.assertIn('|| [ -z "$_zep_modes" ]; then', common_text)
+
+        unzip_bin = shutil.which("unzip")
+        if not unzip_bin:
+            self.skipTest("unzip binary not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_bin = tmp_path / "bin"
+            fake_bin.mkdir()
+            for tool in ("unzip", "grep", "awk"):
+                src = shutil.which(tool)
+                self.assertIsNotNone(src, f"missing {tool}")
+                (fake_bin / tool).symlink_to(src)
+            env = dict(os.environ)
+            env["PATH"] = str(fake_bin)
+
+            symlink_zip = tmp_path / "symlink.zip"
+            with zipfile.ZipFile(symlink_zip, "w") as archive:
+                info = zipfile.ZipInfo("bin/link")
+                info.external_attr = 0o120777 << 16
+                archive.writestr(info, "target")
+            sym_out = tmp_path / "sym-out"
+            sym_script = f'. "{COMMON_SH}"\nzip_extract_pkg "{symlink_zip}" "{sym_out}" "0"\n'
+            sym_res = subprocess.run(
+                ["/bin/sh", "-c", sym_script], capture_output=True, text=True, env=env
+            )
+            self.assertNotEqual(sym_res.returncode, 0)
+            self.assertFalse((sym_out / "bin" / "link").exists())
+
+            safe_zip = tmp_path / "safe.zip"
+            make_zip(safe_zip)
+            safe_out = tmp_path / "safe-out"
+            safe_script = f'. "{COMMON_SH}"\nzip_extract_pkg "{safe_zip}" "{safe_out}" "0"\n'
+            safe_res = subprocess.run(
+                ["/bin/sh", "-c", safe_script], capture_output=True, text=True, env=env
+            )
+            self.assertEqual(safe_res.returncode, 0, safe_res.stderr + safe_res.stdout)
+            self.assertTrue((safe_out / "bin" / "cubexd").is_file())
+
+            branch_start = pve_text.index("        elif command -v unzip >/dev/null 2>&1; then\n")
+            pve_branch = pve_text[branch_start:].split("\n", 1)[1].split("\n        fi\n\n        UNPACK_ROOT=", 1)[0]
+
+            def run_pve_fallback(zip_path, out_dir):
+                script = (
+                    f'CHOSEN_ZIP="{zip_path}"\n'
+                    f'UNPACK_TMP="{out_dir}"\n'
+                    'mkdir -p "$UNPACK_TMP"\n'
+                    'UNPACKED=0\n'
+                    'if command -v unzip >/dev/null 2>&1; then\n'
+                    f'{pve_branch}\n'
+                    'fi\n'
+                    '[ "$UNPACKED" -eq 1 ]\n'
+                )
+                return subprocess.run(
+                    ["/bin/sh", "-c", script], capture_output=True, text=True, env=env
+                )
+
+            pve_sym_out = tmp_path / "pve-sym-out"
+            pve_sym_res = run_pve_fallback(symlink_zip, pve_sym_out)
+            self.assertNotEqual(pve_sym_res.returncode, 0)
+            self.assertFalse((pve_sym_out / "bin" / "link").exists())
+            pve_safe_out = tmp_path / "pve-safe-out"
+            pve_safe_res = run_pve_fallback(safe_zip, pve_safe_out)
+            self.assertEqual(pve_safe_res.returncode, 0, pve_safe_res.stderr + pve_safe_res.stdout)
+            self.assertTrue((pve_safe_out / "bin" / "cubexd").is_file())
 
 
 if __name__ == "__main__":

@@ -1,2 +1,8 @@
 #!/bin/sh
+nft delete table inet cubex_symbiotic 2>/dev/null || true
+nft delete table inet cubex 2>/dev/null || true
+ip rule del table 2022 2>/dev/null || true
+ip link del cubex-tun 2>/dev/null || true
+ip link del cubex-tun-a 2>/dev/null || true
+ip link del cubex-tun-b 2>/dev/null || true
 exit 0

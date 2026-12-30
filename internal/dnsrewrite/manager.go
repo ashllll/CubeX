@@ -169,21 +169,49 @@ func (m *Manager) GetActiveRules() []schema.DNSRewriteRule {
 	return res
 }
 
-// AddRule creates a new rewrite rule.
-func (m *Manager) AddRule(domain string, rType schema.DNSRewriteType, target, comment string) (*schema.DNSRewriteRule, error) {
+func normalizeAndValidateRule(domain string, rType schema.DNSRewriteType, target, comment string) (string, schema.DNSRewriteType, string, string, error) {
 	domain = strings.TrimSpace(strings.ToLower(domain))
 	target = strings.TrimSpace(target)
 	comment = strings.TrimSpace(comment)
 	if domain == "" || target == "" {
-		return nil, fmt.Errorf("domain and target cannot be empty")
+		return "", "", "", "", fmt.Errorf("domain and target cannot be empty")
 	}
-	// Auto detect type if not explicitly set
-	if rType == "" {
-		if net.ParseIP(target) != nil {
-			rType = schema.DNSRewriteTypeA
+	normType := schema.DNSRewriteType(strings.ToUpper(strings.TrimSpace(string(rType))))
+	switch normType {
+	case "":
+		if ip := net.ParseIP(target); ip != nil {
+			if ip.To4() != nil {
+				normType = schema.DNSRewriteTypeA
+			} else {
+				normType = schema.DNSRewriteTypeAAAA
+			}
 		} else {
-			rType = schema.DNSRewriteTypeCNAME
+			normType = schema.DNSRewriteTypeCNAME
 		}
+	case schema.DNSRewriteTypeA:
+		ip := net.ParseIP(target)
+		if ip == nil || ip.To4() == nil {
+			return "", "", "", "", fmt.Errorf("invalid IPv4 address for A record: %s", target)
+		}
+	case schema.DNSRewriteTypeAAAA:
+		ip := net.ParseIP(target)
+		if ip == nil || ip.To4() != nil {
+			return "", "", "", "", fmt.Errorf("invalid IPv6 address for AAAA record: %s", target)
+		}
+	case schema.DNSRewriteTypeCNAME:
+		// Domain alias target
+	default:
+		return "", "", "", "", fmt.Errorf("unsupported DNS rewrite type: %s", rType)
+	}
+	return domain, normType, target, comment, nil
+}
+
+// AddRule creates a new rewrite rule.
+func (m *Manager) AddRule(domain string, rType schema.DNSRewriteType, target, comment string) (*schema.DNSRewriteRule, error) {
+	var err error
+	domain, rType, target, comment, err = normalizeAndValidateRule(domain, rType, target, comment)
+	if err != nil {
+		return nil, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -211,18 +239,10 @@ func (m *Manager) AddRule(domain string, rType schema.DNSRewriteType, target, co
 
 // UpdateRule updates an existing rewrite rule.
 func (m *Manager) UpdateRule(id, domain string, rType schema.DNSRewriteType, target, comment string, enabled bool) error {
-	domain = strings.TrimSpace(strings.ToLower(domain))
-	target = strings.TrimSpace(target)
-	comment = strings.TrimSpace(comment)
-	if domain == "" || target == "" {
-		return fmt.Errorf("domain and target cannot be empty")
-	}
-	if rType == "" {
-		if net.ParseIP(target) != nil {
-			rType = schema.DNSRewriteTypeA
-		} else {
-			rType = schema.DNSRewriteTypeCNAME
-		}
+	var err error
+	domain, rType, target, comment, err = normalizeAndValidateRule(domain, rType, target, comment)
+	if err != nil {
+		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

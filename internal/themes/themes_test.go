@@ -354,3 +354,65 @@ func TestThemesManager_DynamicWorkDir(t *testing.T) {
 		t.Fatalf("expected sibling wallpapersDir %q, got %q", wallpapersDir, mgrSibling.WallpapersDir())
 	}
 }
+
+func TestThemesManager_DeleteRejectsEmptyAndTraversal(t *testing.T) {
+	mgr, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, badID := range []string{"", ".", "..", "../outside", "a/b", "UpperCase"} {
+		if err := mgr.DeleteTheme(badID); err == nil {
+			t.Errorf("expected DeleteTheme(%q) to fail", badID)
+		}
+	}
+}
+
+func TestThemesManager_ImportRejectsSymlinkAndAtomicSwap(t *testing.T) {
+	baseDir := t.TempDir()
+	mgr, err := NewManager(baseDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Symlink entry must be rejected
+	var symBuf bytes.Buffer
+	zw := zip.NewWriter(&symBuf)
+	hdr := &zip.FileHeader{Name: "link.webp", Method: zip.Store}
+	hdr.SetMode(os.ModeSymlink | 0777)
+	w, err := zw.CreateHeader(hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(w, "/etc/passwd")
+	_ = zw.Close()
+	if _, err := mgr.ImportTheme(bytes.NewReader(symBuf.Bytes()), int64(symBuf.Len())); err == nil {
+		t.Fatal("expected symlink zip entry to be rejected")
+	}
+
+	// 2. Too many entries (>256) must be rejected
+	var manyBuf bytes.Buffer
+	mw := zip.NewWriter(&manyBuf)
+	for i := 0; i < MaxZipEntryCount+1; i++ {
+		ew, _ := mw.Create("f.json")
+		_, _ = io.WriteString(ew, "{}")
+	}
+	_ = mw.Close()
+	if _, err := mgr.ImportTheme(bytes.NewReader(manyBuf.Bytes()), int64(manyBuf.Len())); err == nil {
+		t.Fatal("expected zip with >256 entries to be rejected")
+	}
+
+	// 3. Re-importing same theme ID performs atomic swap and leaves no .bak or hidden staging dir
+	metaV1 := `{"id":"swap-theme","name":"V1","type":"vector"}`
+	zipV1 := createTestZip(t, map[string]string{"theme.json": metaV1})
+	if _, err := mgr.ImportTheme(bytes.NewReader(zipV1), int64(len(zipV1))); err != nil {
+		t.Fatalf("import v1 failed: %v", err)
+	}
+	metaV2 := `{"id":"swap-theme","name":"V2","type":"vector"}`
+	zipV2 := createTestZip(t, map[string]string{"theme.json": metaV2})
+	if _, err := mgr.ImportTheme(bytes.NewReader(zipV2), int64(len(zipV2))); err != nil {
+		t.Fatalf("import v2 failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(baseDir, "swap-theme.bak")); !os.IsNotExist(err) {
+		t.Fatal("expected .bak directory cleaned up after successful atomic swap")
+	}
+}

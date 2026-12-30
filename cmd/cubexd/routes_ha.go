@@ -212,9 +212,12 @@ func (s *Server) handleSecurityRadar(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSecurityRemediate(w http.ResponseWriter, r *http.Request) {
+	s.subSyncMu.Lock()
 	ir := s.engMgr.GetIR()
 	result := security.AutoRemediateAll(ir)
-	if err := s.applyConfigIR(ir); err != nil {
+	err := s.applyConfigIR(ir)
+	s.subSyncMu.Unlock()
+	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
 		return
@@ -450,9 +453,12 @@ func (s *Server) handleHostFirewallApply(w http.ResponseWriter, r *http.Request)
 	// 1. 本端核心安全基线与双核规则自愈 (统一将原按钮 2 的自愈中枢全量合并入全宿主自愈总线)
 	var localRemediations []string
 	if s.engMgr != nil {
+		s.subSyncMu.Lock()
 		ir := s.engMgr.GetIR()
 		secRes := security.AutoRemediateAll(ir)
-		if err := s.applyConfigIR(ir); err != nil {
+		err := s.applyConfigIR(ir)
+		s.subSyncMu.Unlock()
+		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
 			return
@@ -564,9 +570,12 @@ func (s *Server) handleROSCleanAndReapply(w http.ResponseWriter, r *http.Request
 	// 1. 本端核心安全基线与双核规则自愈 (原按钮 2 核心功能全量合并入总线)
 	var localRemediations []string
 	if s.engMgr != nil {
+		s.subSyncMu.Lock()
 		ir := s.engMgr.GetIR()
 		secRes := security.AutoRemediateAll(ir)
-		if err := s.applyConfigIR(ir); err != nil {
+		err := s.applyConfigIR(ir)
+		s.subSyncMu.Unlock()
+		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
 			return
@@ -1146,14 +1155,20 @@ func (s *Server) handleDeviceBatch(w http.ResponseWriter, r *http.Request) {
 	reloaded := false
 	var reloadErr error
 	if s.engMgr != nil && batchRes.Updated > 0 {
+		s.subSyncMu.Lock()
 		ir := s.engMgr.GetIR()
+		var applyErr error
 		if ir != nil {
 			s.syncDevicePoliciesToIR(ir)
-			if err := s.applyConfigIR(ir); err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
-				sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + err.Error()})
-				return
-			}
+			applyErr = s.applyConfigIR(ir)
+		}
+		s.subSyncMu.Unlock()
+		if applyErr != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			sendJSON(w, map[string]any{"ok": false, "status": "error", "error": "failed to persist IR: " + applyErr.Error()})
+			return
+		}
+		if ir != nil {
 			if _, sErr := s.reloadActiveEngine(); sErr != nil {
 				reloadErr = sErr
 				log.Printf("⚠️ [DeviceBatch] 双核热重载失败 (action=%s updated=%d): %v", req.Action, batchRes.Updated, sErr)

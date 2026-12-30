@@ -26,6 +26,9 @@ jobs:
   build-and-upload:
     name: Build & Upload 6 Large Archives + SHA256SUMS
     runs-on: ubuntu-latest
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
       - name: Checkout Target Tag
         uses: actions/checkout@v4
@@ -81,8 +84,6 @@ jobs:
       - name: Log in to Docker Hub (Optional)
         if: env.DOCKERHUB_USERNAME != ''
         uses: docker/login-action@v3
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -144,7 +145,7 @@ jobs:
               if not digest:
                   raise RuntimeError(f"Could not resolve linux/{arch} digest from {image}")
 
-              ref = f"fyasshole/cubex@{digest}"
+              ref = f"{image}@{digest}"
               local_tag = f"cubex-base:{arch}"
               out_tar = f"dist/docker/CubeX-ros-{arch}-oci-base.tar"
               print(f"Pulling {ref} (linux/{arch}) -> {out_tar}...")

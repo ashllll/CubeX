@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -36,18 +35,10 @@ func inheritedBinaryPath(dir string, eng schema.EngineType) string {
 	if p := strings.TrimSpace(os.Getenv(env)); p != "" {
 		return p
 	}
-	candidates := []string{
-		filepath.Join(dir, "bin", name),
-		filepath.Join(dir, "bin", runtime.GOARCH, name),
-		filepath.Join(dir, name),
-		filepath.Join("/app/bin", name),
+	if resolved, err := ResolveCoreBinaryPath(dir, name); err == nil && resolved != "" {
+		return resolved
 	}
-	for _, c := range candidates {
-		if _, err := os.Stat(c); err == nil {
-			return c
-		}
-	}
-	return candidates[0]
+	return filepath.Join(dir, "bin", name)
 }
 
 // InheritCore attaches to an existing Mihomo or sing-box core without rendering or
@@ -86,17 +77,26 @@ func InheritCore(dir string, pid int) (*Manager, error) {
 	if err != nil || groupErr != nil || group != pid || !os.SameFile(actual, want) {
 		return nil, fmt.Errorf("unexpected %s executable or process group", inheritedBinaryName(eng))
 	}
-	pipes := [2]*os.File{os.NewFile(4, "stdout"), os.NewFile(5, "stderr")}
-	for i, pipe := range pipes {
-		unix.CloseOnExec(4 + i)
-		flags, ferr := unix.FcntlInt(uintptr(4+i), unix.F_GETFL, 0)
-		reader, rerr := pipe.Stat()
-		writer, werr := os.Stat(fmt.Sprintf("%s/fd/%d", root, i+1))
-		if ferr != nil || flags&unix.O_ACCMODE != unix.O_RDONLY || rerr != nil || werr != nil ||
-			reader.Mode()&os.ModeNamedPipe == 0 || !os.SameFile(reader, writer) {
+	// Validate descriptors 4 and 5 via raw fstat/fcntl before wrapping with os.NewFile
+	// so validation failures never attach Go finalizers that close caller FDs.
+	for i := 0; i < 2; i++ {
+		pipeFD := 4 + i
+		var readerStat, writerStat unix.Stat_t
+		flags, ferr := unix.FcntlInt(uintptr(pipeFD), unix.F_GETFL, 0)
+		rerr := unix.Fstat(pipeFD, &readerStat)
+		werr := unix.Stat(fmt.Sprintf("%s/fd/%d", root, i+1), &writerStat)
+		mode := readerStat.Mode & unix.S_IFMT
+		validType := mode == unix.S_IFIFO || mode == unix.S_IFSOCK
+		validAccess := (mode == unix.S_IFIFO && flags&unix.O_ACCMODE == unix.O_RDONLY) ||
+			(mode == unix.S_IFSOCK && flags&unix.O_ACCMODE != unix.O_WRONLY)
+		if ferr != nil || rerr != nil || werr != nil || !validType || !validAccess ||
+			readerStat.Dev != writerStat.Dev || readerStat.Ino != writerStat.Ino {
 			return nil, fmt.Errorf("wrong core log pipe %d", i+1)
 		}
 	}
+	unix.CloseOnExec(4)
+	unix.CloseOnExec(5)
+	pipes := [2]*os.File{os.NewFile(4, "stdout"), os.NewFile(5, "stderr")}
 	proc, err := os.FindProcess(pid)
 	if err != nil {
 		return nil, err

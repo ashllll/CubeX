@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/zyeyefyass/CubeX/internal/dataplane"
 	"github.com/zyeyefyass/CubeX/internal/netenv"
 )
 
@@ -78,6 +79,7 @@ func (c *Controller) EmergencyBypass() error {
 		cmd := exec.Command(nftPath, "delete", "table", "inet", "cubex")
 		_ = cmd.Run()
 	}
+	_ = dataplane.TeardownAtomicNftRules(context.Background())
 	netenv.SyncFirewallDNSGuardRules(context.Background(), true)
 	return nil
 }
@@ -100,11 +102,16 @@ func (c *Controller) GetStatus() NetworkStatus {
 func (c *Controller) GenerateNFTablesScript() string {
 	return fmt.Sprintf(`#!/usr/sbin/nft -f
 # ── CubeX 统一宿主共生网络栈 (TProxy / TUN 复用) ──
+table inet cubex
+delete table inet cubex
+
 table inet cubex {
     set reserved_ip {
         type ipv4_addr
         flags interval
+        auto-merge
         elements = {
+            0.0.0.0/8,
             10.0.0.0/8,
             100.64.0.0/10,
             127.0.0.0/8,
@@ -112,22 +119,30 @@ table inet cubex {
             172.16.0.0/12,
             192.168.0.0/16,
             224.0.0.0/4,
-            240.0.0.0/4,
-            255.255.255.255/32
+            240.0.0.0/4
         }
+    }
+
+    chain dns_prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+
+        # 1. 放行保留局域网内网地址
+        ip daddr @reserved_ip return
+
+        # 2. DNS 流量重定向至 53 端口 (NAT dstnat 钩子，0 明文防泄漏)
+        meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 redirect to :%d
     }
 
     chain prerouting {
         type filter hook prerouting priority mangle; policy accept;
 
-        # 1. 放行保留局域网内网地址
+        # 1. 放行保留局域网内网地址与本机已重定向 DNS 端口
         ip daddr @reserved_ip return
+        meta l4proto { tcp, udp } th dport 53 return
 
-        # 2. DNS 流量重定向至 53 端口 (0 明文防泄漏)
-        meta l4proto { tcp, udp } th dport 53 tproxy to :%d accept
-
-        # 3. TCP & UDP 透明代理重定向至 TProxy 7893 端口
-        meta l4proto { tcp, udp } tproxy to :%d meta mark set 0x2026 accept
+        # 2. TCP & UDP 透明代理重定向至 TProxy 7893 端口
+        meta nfproto ipv4 meta l4proto tcp tproxy ip to :%d meta mark set 0x2026 accept
+        meta nfproto ipv4 meta l4proto udp tproxy ip to :%d meta mark set 0x2026 accept
     }
 
     chain output {
@@ -138,5 +153,5 @@ table inet cubex {
         meta mark 0x2026 return
     }
 }
-`, c.dnsPort, c.tproxyPort)
+`, c.dnsPort, c.tproxyPort, c.tproxyPort)
 }

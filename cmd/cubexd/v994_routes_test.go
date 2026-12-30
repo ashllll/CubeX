@@ -493,14 +493,32 @@ func TestAPI3_SystemBackupExportAndImport(t *testing.T) {
 	srv.RegisterRoutes(mux)
 	handler := gzipMiddleware(mux)
 
-	// 1. Export with Accept-Encoding: gzip (verifies gzipMiddleware does NOT double-compress!)
+	// 1. Export with Accept-Encoding: gzip from loopback (verifies default loopback allowance & no double-compress!)
 	expReq := httptest.NewRequest(http.MethodGet, "/api/v1/system/backup/export", nil)
+	expReq.RemoteAddr = "127.0.0.1:12345"
 	expReq.Header.Set("Accept-Encoding", "gzip")
 	expRec := httptest.NewRecorder()
 	handler.ServeHTTP(expRec, expReq)
 
 	if expRec.Code != http.StatusOK {
 		t.Fatalf("export status = %d", expRec.Code)
+	}
+
+	// 1b. REV-01 regression: non-loopback unauthenticated LAN request MUST be blocked (403) for full export,
+	// while desensitized export (?desensitize=true) still succeeds (200).
+	lanFullReq := httptest.NewRequest(http.MethodGet, "/api/v1/system/backup/export", nil)
+	lanFullReq.RemoteAddr = "192.0.2.50:54321"
+	lanFullRec := httptest.NewRecorder()
+	handler.ServeHTTP(lanFullRec, lanFullReq)
+	if lanFullRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unauthenticated non-loopback full backup export, got %d (%s)", lanFullRec.Code, lanFullRec.Body.String())
+	}
+	lanSafeReq := httptest.NewRequest(http.MethodGet, "/api/v1/system/backup/export?desensitize=true", nil)
+	lanSafeReq.RemoteAddr = "192.0.2.50:54321"
+	lanSafeRec := httptest.NewRecorder()
+	handler.ServeHTTP(lanSafeRec, lanSafeReq)
+	if lanSafeRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for non-loopback desensitized backup export, got %d (%s)", lanSafeRec.Code, lanSafeRec.Body.String())
 	}
 	if ct := expRec.Header().Get("Content-Type"); ct != "application/gzip" {
 		t.Fatalf("Content-Type = %q, want application/gzip", ct)

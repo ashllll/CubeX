@@ -188,7 +188,17 @@ with zipfile.ZipFile(zf, "r") as z:
             if m.external_attr > 0: os.chmod(t, (m.external_attr >> 16) & 0o777)
 ' "$_zep_zf" "$_zep_dst" "$_zep_preserve" 2>/dev/null || return 1
     elif command -v unzip >/dev/null 2>&1; then
-        if unzip -Z1 "$_zep_zf" 2>/dev/null | grep -Eq '(^/|\\|(^|/)\.\.(/|$))'; then
+        _zep_names=$(unzip -Z1 "$_zep_zf" 2>/dev/null)
+        _zep_names_rc=$?
+        _zep_modes=$(unzip -Z -l "$_zep_zf" 2>/dev/null)
+        _zep_modes_rc=$?
+        if [ "$_zep_names_rc" -ne 0 ] || [ -z "$_zep_names" ] || [ "$_zep_modes_rc" -ne 0 ] || [ -z "$_zep_modes" ]; then
+            return 1
+        fi
+        if printf '%s\n' "$_zep_names" | grep -Eq '(^/|\\|(^|/)\.\.(/|$))'; then
+            return 1
+        fi
+        if printf '%s\n' "$_zep_modes" | awk 'NR>2 && $1 ~ /^l/ {found=1} END {exit !found}'; then
             return 1
         fi
         if [ "$_zep_preserve" = "1" ]; then
@@ -1986,16 +1996,14 @@ run_platform_openwrt_docker() {
 
         if [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ] || [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = "1" ]; then
             msg "${YELLOW}   -> 检测到 OpenWrt 开启了 Flow Offloading (加速流表)，注入豁免规则以确保 100% 规则分流...${NC}"
-            mkdir -p /etc/nftables.d 2>/dev/null || true
-            cat << 'NFT_EOF' > /etc/nftables.d/10-cubex-offload-exempt.nft
-chain cubex_flow_exempt {
-    type filter hook forward priority -5; policy accept;
-    ip daddr 198.18.0.0/15 counter return
-    ip saddr 198.18.0.0/15 counter return
-}
+            rm -f /etc/nftables.d/10-cubex-offload-exempt.nft 2>/dev/null || true
+            mkdir -p /usr/share/nftables.d/chain-pre/forward 2>/dev/null || true
+            cat << NFT_EOF > /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft
+iifname { "${LAN_IF}", "macvlan-shim" } ip daddr 198.18.0.0/15 counter accept
+iifname { "${LAN_IF}", "macvlan-shim" } ip saddr 198.18.0.0/15 counter accept
 NFT_EOF
-            nft insert rule inet fw4 forward ip daddr 198.18.0.0/15 counter return 2>/dev/null || true
-            nft insert rule inet fw4 forward ip saddr 198.18.0.0/15 counter return 2>/dev/null || true
+            nft insert rule inet fw4 forward iifname "${LAN_IF}" ip daddr 198.18.0.0/15 counter accept comment "cubex_exempt" 2>/dev/null || true
+            nft insert rule inet fw4 forward iifname "${LAN_IF}" ip saddr 198.18.0.0/15 counter accept comment "cubex_exempt" 2>/dev/null || true
         fi
         /etc/init.d/firewall reload >/dev/null 2>&1 || true
     fi
@@ -2080,6 +2088,17 @@ RCEOF
     uci set network.cubex_fakeip.gateway="$CUBEX_IP"
     uci commit network
 
+    if [ ! -f "${OW_DATA_DIR}/dhcp_dns.cubex.bak" ]; then
+        mkdir -p "${OW_DATA_DIR}" 2>/dev/null || true
+        _OW_ORIG_REBIND=$(uci -q get dhcp.@dnsmasq[0].rebind_protection 2>/dev/null || true)
+        _OW_ORIG_DNS_SVC=$(uci -q get dhcp.lan.dns_service 2>/dev/null || true)
+        _OW_ORIG_RA_DNS=$(uci -q get dhcp.lan.ra_dns 2>/dev/null || true)
+        [ -n "$_OW_ORIG_REBIND" ] || _OW_ORIG_REBIND="__UNSET__"
+        [ -n "$_OW_ORIG_DNS_SVC" ] || _OW_ORIG_DNS_SVC="__UNSET__"
+        [ -n "$_OW_ORIG_RA_DNS" ] || _OW_ORIG_RA_DNS="__UNSET__"
+        printf '%s\n%s\n%s\n' "$_OW_ORIG_REBIND" "$_OW_ORIG_DNS_SVC" "$_OW_ORIG_RA_DNS" > "${OW_DATA_DIR}/dhcp_dns.cubex.bak" 2>/dev/null || true
+    fi
+
     uci -q delete dhcp.@dnsmasq[0].rebind_domain 2>/dev/null || true
     uci add_list dhcp.@dnsmasq[0].rebind_domain='198.18.0.0/15'
     uci set dhcp.@dnsmasq[0].rebind_protection='0'
@@ -2124,8 +2143,10 @@ RCEOF
     uci -q delete firewall.cubex_bypass || true
     uci set firewall.cubex_bypass=rule
     uci set firewall.cubex_bypass.name='CubeX-Bypass-Forward'
-    uci set firewall.cubex_bypass.src='*'
+    uci set firewall.cubex_bypass.family='ipv4'
+    uci set firewall.cubex_bypass.src='lan'
     uci set firewall.cubex_bypass.dest='*'
+    uci set firewall.cubex_bypass.dest_ip='198.18.0.0/15'
     uci set firewall.cubex_bypass.proto='all'
     uci set firewall.cubex_bypass.target='ACCEPT'
 
@@ -2155,16 +2176,14 @@ RCEOF
     uci commit firewall 2>/dev/null || true
 
     if [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ] || [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = "1" ]; then
-        mkdir -p /etc/nftables.d 2>/dev/null || true
-        cat << 'NFT_EOF' > /etc/nftables.d/10-cubex-offload-exempt.nft
-chain cubex_flow_exempt {
-    type filter hook forward priority -5; policy accept;
-    ip daddr 198.18.0.0/15 counter return
-    ip saddr 198.18.0.0/15 counter return
-}
+        rm -f /etc/nftables.d/10-cubex-offload-exempt.nft 2>/dev/null || true
+        mkdir -p /usr/share/nftables.d/chain-pre/forward 2>/dev/null || true
+        cat << NFT_EOF > /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft
+iifname { "${LAN_IF}", "macvlan-shim" } ip daddr 198.18.0.0/15 counter accept
+iifname { "${LAN_IF}", "macvlan-shim" } ip saddr 198.18.0.0/15 counter accept
 NFT_EOF
-        nft insert rule inet fw4 forward ip daddr 198.18.0.0/15 counter return 2>/dev/null || true
-        nft insert rule inet fw4 forward ip saddr 198.18.0.0/15 counter return 2>/dev/null || true
+        nft insert rule inet fw4 forward iifname "${LAN_IF}" ip daddr 198.18.0.0/15 counter accept comment "cubex_exempt" 2>/dev/null || true
+        nft insert rule inet fw4 forward iifname "${LAN_IF}" ip saddr 198.18.0.0/15 counter accept comment "cubex_exempt" 2>/dev/null || true
     fi
     iptables -C FORWARD -d 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -d 198.18.0.0/15 -j ACCEPT 2>/dev/null || true
     iptables -C FORWARD -s 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -s 198.18.0.0/15 -j ACCEPT 2>/dev/null || true
@@ -2176,6 +2195,8 @@ CUBEX_IP="${CUBEX_IP}"
 CUBEX_PORT="${OW_PORT}"
 BACKUP_DNS="223.5.5.5"
 CONTAINER_NAME="${CONTAINER_NAME}"
+SHIM_IP="${SHIM_IP}"
+ROUTER_IP="${ROUTER_IP}"
 EOF
     cat << 'EOF' >> /usr/bin/cubex-watchdog.sh
 
@@ -2212,6 +2233,7 @@ while true; do
     [ -z "$_wd_redir" ] && _wd_redir="1"
 
     if [ "$_wd_alive" -eq 1 ]; then
+        docker exec "${CONTAINER_NAME}" ip route replace "${ROUTER_IP}/32" via "${SHIM_IP}" dev eth0 >/dev/null 2>&1 || true
         _need_restore=0
         case "$_wd_route" in
             *"via ${CUBEX_IP}"*) ;;
@@ -2350,7 +2372,8 @@ if [ -f /etc/rc.local ]; then
 fi
 _NFT_REMOVED=0
 [ -f /etc/nftables.d/10-cubex-offload-exempt.nft ] && _NFT_REMOVED=1
-rm -f /etc/nftables.d/10-cubex-offload-exempt.nft 2>/dev/null || true
+[ -f /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft ] && _NFT_REMOVED=1
+rm -f /etc/nftables.d/10-cubex-offload-exempt.nft /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft 2>/dev/null || true
 if command -v uci >/dev/null 2>&1; then
     _FW_CHG=0
     for _fk in cubex_bypass cubex_fakeip_hairpin cubex_dnat cubex_hairpin cubex_dns_redir_udp cubex_dns_redir_tcp cubex_tproxy; do
@@ -2393,6 +2416,15 @@ if command -v uci >/dev/null 2>&1; then
     for _opt in $(uci -q get dhcp.lan.dhcp_option 2>/dev/null); do
         case "$_opt" in 6,*) uci -q del_list dhcp.lan.dhcp_option="$_opt" || true ;; esac
     done
+    if [ -f "${OW_DATA_DIR}/dhcp_dns.cubex.bak" ]; then
+        _U_ORIG_REBIND=$(sed -n '1p' "${OW_DATA_DIR}/dhcp_dns.cubex.bak" 2>/dev/null || true)
+        _U_ORIG_DNS_SVC=$(sed -n '2p' "${OW_DATA_DIR}/dhcp_dns.cubex.bak" 2>/dev/null || true)
+        _U_ORIG_RA_DNS=$(sed -n '3p' "${OW_DATA_DIR}/dhcp_dns.cubex.bak" 2>/dev/null || true)
+        case "$_U_ORIG_REBIND" in ''|'__UNSET__') uci -q delete dhcp.@dnsmasq[0].rebind_protection 2>/dev/null || true ;; *) uci set dhcp.@dnsmasq[0].rebind_protection="$_U_ORIG_REBIND" 2>/dev/null || true ;; esac
+        case "$_U_ORIG_DNS_SVC" in ''|'__UNSET__') uci -q delete dhcp.lan.dns_service 2>/dev/null || true ;; *) uci set dhcp.lan.dns_service="$_U_ORIG_DNS_SVC" 2>/dev/null || true ;; esac
+        case "$_U_ORIG_RA_DNS" in ''|'__UNSET__') uci -q delete dhcp.lan.ra_dns 2>/dev/null || true ;; *) uci set dhcp.lan.ra_dns="$_U_ORIG_RA_DNS" 2>/dev/null || true ;; esac
+        rm -f "${OW_DATA_DIR}/dhcp_dns.cubex.bak" 2>/dev/null || true
+    fi
     uci commit dhcp >/dev/null 2>&1 || true
     /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
 fi
@@ -2426,7 +2458,9 @@ if command -v nft >/dev/null 2>&1; then
     nft delete table inet cubex >/dev/null 2>&1 || true
     nft delete table inet cubex_symbiotic >/dev/null 2>&1 || true
     nft delete chain inet fw4 cubex_flow_exempt 2>/dev/null || true
-    for _nh in $(nft -a list chain inet fw4 forward 2>/dev/null | awk '/198\.18\.0\.0\/15|198\.18\.0\.0\/16|198\.19\.0\.0\/16/ && /return/ {for(i=1;i<=NF;i++) if($i=="handle") print $(i+1)}'); do
+    nft delete chain inet fw4 cubex_dns_fix 2>/dev/null || true
+    nft delete chain inet fw4 cubex_dns_hairpin 2>/dev/null || true
+    for _nh in $(nft -a list chain inet fw4 forward 2>/dev/null | awk '(/198\.18\.0\.0\/15|198\.18\.0\.0\/16|198\.19\.0\.0\/16/ && (/return/ || /accept/)) || /cubex_exempt/ {for(i=1;i<=NF;i++) if($i=="handle") print $(i+1)}'); do
         nft delete rule inet fw4 forward handle "$_nh" 2>/dev/null || true
     done
 fi
@@ -2791,10 +2825,33 @@ EOF
             cubex_resolve_latest_tag "${CUSTOM_VER:-}"
             ZIP_NAME="CubeX-${REL_TAG}-linux-${TARGET_ARCH}.zip"
             ZIP_URL="https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/${ZIP_NAME}"
-            TMP_ZIP="/tmp/${ZIP_NAME}"
+            TMP_DL_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cubex-native.XXXXXX") || { msg "${RED}❌ 无法创建临时目录${NC}"; exit 1; }
+            TMP_ZIP="${TMP_DL_DIR}/${ZIP_NAME}"
 
             msg "${CYAN}   -> 正在通过国内多级高速镜像源下载并校验 ${ZIP_NAME}...${NC}"
             if cubex_download_with_mirrors "$ZIP_URL" "$TMP_ZIP" "zip_is_valid" "1200" "0"; then
+                _pl_stage="${TMP_DL_DIR}/extract"
+                mkdir -p "$_pl_stage"
+                _pl_verified=0
+                if zip_extract_pkg "$TMP_ZIP" "$_pl_stage" "0"; then
+                    _pl_root="$_pl_stage"
+                    if [ ! -d "${_pl_root}/bin" ]; then
+                        for _pl_sub in "$_pl_stage"/*; do
+                            if [ -d "${_pl_sub}/bin" ]; then
+                                _pl_root="$_pl_sub"
+                                break
+                            fi
+                        done
+                    fi
+                    if [ -s "${_pl_root}/bin/cubexd" ] && { [ -f "${_pl_root}/bin/mihomo" ] || [ -f "${_pl_root}/bin/sing-box" ]; }; then
+                        _pl_verified=1
+                    fi
+                fi
+                if [ "$_pl_verified" -ne 1 ]; then
+                    rm -rf "$TMP_DL_DIR" 2>/dev/null || true
+                    msg "${RED}❌ 发布包解压校验失败或缺少核心文件（已保留现有服务与配置不变）${NC}"
+                    exit 1
+                fi
                 if command -v systemctl >/dev/null 2>&1; then systemctl stop cubex cubexd 2>/dev/null || true; fi
                 if command -v rc-service >/dev/null 2>&1; then rc-service cubex stop 2>/dev/null || rc-service cubexd stop 2>/dev/null || true; fi
                 pkill -x cubexd 2>/dev/null || killall cubexd 2>/dev/null || true
@@ -2802,9 +2859,11 @@ EOF
                 pkill -x sing-box 2>/dev/null || killall sing-box 2>/dev/null || true
                 cubex_converge_single_store_links "$INSTALL_DIR" "$NATIVE_STORE_DIR" || true
                 cubex_extract_native_into_store "$TMP_ZIP" "$INSTALL_DIR" "$NATIVE_STORE_DIR"
+                rm -rf "$TMP_DL_DIR" 2>/dev/null || true
                 NEED_DOWNLOAD=0
                 msg "${GREEN}✅ 完整归档已成功释放至 ${INSTALL_DIR} (单卷 store: ${NATIVE_STORE_DIR})${NC}"
             else
+                rm -rf "$TMP_DL_DIR" 2>/dev/null || true
                 msg "${RED}❌ 完整离线包 (${ZIP_NAME}) 下载或 SHA256 校验失败！（已保留现有服务与配置不变）${NC}"
                 msg "${YELLOW}👉 国内无代理环境离线部署指引:${NC}"
                 msg "   1. 从 GitHub Releases（或国内镜像）下载完整发布包: ${BOLD}${ZIP_NAME}${NC}"
@@ -2980,6 +3039,26 @@ LR_EOF
 APP_PORT="${APP_PORT}"
 EOF
         cat << 'EOF' >> /usr/local/bin/cubex
+if command -v docker >/dev/null 2>&1 && docker inspect cubex >/dev/null 2>&1 && docker exec cubex test -x /app/bin/cubex >/dev/null 2>&1; then
+    exec docker exec cubex /app/bin/cubex "$@"
+fi
+_curl_api() {
+    _ca_method="$1"
+    _ca_path="$2"
+    if [ -n "${CUBEX_API_TOKEN:-}" ]; then
+        if [ -n "$_ca_method" ]; then
+            printf 'header = "Authorization: Bearer %s"\n' "$CUBEX_API_TOKEN" | curl -fsS --config - -X "$_ca_method" "http://127.0.0.1:${APP_PORT}${_ca_path}"
+        else
+            printf 'header = "Authorization: Bearer %s"\n' "$CUBEX_API_TOKEN" | curl -fsS --config - "http://127.0.0.1:${APP_PORT}${_ca_path}"
+        fi
+    else
+        if [ -n "$_ca_method" ]; then
+            curl -fsS -X "$_ca_method" "http://127.0.0.1:${APP_PORT}${_ca_path}"
+        else
+            curl -fsS "http://127.0.0.1:${APP_PORT}${_ca_path}"
+        fi
+    fi
+}
 ACTION="$1"
 case "$ACTION" in
     status)
@@ -2988,7 +3067,7 @@ case "$ACTION" in
         elif command -v systemctl >/dev/null 2>&1; then
             systemctl status cubex --no-pager
         fi
-        curl -s http://127.0.0.1:${APP_PORT}/api/v1/system/status | grep -o '"version":[^,]*' || true
+        _curl_api "" /api/v1/system/status | grep -o '"version":[^,]*' || true
         ;;
     restart)
         echo "🔄 正在重启 CubeX 守护进程..."
@@ -3008,12 +3087,12 @@ case "$ACTION" in
         ;;
     reload)
         echo "🔄 热重载分流策略与规则..."
-        curl -s -X POST http://127.0.0.1:${APP_PORT}/api/v1/system/reload-config
+        _curl_api POST /api/v1/system/reload-config
         echo ""
         ;;
     ikuai)
         echo "🌐 爱快 iKuai 宿主联动中枢"
-        curl -s -X POST http://127.0.0.1:${APP_PORT}/api/v1/host/auto-setup
+        _curl_api POST /api/v1/host/auto-setup
         echo ""
         ;;
     *)
@@ -3838,7 +3917,17 @@ with zipfile.ZipFile(zpath, "r") as z:
                 UNPACKED=1
             fi
         elif command -v unzip >/dev/null 2>&1; then
-            if ! unzip -Z1 "$CHOSEN_ZIP" 2>/dev/null | grep -Eq '(^/|\\|(^|/)\.\.(/|$))'; then
+            _pve_znames=$(unzip -Z1 "$CHOSEN_ZIP" 2>/dev/null)
+            _pve_znames_rc=$?
+            _pve_zmodes=$(unzip -Z -l "$CHOSEN_ZIP" 2>/dev/null)
+            _pve_zmodes_rc=$?
+            if [ "$_pve_znames_rc" -ne 0 ] || [ -z "$_pve_znames" ] || [ "$_pve_zmodes_rc" -ne 0 ] || [ -z "$_pve_zmodes" ]; then
+                UNPACKED=0
+            elif printf '%s\n' "$_pve_znames" | grep -Eq '(^/|\\|(^|/)\.\.(/|$))'; then
+                UNPACKED=0
+            elif printf '%s\n' "$_pve_zmodes" | awk 'NR>2 && $1 ~ /^l/ {found=1} END {exit !found}'; then
+                UNPACKED=0
+            else
                 if unzip -q -o "$CHOSEN_ZIP" -d "$UNPACK_TMP/"; then
                     UNPACKED=1
                 fi

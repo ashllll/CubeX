@@ -26,8 +26,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+var subIDSeq atomic.Uint64
 
 func resolveProxyFromIR(ir *schema.ConfigIR, name string, depth int) *schema.ProxyNode {
 	if ir == nil || name == "" || depth > 8 {
@@ -200,6 +203,7 @@ func (s *Server) handleSubBatchAdd(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Items []struct {
 			Name string `json:"name"`
@@ -282,7 +286,7 @@ func (s *Server) handleSubBatchAdd(w http.ResponseWriter, r *http.Request) {
 		if name == "" {
 			name = fmt.Sprintf("网络订阅 %d", len(ir.Subscriptions)+1)
 		}
-		subID := fmt.Sprintf("sub_%d_%d", nowTs.Unix(), i)
+		subID := fmt.Sprintf("sub_%d_%d_%d", nowTs.UnixNano(), subIDSeq.Add(1), i)
 		addedIDs = append(addedIDs, subID)
 		newSub := schema.Subscription{
 			ID:         subID,
@@ -331,6 +335,7 @@ func (s *Server) handleSubDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID string `json:"id"`
 	}
@@ -389,6 +394,7 @@ func (s *Server) handleSubToggle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID      string `json:"id"`
 		Enabled bool   `json:"enabled"`
@@ -416,6 +422,7 @@ func (s *Server) handleNodeBatchAdd(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Items []struct {
 			Name string `json:"name"`
@@ -430,6 +437,8 @@ func (s *Server) handleNodeBatchAdd(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"ok": false, "error": "请至少提供一个有效的节点链接"})
 		return
 	}
+	s.subSyncMu.Lock()
+	defer s.subSyncMu.Unlock()
 	ir := s.engMgr.GetIR()
 	addedCount := 0
 	skippedLoopback := 0
@@ -499,6 +508,7 @@ func (s *Server) handleNodeDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Name string `json:"name"`
 	}
@@ -507,6 +517,7 @@ func (s *Server) handleNodeDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "name required", http.StatusBadRequest)
 		return
 	}
+	s.subSyncMu.Lock()
 	ir := s.engMgr.GetIR()
 	newProxies := make([]schema.ProxyNode, 0)
 	for _, p := range ir.Proxies {
@@ -527,7 +538,9 @@ func (s *Server) handleNodeDelete(w http.ResponseWriter, r *http.Request) {
 			ir.Groups[i].Now = newGrpProxies[0]
 		}
 	}
-	if err := s.UpdateIRAndReload(ir, 50*time.Millisecond); err != nil {
+	err := s.UpdateIRAndReload(ir, 50*time.Millisecond)
+	s.subSyncMu.Unlock()
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -564,6 +577,7 @@ func (s *Server) handleNodeToggle(w http.ResponseWriter, r *http.Request) {
 		sendJSONError(w, http.StatusMethodNotAllowed, "请求方法不支持，请使用 POST")
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Name     string `json:"name"`
 		NodeName string `json:"node_name"`
@@ -697,6 +711,7 @@ func (s *Server) handleGroupSelect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Group string `json:"group"`
 		Node  string `json:"node"`
@@ -709,11 +724,13 @@ func (s *Server) handleGroupSelect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "group and node required", http.StatusBadRequest)
 		return
 	}
+	s.subSyncMu.Lock()
 	ir := s.engMgr.GetIR()
 	updated := false
 	for i := range ir.Groups {
 		if ir.Groups[i].Name == req.Group {
 			if ir.Groups[i].Type == "urltest" && ir.Groups[i].Policy == "auto" {
+				s.subSyncMu.Unlock()
 				http.Error(w, "自动测速组由内核选择线路", http.StatusConflict)
 				return
 			}
@@ -722,16 +739,22 @@ func (s *Server) handleGroupSelect(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	var applyErr error
+	clashPort := 9090
+	clashSecret := ""
 	if updated {
-		if err := s.applyConfigIR(ir); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		applyErr = s.applyConfigIR(ir)
+		if ir.Network.ClashAPIPort > 0 {
+			clashPort = ir.Network.ClashAPIPort
+		}
+		clashSecret = ir.Network.ClashSecret
+	}
+	s.subSyncMu.Unlock()
+	if updated {
+		if applyErr != nil {
+			http.Error(w, applyErr.Error(), http.StatusInternalServerError)
 			return
 		}
-		clashPort := ir.Network.ClashAPIPort
-		if clashPort <= 0 {
-			clashPort = 9090
-		}
-		clashSecret := ir.Network.ClashSecret
 		groupName := req.Group
 		targetNode := req.Node
 		// If Clash API is available, notify Mihomo / sing-box and purge stale connections
@@ -774,6 +797,7 @@ func (s *Server) handleMinimalGroupsToggle(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		MinimalGroups bool `json:"minimal_groups"`
 	}
@@ -781,9 +805,14 @@ func (s *Server) handleMinimalGroupsToggle(w http.ResponseWriter, r *http.Reques
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	s.subSyncMu.Lock()
 	ir := s.engMgr.GetIR()
 	ir.Meta.MinimalGroups = req.MinimalGroups
-	if err := s.applyConfigIR(ir); err != nil {
+	err := s.applyConfigIR(ir)
+	groupCount := len(ir.Groups)
+	minimalGroups := ir.Meta.MinimalGroups
+	s.subSyncMu.Unlock()
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -793,8 +822,8 @@ func (s *Server) handleMinimalGroupsToggle(w http.ResponseWriter, r *http.Reques
 	}
 	resp := map[string]any{
 		"ok":             true,
-		"minimal_groups": ir.Meta.MinimalGroups,
-		"group_count":    len(ir.Groups),
+		"minimal_groups": minimalGroups,
+		"group_count":    groupCount,
 	}
 	s.reloadActiveEngineWithNotice(notice, resp)
 	sendJSON(w, resp)
@@ -805,6 +834,7 @@ func (s *Server) handleCustomGroupAdd(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Name            string   `json:"name"`
 		Icon            string   `json:"icon"`
@@ -828,9 +858,11 @@ func (s *Server) handleCustomGroupAdd(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"ok": false, "error": "业务分流名称不能为空"})
 		return
 	}
+	s.subSyncMu.Lock()
 	ir := s.engMgr.GetIR()
 	for _, g := range ir.Groups {
 		if g.Name == req.Name {
+			s.subSyncMu.Unlock()
 			sendJSON(w, map[string]any{"ok": false, "error": "该策略组名称已存在"})
 			return
 		}
@@ -900,7 +932,9 @@ func (s *Server) handleCustomGroupAdd(w http.ResponseWriter, r *http.Request) {
 			},
 		}, ir.Rules...)
 	}
-	if err := s.applyConfigIR(ir); err != nil {
+	err := s.applyConfigIR(ir)
+	s.subSyncMu.Unlock()
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -914,6 +948,7 @@ func (s *Server) handleSubEdit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID         string `json:"id"`
 		Name       string `json:"name"`
@@ -932,7 +967,6 @@ func (s *Server) handleSubEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.subSyncMu.Lock()
-	defer s.subSyncMu.Unlock()
 	ir := s.engMgr.GetIR()
 	subIdx := -1
 	for i := range ir.Subscriptions {
@@ -942,14 +976,16 @@ func (s *Server) handleSubEdit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if subIdx == -1 {
+		s.subSyncMu.Unlock()
 		sendJSON(w, map[string]any{"ok": false, "error": "未找到指定订阅"})
 		return
 	}
+	origURL := ir.Subscriptions[subIdx].URL
 	if req.URL == "" {
-		req.URL = ir.Subscriptions[subIdx].URL
+		req.URL = origURL
 	}
 	// 1. 若 URL 未发生变化（仅修改名称或自动更新开关），秒级更新并落盘，无需发起耗时网络重拉
-	if req.URL == ir.Subscriptions[subIdx].URL {
+	if req.URL == origURL {
 		resp := map[string]any{
 			"ok":          true,
 			"node_count":  ir.Subscriptions[subIdx].NodeCount,
@@ -981,23 +1017,24 @@ func (s *Server) handleSubEdit(w http.ResponseWriter, r *http.Request) {
 				changedAuto = true
 			}
 		}
+		var applyErr error
+		if changedName || changedAuto {
+			applyErr = s.applyConfigIR(ir)
+		}
+		resp["name"] = ir.Subscriptions[subIdx].Name
+		s.subSyncMu.Unlock()
+		if applyErr != nil {
+			http.Error(w, applyErr.Error(), http.StatusInternalServerError)
+			return
+		}
 		if changedName {
-			if err := s.applyConfigIR(ir); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
 			s.reloadActiveEngineWithNotice("订阅信息已保存", resp)
-			resp["name"] = ir.Subscriptions[subIdx].Name
-		} else if changedAuto {
-			if err := s.applyConfigIR(ir); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
 		}
 		sendJSON(w, resp)
 		return
 	}
-	// 2. 若 URL 发生变化，则向新地址拉取节点并校验解析
+	s.subSyncMu.Unlock()
+	// 2. 若 URL 发生变化，在锁外向新地址拉取节点并校验解析，避免长时间阻塞其他配置写操作
 	fetcher := s.newSubFetcher()
 	res, err := fetcher.FetchWithContext(r.Context(), req.URL)
 	if err != nil || res == nil || res.NodeCount == 0 {
@@ -1023,11 +1060,30 @@ func (s *Server) handleSubEdit(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// Re-acquire lock and re-read fresh IR before applying replacement
+	s.subSyncMu.Lock()
+	ir = s.engMgr.GetIR()
+	subIdx = -1
+	for i := range ir.Subscriptions {
+		if ir.Subscriptions[i].ID == req.ID {
+			subIdx = i
+			break
+		}
+	}
+	if subIdx == -1 {
+		s.subSyncMu.Unlock()
+		sendJSON(w, map[string]any{"ok": false, "error": "未找到指定订阅（可能已被删除）"})
+		return
+	}
 	// Fetch succeeded: snapshot previous working nodes before replacing them
 	oldSubNodes := collectSubProxies(ir.Proxies, req.ID)
 	snapshotSubBeforeReplace(s, ir.Subscriptions[subIdx], oldSubNodes, "修改订阅链接前备份")
 	if req.Name != "" {
 		ir.Subscriptions[subIdx].Name = req.Name
+	}
+	if req.AutoUpdate != nil {
+		val := *req.AutoUpdate
+		ir.Subscriptions[subIdx].AutoUpdate = &val
 	}
 	ir.Subscriptions[subIdx].URL = req.URL
 	ir.Subscriptions[subIdx].NodeCount = res.NodeCount
@@ -1052,17 +1108,21 @@ func (s *Server) handleSubEdit(w http.ResponseWriter, r *http.Request) {
 		newProxies = append(newProxies, n)
 	}
 	ir.Proxies = newProxies
-	if err := s.applyConfigIR(ir); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	applyErr := s.applyConfigIR(ir)
+	subsSnap := ir.Subscriptions
+	resp := map[string]any{
+		"ok":          true,
+		"node_count":  res.NodeCount,
+		"name":        ir.Subscriptions[subIdx].Name,
+		"url":         ir.Subscriptions[subIdx].URL,
+		"auto_update": ir.Subscriptions[subIdx].IsAutoUpdateEnabled(),
+	}
+	s.subSyncMu.Unlock()
+	if applyErr != nil {
+		http.Error(w, applyErr.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.logOverQuotaSubs(ir.Subscriptions)
-	resp := map[string]any{
-		"ok":         true,
-		"node_count": res.NodeCount,
-		"name":       ir.Subscriptions[subIdx].Name,
-		"url":        ir.Subscriptions[subIdx].URL,
-	}
+	s.logOverQuotaSubs(subsSnap)
 	s.reloadActiveEngineWithNotice("订阅链接已更新", resp)
 	sendJSON(w, resp)
 }
@@ -1072,6 +1132,7 @@ func (s *Server) handleCustomGroupDelete(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Name string `json:"name"`
 	}
@@ -1079,6 +1140,7 @@ func (s *Server) handleCustomGroupDelete(w http.ResponseWriter, r *http.Request)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	s.subSyncMu.Lock()
 	ir := s.engMgr.GetIR()
 	newGroups := make([]schema.StrategyGroup, 0)
 	for _, g := range ir.Groups {
@@ -1094,7 +1156,9 @@ func (s *Server) handleCustomGroupDelete(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	ir.Rules = newRules
-	if err := s.UpdateIRAndReload(ir, 50*time.Millisecond); err != nil {
+	err := s.UpdateIRAndReload(ir, 50*time.Millisecond)
+	s.subSyncMu.Unlock()
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -1106,6 +1170,7 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID    string `json:"id"`
 		Force bool   `json:"force"`
@@ -1198,6 +1263,7 @@ func (s *Server) handleSubRollback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID         string `json:"id"`
 		SnapshotID string `json:"snapshot_id"`
@@ -1767,6 +1833,7 @@ func (s *Server) handleSubSpeedTest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID string `json:"id"`
 	}
@@ -2184,6 +2251,7 @@ func (s *Server) handleAdblockSourceDelete(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID string `json:"id"`
 	}
@@ -2197,6 +2265,7 @@ func (s *Server) handleAdblockSourceToggle(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID      string `json:"id"`
 		Enabled bool   `json:"enabled"`
@@ -2212,6 +2281,7 @@ func (s *Server) handleAdblockSourceRefresh(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID string `json:"id"`
 	}
@@ -2347,6 +2417,7 @@ func (s *Server) handleDNSRewriteRuleDelete(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID string `json:"id"`
 	}
@@ -2368,6 +2439,7 @@ func (s *Server) handleDNSRewriteRuleToggle(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID      string `json:"id"`
 		Enabled bool   `json:"enabled"`
@@ -2421,6 +2493,7 @@ func (s *Server) handleFakeIPFilter(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Filters []string `json:"filters"`
 		Add     string   `json:"add"`
@@ -2428,6 +2501,13 @@ func (s *Server) handleFakeIPFilter(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		sendJSON(w, map[string]any{"status": "error", "error": "invalid json: " + err.Error()})
+		return
+	}
+	s.subSyncMu.Lock()
+	ir = s.engMgr.GetIR()
+	if ir == nil {
+		s.subSyncMu.Unlock()
+		sendJSON(w, map[string]any{"status": "error", "error": "IR not initialized"})
 		return
 	}
 	currentMap := make(map[string]bool)
@@ -2467,7 +2547,10 @@ func (s *Server) handleFakeIPFilter(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ir.DNS.FakeIPFilter = newFilters
-	if err := s.applyConfigIR(ir); err != nil {
+	err := s.applyConfigIR(ir)
+	filtersSnap := append([]string(nil), ir.DNS.FakeIPFilter...)
+	s.subSyncMu.Unlock()
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -2475,7 +2558,7 @@ func (s *Server) handleFakeIPFilter(w http.ResponseWriter, r *http.Request) {
 	s.logBuffer.Add("INFO", "DNS", fmt.Sprintf("Fake-IP 白名单已更新并持久化，当前自定义项: %d", len(newFilters)))
 	sendJSON(w, map[string]any{
 		"status":   "ok",
-		"filters":  ir.DNS.FakeIPFilter,
+		"filters":  filtersSnap,
 		"defaults": defaults,
 	})
 }
@@ -2874,19 +2957,47 @@ func (s *Server) scheduleBackgroundSubNodesProbe(subIDs []string) {
 		var mu sync.Mutex
 		resultsByName := make(map[string]NodeDelayResult, len(targets))
 		for _, node := range targets {
-			sem <- struct{}{}
+			if s.draining.Load() {
+				break
+			}
+			select {
+			case <-s.stopCh:
+				goto waitWorkers
+			case sem <- struct{}{}:
+			}
+			if s.draining.Load() {
+				<-sem
+				break
+			}
 			wg.Add(1)
 			targetNode := node
 			SafeGo("AsyncSubNodeProbeWorker", func() {
 				defer wg.Done()
 				defer func() { <-sem }()
+				if s.draining.Load() {
+					return
+				}
+				select {
+				case <-s.stopCh:
+					return
+				default:
+				}
 				res := s.testNodeRealDelay(targetNode, clashPort, clashSecret)
 				mu.Lock()
 				resultsByName[targetNode.Name] = res
 				mu.Unlock()
 			})
 		}
+	waitWorkers:
 		wg.Wait()
+		if s.draining.Load() {
+			return
+		}
+		select {
+		case <-s.stopCh:
+			return
+		default:
+		}
 		s.subSyncMu.Lock()
 		latestIR := s.engMgr.GetIR()
 		if latestIR != nil && len(resultsByName) > 0 {

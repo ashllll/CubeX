@@ -92,6 +92,10 @@ func (s *PrecompressedFileServer) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		gzReader, err := gzip.NewReader(gzFile)
 		if err == nil {
 			defer gzReader.Close()
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 			_, _ = io.Copy(w, gzReader)
 			return
 		}
@@ -108,10 +112,20 @@ func (s *PrecompressedFileServer) ServeHTTP(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	// 4. SPA 前端路由兜底回退至 index.html.gz 或 index.html
+	// 4. 缺失的静态资源（/assets/* 或带扩展名文件）严格返回 404 + no-store，禁止回退 200 index.html
+	if strings.HasPrefix(upath, "assets/") || (path.Ext(upath) != "" && upath != "index.html" && upath != "deploy.html") {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Del("Content-Encoding")
+		w.Header().Del("Vary")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		http.NotFound(w, r)
+		return
+	}
+	// 5. SPA 前端路由兜底回退至 index.html.gz 或 index.html
 	if upath != "index.html" {
-		r.URL.Path = "/index.html"
-		s.ServeHTTP(w, r)
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = "/index.html"
+		s.ServeHTTP(w, r2)
 		return
 	}
 	http.NotFound(w, r)

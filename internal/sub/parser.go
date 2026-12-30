@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -453,7 +454,7 @@ func ParseURILink(link string) (schema.ProxyNode, error) {
 		if security == "tls" || security == "reality" || node.Flow != "" {
 			node.TLS = true
 		}
-		if q.Get("insecure") == "1" || q.Get("insecure") == "true" {
+		if hasTruthyQueryFlag(q, "insecure", "allowInsecure", "allow_insecure", "skip-cert-verify") {
 			node.SkipCertVerify = true
 		}
 		raw := map[string]any{
@@ -500,7 +501,7 @@ func ParseURILink(link string) (schema.ProxyNode, error) {
 		node.Type = "anytls"
 		node.Password = u.User.Username()
 		node.SNI = q.Get("sni")
-		node.SkipCertVerify = q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true")
+		node.SkipCertVerify = hasTruthyQueryFlag(q, "insecure", "allowInsecure", "allow_insecure", "skip-cert-verify")
 		node.TLS = true
 		if alpnRaw := strings.TrimSpace(q.Get("alpn")); alpnRaw != "" {
 			for _, part := range strings.Split(alpnRaw, ",") {
@@ -532,7 +533,7 @@ func ParseURILink(link string) (schema.ProxyNode, error) {
 		node.Password = u.User.Username()
 		node.SNI = q.Get("sni")
 		node.TLS = true
-		if q.Get("insecure") == "1" || q.Get("insecure") == "true" {
+		if hasTruthyQueryFlag(q, "insecure", "allowInsecure", "allow_insecure", "skip-cert-verify") {
 			node.SkipCertVerify = true
 		}
 		if netType := q.Get("type"); netType != "" {
@@ -563,7 +564,7 @@ func ParseURILink(link string) (schema.ProxyNode, error) {
 			node.SNI = q.Get("peer")
 		}
 		node.TLS = true
-		if q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true") {
+		if hasTruthyQueryFlag(q, "insecure", "allowInsecure", "allow_insecure", "skip-cert-verify") {
 			node.SkipCertVerify = true
 		}
 		if node.Ports == "" {
@@ -644,29 +645,57 @@ func ParseURILink(link string) (schema.ProxyNode, error) {
 			node.ALPN = strings.Split(alpn, ",")
 			raw["alpn"] = node.ALPN
 		}
+		if hasTruthyQueryFlag(u.Query(), "insecure", "allowInsecure", "allow_insecure", "skip-cert-verify") {
+			node.SkipCertVerify = true
+			raw["skip-cert-verify"] = true
+		}
 		node.RawConfig = raw
 	case "ss":
 		node.Type = "shadowsocks"
-		// ss://base64(method:password)@server:port
+		q := u.Query()
+		// New format: ss://base64(method:password)@server:port or ss://method:password@server:port
 		if u.User != nil {
 			rawUser := u.User.Username()
-			if decoded, err := base64.URLEncoding.DecodeString(rawUser); err == nil {
-				parts := strings.SplitN(string(decoded), ":", 2)
-				if len(parts) == 2 {
-					node.Cipher = parts[0]
-					node.Password = parts[1]
-				}
-			} else if decoded, err := base64.StdEncoding.DecodeString(rawUser); err == nil {
-				parts := strings.SplitN(string(decoded), ":", 2)
-				if len(parts) == 2 {
-					node.Cipher = parts[0]
-					node.Password = parts[1]
-				}
-			} else if pass, ok := u.User.Password(); ok {
+			if pass, ok := u.User.Password(); ok {
 				node.Cipher = rawUser
 				node.Password = pass
+			} else if decoded, err := decodeBase64Flexible(rawUser); err == nil {
+				parts := strings.SplitN(decoded, ":", 2)
+				if len(parts) == 2 {
+					node.Cipher = parts[0]
+					node.Password = parts[1]
+				}
 			}
 		}
+		// Legacy format: ss://BASE64(method:password@server:port)#tag
+		if node.Cipher == "" || node.Password == "" || node.Server == "" || node.Port <= 0 {
+			body := strings.TrimPrefix(link, "ss://")
+			if idx := strings.IndexAny(body, "#?"); idx >= 0 {
+				body = body[:idx]
+			}
+			if decoded, dErr := decodeBase64Flexible(strings.TrimSpace(body)); dErr == nil {
+				if cipher, password, server, port, ok := parseSSLegacyPayload(decoded); ok {
+					node.Cipher = cipher
+					node.Password = password
+					node.Server = server
+					node.Port = port
+				}
+			}
+		}
+		node.SkipCertVerify = hasTruthyQueryFlag(q, "insecure", "allowInsecure", "allow_insecure", "skip-cert-verify")
+		raw := map[string]any{
+			"name":     node.Name,
+			"type":     "shadowsocks",
+			"server":   node.Server,
+			"port":     node.Port,
+			"cipher":   node.Cipher,
+			"password": node.Password,
+			"udp":      true,
+		}
+		if node.SkipCertVerify {
+			raw["skip-cert-verify"] = true
+		}
+		node.RawConfig = raw
 	case "snell":
 		q := u.Query()
 		node.Type = "snell"
@@ -769,9 +798,7 @@ func ParseURILink(link string) (schema.ProxyNode, error) {
 		if node.SNI == "" {
 			node.SNI = q.Get("servername")
 		}
-		node.SkipCertVerify = q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true") ||
-			q.Get("skip-cert-verify") == "1" || strings.EqualFold(q.Get("skip-cert-verify"), "true") ||
-			q.Get("allowInsecure") == "1"
+		node.SkipCertVerify = hasTruthyQueryFlag(q, "insecure", "skip-cert-verify", "allowInsecure", "allow_insecure")
 		raw := map[string]any{
 			"name":   node.Name,
 			"type":   "http",
@@ -823,7 +850,7 @@ func LooksLikeHTTPProxyNodeURI(u *url.URL) bool {
 	if strings.TrimSpace(u.RawQuery) != "" {
 		allowedKeys := map[string]bool{
 			"tls": true, "sni": true, "servername": true,
-			"insecure": true, "skip-cert-verify": true, "allowinsecure": true,
+			"insecure": true, "skip-cert-verify": true, "allowinsecure": true, "allow_insecure": true,
 		}
 		for k := range u.Query() {
 			if !allowedKeys[strings.ToLower(strings.TrimSpace(k))] {
@@ -832,6 +859,52 @@ func LooksLikeHTTPProxyNodeURI(u *url.URL) bool {
 		}
 	}
 	return true
+}
+
+func hasTruthyQueryFlag(q url.Values, keys ...string) bool {
+	wanted := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		wanted[strings.ToLower(strings.TrimSpace(k))] = true
+	}
+	for k, vals := range q {
+		if !wanted[strings.ToLower(strings.TrimSpace(k))] {
+			continue
+		}
+		for _, v := range vals {
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "1", "true", "yes":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func parseSSLegacyPayload(decoded string) (cipher, password, server string, port int, ok bool) {
+	at := strings.LastIndex(decoded, "@")
+	if at <= 0 || at >= len(decoded)-1 {
+		return "", "", "", 0, false
+	}
+	cred := decoded[:at]
+	hostPort := decoded[at+1:]
+	credParts := strings.SplitN(cred, ":", 2)
+	if len(credParts) != 2 || credParts[0] == "" {
+		return "", "", "", 0, false
+	}
+	host, portStr, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		idx := strings.LastIndex(hostPort, ":")
+		if idx <= 0 || idx >= len(hostPort)-1 {
+			return "", "", "", 0, false
+		}
+		host = hostPort[:idx]
+		portStr = hostPort[idx+1:]
+	}
+	p, err := strconv.Atoi(portStr)
+	if err != nil || p <= 0 || p > 65535 || host == "" {
+		return "", "", "", 0, false
+	}
+	return credParts[0], credParts[1], host, p, true
 }
 
 func decodeBase64Flexible(s string) (string, error) {

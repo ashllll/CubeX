@@ -6,6 +6,7 @@ After=network.target rp5-netdoctor-users.service
 [Service]
 Type=oneshot
 DynamicUser=yes
+SupplementaryGroups=rp5-netdoctor
 StateDirectory=rp5-netdoctor
 StateDirectoryMode=0700
 EnvironmentFile=/etc/rp5-netdoctor/monitor.env

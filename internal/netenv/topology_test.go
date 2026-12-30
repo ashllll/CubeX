@@ -48,6 +48,24 @@ func TestParseProcNetDefaultRoute(t *testing.T) {
 	if gw != "192.168.1.1" {
 		t.Errorf("expected gateway '192.168.1.1', got %q", gw)
 	}
+
+	// Ensure TUN split routes (0.0.0.0/1), down routes, and tun*/cubex* interfaces are skipped,
+	// and the lowest-metric valid default route wins.
+	filteredProc := filepath.Join(tmpDir, "route_filtered")
+	filteredContent := "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n" +
+		"tun0\t00000000\t010200C0\t0003\t0\t0\t1\t00000000\t0\t0\t0\n" +
+		"cubex-tun\t00000000\t010200C0\t0003\t0\t0\t2\t00000000\t0\t0\t0\n" +
+		"eth0\t00000000\t0A0200C0\t0003\t0\t0\t5\t00000080\t0\t0\t0\n" +
+		"eth1\t00000000\t0B0200C0\t0002\t0\t0\t10\t00000000\t0\t0\t0\n" +
+		"eth2\t00000000\t0C0200C0\t0003\t0\t0\t200\t00000000\t0\t0\t0\n" +
+		"eth3\t00000000\t0D0200C0\t0003\t0\t0\t50\t00000000\t0\t0\t0\n"
+	if err := os.WriteFile(filteredProc, []byte(filteredContent), 0644); err != nil {
+		t.Fatalf("failed to write filtered proc file: %v", err)
+	}
+	fIface, fGW := parseProcNetDefaultRoute(filteredProc)
+	if fIface != "eth3" || fGW != "192.0.2.13" {
+		t.Fatalf("expected lowest-metric valid route eth3 / 192.0.2.13, got %q / %q", fIface, fGW)
+	}
 }
 
 func TestDetectHostTopologyWithMockProc(t *testing.T) {

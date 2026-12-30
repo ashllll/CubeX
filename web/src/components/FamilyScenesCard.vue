@@ -246,12 +246,13 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, inject, onMounted, watch } from 'vue'
 import CbxIcon from './CbxIcon.vue'
 import { apiFetch } from '../utils/apiFetch'
 
 import { copyTextToClipboard } from '../utils/clipboard'
 
+const app = inject('cubexApp', null)
 const emit = defineEmits(['updated', 'notify'])
 
 const saving = ref(false)
@@ -396,5 +397,11 @@ async function copyText(txt, key) {
 
 onMounted(() => {
   fetchFamilyScenes()
+})
+
+watch(() => app?.needsAuthUnlock, (locked, prev) => {
+  if (prev && !locked) {
+    fetchFamilyScenes()
+  }
 })
 </script>

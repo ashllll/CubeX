@@ -5236,14 +5236,12 @@ function formatSubFetchError(data, fallback = '订阅拉取失败') {
 async function fetchSystemOverview() {
   try {
     const res = await apiFetch('/api/v1/system/overview', { skipWhenHidden: true })
-    if (res.ok) {
-      const data = await res.json()
-      if (data) {
-        systemOverview.value = { ...systemOverview.value, ...data }
-        if (data.host_info) {
-          hostInfo.value = { ...hostInfo.value, ...data.host_info }
-        }
-      }
+    if (!res.ok) return
+    const data = await res.json()
+    if (!data || data.hidden) return
+    systemOverview.value = { ...systemOverview.value, ...data }
+    if (data.host_info) {
+      hostInfo.value = { ...hostInfo.value, ...data.host_info }
     }
   } catch (e) {}
 }
@@ -7412,7 +7410,10 @@ async function exportBackup() {
   exportingBackup.value = true
   try {
     const res = await apiFetch('/api/v1/system/backup/export', { timeoutMs: 60000 })
-    if (!res.ok) throw new Error(`导出异常 (${res.status})`)
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}))
+      throw new Error(errData?.error || errData?.message || `导出异常 (${res.status})`)
+    }
     const blob = await res.blob()
     const disp = res.headers?.get?.('Content-Disposition') || ''
     const fnMatch = disp.match(/filename="?([^";]+)"?/i)
@@ -10740,11 +10741,21 @@ async function runAuthorizedMountLoad() {
   fetchUIState()
   fetchAIConfig()
   fetchAutoPilotStatus()
+  fetchThemes()
   fetchGroupStatus()
   appIntervalIds.push(setInterval(() => { if (isPageVisible()) fetchGroupStatus() }, 10000))
+  appIntervalIds.push(setInterval(() => { if (isPageVisible() && !needsAuthUnlock.value) fetchTriangleScores() }, 15000))
+  appIntervalIds.push(setInterval(() => { if (isPageVisible() && !needsAuthUnlock.value) refreshHealthRadar() }, 60000))
+  appIntervalIds.push(setInterval(() => { if (isPageVisible() && !needsAuthUnlock.value) fetchRealLatency() }, 30000))
+  appIntervalIds.push(setInterval(() => {
+    if (activeMasterTab.value === 'overview' && !document.hidden && !needsAuthUnlock.value && isPageVisible()) {
+      fetchRouterHardware(true)
+    }
+  }, 10000))
+  const initialIRPromise = fetchIR()
+  fetchSystemOverview()
   if (dashboardInitialLoaded) return
   dashboardInitialLoaded = true
-  const initialIRPromise = fetchIR()
   fetchTriangleScores()
   fetchBandwidthQuota()
   fetchLanClients(true)
@@ -10810,19 +10821,11 @@ async function runAuthorizedMountLoad() {
   refreshHealthRadar()
   fetchTriangleScores()
   fetchBandwidthQuota()
-  appIntervalIds.push(setInterval(() => { if (isPageVisible() && !needsAuthUnlock.value) fetchTriangleScores() }, 15000))
-  appIntervalIds.push(setInterval(() => { if (isPageVisible() && !needsAuthUnlock.value) refreshHealthRadar() }, 60000))
   // Initial latency probe
   fetchRealLatency()
-  appIntervalIds.push(setInterval(() => { if (isPageVisible() && !needsAuthUnlock.value) fetchRealLatency() }, 30000))
   // Fetch LAN Devices
   fetchRouterHardware(true)
   fetchLanClients(true)
-  appIntervalIds.push(setInterval(() => {
-    if (activeMasterTab.value === 'overview' && !document.hidden && !needsAuthUnlock.value && isPageVisible()) {
-      fetchRouterHardware(true)
-    }
-  }, 10000))
   // Fetch Overview Dynamic Telemetry & DNS Filter Stats & DNS Rewrite
   fetchTelemetryTraffic()
   fetchDnsFilterStats()
@@ -11013,7 +11016,6 @@ onMounted(async () => {
   pollCommitConfirmStatus()
   commitConfirmTimer = setInterval(pollCommitConfirmStatus, 2500)
   const _authInit = await refreshConsoleAuthStatus()
-  fetchThemes()
   if (!_authInit.enabled || _authInit.authenticated) {
     await runAuthorizedMountLoad()
   }
@@ -11037,10 +11039,10 @@ onMounted(async () => {
     if (!isPageVisible() || needsAuthUnlock.value) return
     try {
       const res = await apiFetch('/api/v1/system/status', { skipWhenHidden: true, timeoutMs: 4000 })
+      if (!res.ok) return
       const data = await res.json()
-      if (data) {
-        systemStatus.value = { ...systemStatus.value, ...data }
-      }
+      if (!data || data.hidden) return
+      systemStatus.value = { ...systemStatus.value, ...data }
     } catch (e) {}
   }, 3000))
   appLifecycleTimers.push(setInterval(async () => {

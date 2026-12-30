@@ -6,6 +6,7 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -134,11 +135,20 @@ func (sfk *StaleFlowKiller) KillStalledConnections(ctx context.Context) (int, er
 	if err != nil {
 		return 0, err
 	}
+	now := time.Now()
 	stalledIDs := make([]string, 0, 16)
 	for _, c := range data.Connections {
-		if c.Upload > 1024 && c.Download == 0 && len(c.Chains) > 0 && c.Chains[0] != "DIRECT" {
-			stalledIDs = append(stalledIDs, c.ID)
+		if c.Upload <= 1024 || c.Download != 0 || len(c.Chains) == 0 {
+			continue
 		}
+		// 必须存在明确起始时间且持续 >= 15s 才判定为僵尸黑洞连接，避免误杀新建 TLS/POST/LLM 首字等待连接
+		if c.Start.IsZero() || now.Sub(c.Start) < 15*time.Second {
+			continue
+		}
+		if strings.EqualFold(c.Chains[0], "DIRECT") || strings.EqualFold(c.Chains[len(c.Chains)-1], "DIRECT") {
+			continue
+		}
+		stalledIDs = append(stalledIDs, c.ID)
 	}
 	return sfk.deleteBatch(ctx, stalledIDs), nil
 }

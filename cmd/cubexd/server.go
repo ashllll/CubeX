@@ -487,8 +487,11 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 			<-srv.stopCh
 		})
 	}
-	srv.mdnsResponder = mdns.NewResponder(mdns.DefaultHostname, 2026, nil)
+	srv.mdnsResponder = mdns.NewResponder(mdns.DefaultHostname, srv.resolveListenPort(), nil)
 	srv.mdnsResponder.Start(context.Background(), SafeGo)
+	if srv.commitConfirmMgr != nil {
+		srv.commitConfirmMgr.Start()
+	}
 }
 
 type LogEntry struct {
@@ -671,6 +674,11 @@ type delayFlightCall struct {
 
 type Server struct {
 	liveUpgrade        func() error
+	handedOff          atomic.Bool
+	handoffMu          sync.Mutex
+	handoffListener    net.Listener
+	handoffSocketPath  string
+	listenAddr         string
 	standby            atomic.Bool
 	workDir            string
 	engMgr             *engine.Manager
@@ -815,6 +823,22 @@ func (s *Server) Close() {
 	}
 	if s.commitConfirmMgr != nil {
 		s.commitConfirmMgr.Close()
+	}
+	if s.mdnsResponder != nil {
+		s.mdnsResponder.Stop()
+	}
+	stopOverrideReloadTimer()
+	s.handoffMu.Lock()
+	hLn := s.handoffListener
+	hSock := s.handoffSocketPath
+	s.handoffListener = nil
+	s.handoffSocketPath = ""
+	s.handoffMu.Unlock()
+	if hLn != nil {
+		_ = hLn.Close()
+	}
+	if hSock != "" {
+		_ = os.Remove(hSock)
 	}
 	s.stopOnce.Do(func() {
 		if s.stopCh != nil {

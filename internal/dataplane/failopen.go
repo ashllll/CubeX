@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/netenv"
 	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"net/netip"
 	"os/exec"
@@ -37,7 +38,13 @@ func NewFailOpenController(onStateChange func(state FailOpenState, reason string
 	return &FailOpenController{
 		onStateChange: onStateChange,
 		runCommand: func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
-			cmd := exec.CommandContext(ctx, name, args...)
+			bin := name
+			if name == "nft" || name == "ip" {
+				if resolved, ok := netenv.FindHostBinary(name); ok {
+					bin = resolved
+				}
+			}
+			cmd := exec.CommandContext(ctx, bin, args...)
 			cmd.Stdin = strings.NewReader(input)
 			return cmd.CombinedOutput()
 		},

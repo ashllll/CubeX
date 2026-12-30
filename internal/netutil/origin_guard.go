@@ -104,8 +104,13 @@ func IsSameOriginRequest(origin string, r *http.Request) bool {
 	if origHost == "" || origHost != reqHost || origPort != reqPort {
 		return false
 	}
-	if scheme == "http" && !IsTrustedOrigin(origin) && !isLoopbackPeer(r.RemoteAddr) {
-		return false
+	if scheme == "http" && !IsTrustedOrigin(origin) {
+		trustedLoopbackProxy := isLoopbackPeer(r.RemoteAddr) &&
+			(strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") ||
+				strings.TrimSpace(os.Getenv("CUBEX_TRUST_LOOPBACK_PROXY")) == "1")
+		if !trustedLoopbackProxy {
+			return false
+		}
 	}
 	return true
 }

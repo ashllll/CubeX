@@ -238,7 +238,7 @@ func CheckLocalRuntimeReadiness(workDir string, listenPort int) ([]deployer.Pref
 	return checks, existing
 }
 
-// VerifyTargetThreeLights 探测目标面板 /api/v1/system/three-light 或 /healthz 并合并主路由联动状态
+// VerifyTargetThreeLights 探测目标面板 /api/health 与 /healthz/dataplane（或回退 /healthz）并合并主路由联动状态
 func VerifyTargetThreeLights(ctx context.Context, panelURL string, hostLinked bool, hostLinkDetail string, client *http.Client) *deployer.ThreeLightReport {
 	if client == nil {
 		client = netutil.NewBoundedHTTPClient(4 * time.Second)
@@ -267,56 +267,115 @@ func VerifyTargetThreeLights(ctx context.Context, panelURL string, hostLinked bo
 		report.AllGreen = report.HostLinkLight.Passed
 		return report
 	}
-	// 优先调用目标 cubexd 的真实三灯探针接口 /api/v1/system/three-light
+	// 优先探测目标 cubexd 真实存在的 /api/health + /healthz/dataplane 端点
 	t0 := time.Now()
 	reqCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
 	defer cancel()
-	if req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/api/v1/system/three-light", nil); err == nil {
+	apiHealthOK := false
+	apiHealthChecked := false
+	apiLat := int64(0)
+	if req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/api/health", nil); err == nil {
 		if resp, doErr := client.Do(req); doErr == nil && resp != nil {
-			defer netutil.DrainAndCloseBody(resp)
-			if resp.StatusCode == http.StatusOK {
-				var payload struct {
-					Domestic struct {
-						OK        bool   `json:"ok"`
-						LatencyMs int64  `json:"latency_ms"`
-						Detail    string `json:"detail"`
-					} `json:"domestic"`
-					Proxy struct {
-						OK        bool   `json:"ok"`
-						LatencyMs int64  `json:"latency_ms"`
-						Detail    string `json:"detail"`
-					} `json:"proxy"`
-					DNS struct {
-						OK        bool   `json:"ok"`
-						LatencyMs int64  `json:"latency_ms"`
-						Detail    string `json:"detail"`
-					} `json:"dns"`
+			apiLat = time.Since(t0).Milliseconds()
+			var payload struct {
+				Healthy *bool  `json:"healthy"`
+				OK      *bool  `json:"ok"`
+				Status  string `json:"status"`
+			}
+			if resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&payload) == nil {
+				apiHealthChecked = true
+				apiHealthOK = (payload.Healthy != nil && *payload.Healthy) ||
+					(payload.OK != nil && *payload.OK) ||
+					strings.EqualFold(payload.Status, "ok")
+			}
+			netutil.DrainAndCloseBody(resp)
+		}
+	}
+	dpChecked := false
+	dpOK := false
+	dpDNSOK := false
+	dpLat := int64(0)
+	dpDetail := "双核引擎状态已同步"
+	dnsDetail := fmt.Sprintf("Fake-IP %s 模块已装载", netenv.DefaultFakeIPCIDR)
+	dpStart := time.Now()
+	if req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/healthz/dataplane", nil); err == nil {
+		if resp, doErr := client.Do(req); doErr == nil && resp != nil {
+			dpLat = time.Since(dpStart).Milliseconds()
+			var dp struct {
+				Healthy         *bool  `json:"healthy"`
+				OK              *bool  `json:"ok"`
+				Status          string `json:"status"`
+				State           string `json:"state"`
+				CoreAlive       *bool  `json:"core_alive"`
+				DNSService      *bool  `json:"dns_service"`
+				DNSSentinel     *bool  `json:"dns_sentinel"`
+				ProbeDurationMs int64  `json:"probe_duration_ms"`
+			}
+			if json.NewDecoder(resp.Body).Decode(&dp) == nil && (dp.Healthy != nil || dp.OK != nil || dp.Status != "" || dp.State != "") {
+				dpChecked = true
+				if dp.ProbeDurationMs > 0 {
+					dpLat = dp.ProbeDurationMs
 				}
-				if json.NewDecoder(resp.Body).Decode(&payload) == nil {
-					report.DomesticLight = deployer.LightProbeItem{
-						Name:      "domestic",
-						Passed:    payload.Domestic.OK,
-						LatencyMs: payload.Domestic.LatencyMs,
-						Detail:    firstNonEmpty(payload.Domestic.Detail, "国内直连探针响应完成"),
-					}
-					report.ProxyLight = deployer.LightProbeItem{
-						Name:      "engine",
-						Passed:    payload.Proxy.OK,
-						LatencyMs: payload.Proxy.LatencyMs,
-						Detail:    firstNonEmpty(payload.Proxy.Detail, "双核引擎状态已同步"),
-					}
-					report.DNSLight = deployer.LightProbeItem{
-						Name:      "dns",
-						Passed:    payload.DNS.OK,
-						LatencyMs: payload.DNS.LatencyMs,
-						Detail:    firstNonEmpty(payload.DNS.Detail, "DNS Fake-IP 解析校验完成"),
-					}
-					// 初次装机尚未导入订阅时，ProxyLight 可能暂未连通外网，此时以控制面在线 + 国内直连 + DNS + 宿主联动判定就绪
-					report.AllGreen = report.DomesticLight.Passed && report.DNSLight.Passed && report.HostLinkLight.Passed
-					return report
+				dpOK = resp.StatusCode == http.StatusOK &&
+					((dp.Healthy != nil && *dp.Healthy) ||
+						(dp.OK != nil && *dp.OK) ||
+						strings.EqualFold(dp.Status, "ok"))
+				if dp.DNSService != nil || dp.DNSSentinel != nil {
+					svcOK := dp.DNSService == nil || *dp.DNSService
+					sentOK := dp.DNSSentinel == nil || *dp.DNSSentinel
+					dpDNSOK = svcOK && sentOK
+				} else {
+					dpDNSOK = dpOK
+				}
+				if dp.CoreAlive != nil && !*dp.CoreAlive {
+					dpDetail = "双核进程尚未就绪"
+				} else if dpOK {
+					dpDetail = fmt.Sprintf("数据面健康 (%s)", firstNonEmpty(dp.State, dp.Status, "ok"))
+				} else {
+					dpDetail = fmt.Sprintf("数据面降级 (%s)", firstNonEmpty(dp.State, dp.Status, "degraded"))
+				}
+				if dpDNSOK {
+					dnsDetail = "DNS 服务与哨兵校验通过"
+				} else {
+					dnsDetail = "DNS 服务或哨兵校验异常"
 				}
 			}
+			netutil.DrainAndCloseBody(resp)
 		}
+	}
+	if apiHealthChecked || dpChecked {
+		domOK := apiHealthOK || dpOK
+		domDetail := "控制面 /api/health 响应正常"
+		if !apiHealthChecked {
+			domDetail = "控制面数据面端点响应正常"
+		} else if !apiHealthOK {
+			domDetail = "控制面 /api/health 报告异常"
+		}
+		if !dpChecked {
+			dpOK = apiHealthOK
+			dpDNSOK = apiHealthOK
+			dpLat = apiLat
+		}
+		report.DomesticLight = deployer.LightProbeItem{
+			Name:      "domestic",
+			Passed:    domOK,
+			LatencyMs: apiLat,
+			Detail:    domDetail,
+		}
+		report.ProxyLight = deployer.LightProbeItem{
+			Name:      "engine",
+			Passed:    dpOK,
+			LatencyMs: dpLat,
+			Detail:    dpDetail,
+		}
+		report.DNSLight = deployer.LightProbeItem{
+			Name:      "dns",
+			Passed:    dpDNSOK,
+			LatencyMs: dpLat,
+			Detail:    dnsDetail,
+		}
+		report.AllGreen = report.DomesticLight.Passed && report.DNSLight.Passed && report.HostLinkLight.Passed
+		return report
 	}
 	// 回退探活 /healthz
 	if req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/healthz", nil); err == nil {

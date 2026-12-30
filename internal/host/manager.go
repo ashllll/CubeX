@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/ssh"
 
@@ -513,32 +515,9 @@ func (m *Manager) getSSHClient(cfg HostConfig) (*ssh.Client, error) {
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         5 * time.Second,
 	}
-	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
+	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	client, err := ssh.Dial("tcp", addr, clientConfig)
 	if err != nil {
-		// Fallback for Macvlan container host communication:
-		// When running inside a container, direct host IP communication may be blocked by macvlan.
-		// Auto-inject container host route via .228 shim, or dial .228 shim directly.
-		parts := strings.Split(cfg.Host, ".")
-		if len(parts) == 4 {
-			shimHost := fmt.Sprintf("%s.%s.%s.228", parts[0], parts[1], parts[2])
-			if shimHost != cfg.Host {
-				// Safety defense: Only test shim route if shimHost is physically reachable (ping/ARP response)
-				if errPing := exec.Command("ping", "-c", "1", "-W", "1", shimHost).Run(); errPing == nil {
-					_ = exec.Command("ip", "route", "replace", cfg.Host+"/32", "via", shimHost, "dev", "eth0").Run()
-					if c2, err2 := ssh.Dial("tcp", addr, clientConfig); err2 == nil {
-						return c2, nil
-					}
-					shimAddr := fmt.Sprintf("%s:%d", shimHost, cfg.Port)
-					if c3, err3 := ssh.Dial("tcp", shimAddr, clientConfig); err3 == nil {
-						return c3, nil
-					}
-					// Always clean up poisoned route immediately if dial failed!
-					_ = exec.Command("ip", "route", "del", cfg.Host+"/32", "via", shimHost, "dev", "eth0").Run()
-					_ = exec.Command("ip", "route", "flush", "cache").Run()
-				}
-			}
-		}
 		return nil, err
 	}
 	return client, nil
@@ -701,7 +680,7 @@ func (m *Manager) ProbeHost() (*HostInfo, error) {
 // GetOutboundIP attempts to discover the local IP of the container/host used to reach target host.
 func (m *Manager) GetOutboundIP(targetHost string) string {
 	if targetHost != "" {
-		conn, err := net.DialTimeout("udp", targetHost+":80", 1*time.Second)
+		conn, err := net.DialTimeout("udp", net.JoinHostPort(targetHost, "80"), 1*time.Second)
 		if err == nil {
 			defer conn.Close()
 			if localAddr, ok := conn.LocalAddr().(*net.UDPAddr); ok && !localAddr.IP.IsLoopback() {
@@ -1317,11 +1296,15 @@ func parseOSRelease(content string) (osName string, platID string) {
 
 // SetDockerRegistryMirror updates /etc/docker/daemon.json on fnOS / Linux host via SSH (or local if accessible).
 func (m *Manager) SetDockerRegistryMirror(mirrorURL string) error {
+	if err := validateDockerRegistryMirrorURL(mirrorURL); err != nil {
+		return err
+	}
 	m.mu.RLock()
 	cfg := m.config
 	m.mu.RUnlock()
+	localShortcut := (cfg.Enabled && strings.TrimSpace(cfg.Host) != "") || m.DetectLocalHostInfo().IsContainer
 	// 1. Try local write if on Linux and /etc/docker is writable
-	if runtime.GOOS == "linux" {
+	if runtime.GOOS == "linux" && !localShortcut {
 		if err := m.writeLocalDockerDaemonJSON(mirrorURL); err == nil {
 			return nil
 		}
@@ -1340,24 +1323,57 @@ func (m *Manager) SetDockerRegistryMirror(mirrorURL string) error {
 		return err
 	}
 	defer session.Close()
-	cmd := fmt.Sprintf(`mkdir -p /etc/docker && python3 -c '
-import json, os
-p = "/etc/docker/daemon.json"
-d = {}
-if os.path.exists(p):
-    try:
-        with open(p) as f: d = json.load(f)
-    except: pass
-mirrors = d.get("registry-mirrors", [])
-if "%s" in mirrors: mirrors.remove("%s")
-mirrors.insert(0, "%s")
-d["registry-mirrors"] = mirrors
-with open(p, "w") as f: json.dump(d, f, indent=2)
-' 2>/dev/null || (which jq >/dev/null && [ -f /etc/docker/daemon.json ] && jq '.["registry-mirrors"] = ["%s"]' /etc/docker/daemon.json > /tmp/d.json && mv /tmp/d.json /etc/docker/daemon.json) || echo '{"registry-mirrors": ["%s"]}' > /etc/docker/daemon.json; (systemctl daemon-reload && systemctl restart docker) 2>/dev/null || true`, mirrorURL, mirrorURL, mirrorURL, mirrorURL, mirrorURL)
+	cmd := buildDockerRegistryMirrorRemoteCmd(mirrorURL)
+	cmd = wrapSudo(cmd, cfg.User, cfg.Password)
 	return session.Run(cmd)
 }
 
+func buildDockerRegistryMirrorRemoteCmd(mirrorURL string) string {
+	quotedMirror := shellSingleQuote(mirrorURL)
+	pyScript := "import json, os, sys\np = \"/etc/docker/daemon.json\"\nm = sys.argv[1]\nd = {}\nif os.path.exists(p):\n    try:\n        with open(p) as f: d = json.load(f)\n    except Exception: pass\nmirrors = [x for x in d.get(\"registry-mirrors\", []) if x != m]\nmirrors.insert(0, m)\nd[\"registry-mirrors\"] = mirrors\nwith open(p, \"w\") as f: json.dump(d, f, indent=2)\n"
+	return fmt.Sprintf(
+		"mkdir -p /etc/docker && (python3 -c %s %s 2>/dev/null || (command -v jq >/dev/null 2>&1 && [ -f /etc/docker/daemon.json ] && _tmp=$(mktemp /etc/docker/daemon.json.XXXXXX) && jq --arg m %s '.[\"registry-mirrors\"] = [$m]' /etc/docker/daemon.json > \"$_tmp\" && chmod 0644 \"$_tmp\" && mv -f \"$_tmp\" /etc/docker/daemon.json) || printf '{\"registry-mirrors\": [\"%%s\"]}\\n' %s > /etc/docker/daemon.json); (systemctl daemon-reload && systemctl restart docker) 2>/dev/null || true",
+		shellSingleQuote(pyScript), quotedMirror, quotedMirror, quotedMirror,
+	)
+}
+
+func validateDockerRegistryMirrorURL(mirrorURL string) error {
+	if mirrorURL == "" {
+		return fmt.Errorf("镜像地址不能为空")
+	}
+	if strings.ContainsAny(mirrorURL, "'\"\\`$") {
+		return fmt.Errorf("镜像地址包含非法字符")
+	}
+	for _, r := range mirrorURL {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return fmt.Errorf("镜像地址包含空白或控制字符")
+		}
+	}
+	u, err := url.Parse(mirrorURL)
+	if err != nil {
+		return fmt.Errorf("镜像地址无效: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("镜像地址必须使用 http 或 https")
+	}
+	if u.Host == "" {
+		return fmt.Errorf("镜像地址缺少主机名")
+	}
+	if u.User != nil {
+		return fmt.Errorf("镜像地址不得包含用户凭据")
+	}
+	return nil
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func (m *Manager) writeLocalDockerDaemonJSON(mirrorURL string) error {
+	if err := validateDockerRegistryMirrorURL(mirrorURL); err != nil {
+		return err
+	}
 	daemonPath := "/etc/docker/daemon.json"
 	_ = os.MkdirAll("/etc/docker", 0755)
 	type daemonConfig struct {
@@ -1392,7 +1408,8 @@ func (m *Manager) GetDockerRegistryMirror() (string, error) {
 	cfg := m.config
 	m.mu.RUnlock()
 	daemonPath := "/etc/docker/daemon.json"
-	if runtime.GOOS == "linux" {
+	localShortcut := (cfg.Enabled && strings.TrimSpace(cfg.Host) != "") || m.DetectLocalHostInfo().IsContainer
+	if runtime.GOOS == "linux" && !localShortcut {
 		if data, err := os.ReadFile(daemonPath); err == nil {
 			type daemonConfig struct {
 				RegistryMirrors []string `json:"registry-mirrors"`
@@ -1435,7 +1452,7 @@ func wrapSudo(cmd, user, password string) string {
 	}
 	safePwd := strings.ReplaceAll(password, "'", `'\''`)
 	safeCmd := strings.ReplaceAll(cmd, "'", `'\''`)
-	return fmt.Sprintf("echo '%s' | sudo -S -p '' sh -c '%s'", safePwd, safeCmd)
+	return fmt.Sprintf("printf '%%s\\n' '%s' | sudo -S -p '' sh -c '%s'", safePwd, safeCmd)
 }
 
 func probeRouterOSWANList(client *http.Client, baseURL, user, password string) []WANInterface {

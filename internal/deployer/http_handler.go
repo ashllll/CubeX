@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/diagnostics"
 	"github.com/zyeyefyass/CubeX/internal/netenv"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 )
 
 // HTTPHandler 封装 `/api/v1/deployer/*` 全套 REST 与 SSE 实时流接口
@@ -61,6 +63,9 @@ func (h *HTTPHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/deployer/jobs/current", h.withAuth(h.handleJobCurrent))
 	mux.HandleFunc("/api/v1/deployer/jobs/rollback", h.withAuth(h.handleJobRollback))
 	mux.HandleFunc("/api/v1/deployer/jobs/stream", h.withAuth(h.handleJobStream))
+	if h.standalone {
+		mux.HandleFunc("/api/v1/doctor/auto-fix", h.withAuth(h.handleDoctorAutoFix))
+	}
 }
 
 func (h *HTTPHandler) isAuthenticated(r *http.Request) bool {
@@ -377,6 +382,35 @@ func (h *HTTPHandler) handleJobStream(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+func (h *HTTPHandler) handleDoctorAutoFix(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "code": 1, "error": "method not allowed"})
+		return
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !netutil.IsTrustedOrigin(origin) && !netutil.IsSameOriginRequest(origin, r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "code": 1, "error": "cross-origin request blocked"})
+		return
+	}
+	var req diagnostics.DoctorAutoFixRequest
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	boot := h.orch.Bootstrap()
+	panelPort := config.DefaultPort
+	if _, pStr, err := net.SplitHostPort(r.Host); err == nil {
+		if p, pErr := strconv.Atoi(strings.TrimSpace(pStr)); pErr == nil && p > 0 && p <= 65535 {
+			panelPort = p
+		}
+	}
+	report := diagnostics.RunDoctorAutoFix(r.Context(), boot.LocalIP, panelPort, boot.StorageLayout.WorkDir, req)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"code": 0,
+		"data": report,
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

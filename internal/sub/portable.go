@@ -117,11 +117,7 @@ func (g *PortableAuthGuard) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := g.filePath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, g.filePath)
+	return config.WriteFileAtomic(g.filePath, data, 0600)
 }
 
 // Snapshot 返回当前随身导出配置副本。

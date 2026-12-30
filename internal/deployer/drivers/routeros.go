@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -123,12 +124,35 @@ func (a *rosManagerAdapter) ProbeSystem(ctx context.Context, hostAddr string, po
 	return arch, ver, hasContainer, deviceModeOK, nil
 }
 
-func (a *rosManagerAdapter) ApplyBypassAndNetwatch(_ context.Context, hostAddr string, port int, user, pass, cubexIP string, enableIPv6 bool) ([]string, error) {
+func (a *rosManagerAdapter) resolveWorkDir(localMode bool) (string, func()) {
+	if localMode {
+		return a.workDir, func() {}
+	}
+	tmpDir, err := os.MkdirTemp("", "cubex-ros-ephemeral-*")
+	if err != nil {
+		return a.workDir, func() {}
+	}
+	return tmpDir, func() { _ = os.RemoveAll(tmpDir) }
+}
+
+type rosControllerWithMode interface {
+	ApplyBypassAndNetwatchScoped(ctx context.Context, localMode bool, hostAddr string, port int, user, pass, cubexIP string, enableIPv6 bool) ([]string, error)
+	RemoveBypassScoped(ctx context.Context, localMode bool, hostAddr string, port int, user, pass, cubexIP, fallbackDNS string) ([]string, error)
+}
+
+func (a *rosManagerAdapter) ApplyBypassAndNetwatch(ctx context.Context, hostAddr string, port int, user, pass, cubexIP string, enableIPv6 bool) ([]string, error) {
+	return a.ApplyBypassAndNetwatchScoped(ctx, false, hostAddr, port, user, pass, cubexIP, enableIPv6)
+}
+
+func (a *rosManagerAdapter) ApplyBypassAndNetwatchScoped(_ context.Context, localMode bool, hostAddr string, port int, user, pass, cubexIP string, enableIPv6 bool) ([]string, error) {
 	validPort, err := host.ValidateHostPortForPlatform("routeros", port)
 	if err != nil {
 		return nil, err
 	}
-	mgr := ros.NewManager(a.workDir)
+	dir, cleanup := a.resolveWorkDir(localMode)
+	defer cleanup()
+	mgr := ros.NewManager(dir)
+	defer mgr.Close()
 	if err := mgr.SaveConfig(map[string]any{
 		"host":     hostAddr,
 		"port":     strconv.Itoa(validPort),
@@ -162,12 +186,19 @@ func (a *rosManagerAdapter) ApplyBypassAndNetwatch(_ context.Context, hostAddr s
 	return logs, nil
 }
 
-func (a *rosManagerAdapter) RemoveBypass(_ context.Context, hostAddr string, port int, user, pass, cubexIP, fallbackDNS string) ([]string, error) {
+func (a *rosManagerAdapter) RemoveBypass(ctx context.Context, hostAddr string, port int, user, pass, cubexIP, fallbackDNS string) ([]string, error) {
+	return a.RemoveBypassScoped(ctx, false, hostAddr, port, user, pass, cubexIP, fallbackDNS)
+}
+
+func (a *rosManagerAdapter) RemoveBypassScoped(_ context.Context, localMode bool, hostAddr string, port int, user, pass, cubexIP, fallbackDNS string) ([]string, error) {
 	validPort, err := host.ValidateHostPortForPlatform("routeros", port)
 	if err != nil {
 		return nil, err
 	}
-	mgr := ros.NewManager(a.workDir)
+	dir, cleanup := a.resolveWorkDir(localMode)
+	defer cleanup()
+	mgr := ros.NewManager(dir)
+	defer mgr.Close()
 	if err := mgr.SaveConfig(map[string]any{
 		"host":     hostAddr,
 		"port":     strconv.Itoa(validPort),
@@ -329,7 +360,13 @@ func (d *RouterOSDriver) Execute(ctx context.Context, spec deployer.TargetSpec, 
 
 	sink.OnPhase(deployer.PhaseLinkingHost, fmt.Sprintf("正在联动 RouterOS (%s) 下发共生路由...", hostAddr))
 	sink.OnStepStart("ros-apply-routing", "原子编排 table cubex、198.18.0.0/15 回指与 Netwatch 看门狗")
-	logs, err := d.rosCtrl.ApplyBypassAndNetwatch(ctx, hostAddr, port, user, spec.Password, cubexIP, spec.EnableIPv6)
+	var logs []string
+	var err error
+	if scoped, ok := d.rosCtrl.(rosControllerWithMode); ok {
+		logs, err = scoped.ApplyBypassAndNetwatchScoped(ctx, spec.LocalMode, hostAddr, port, user, spec.Password, cubexIP, spec.EnableIPv6)
+	} else {
+		logs, err = d.rosCtrl.ApplyBypassAndNetwatch(ctx, hostAddr, port, user, spec.Password, cubexIP, spec.EnableIPv6)
+	}
 	if err != nil {
 		sink.OnStepFailed("ros-apply-routing", err)
 		return receipt, err
@@ -352,12 +389,23 @@ func (d *RouterOSDriver) Rollback(ctx context.Context, spec deployer.TargetSpec,
 	if receipt != nil {
 		hostAddr = firstNonEmpty(receipt.Metadata["ros_host"], hostAddr)
 		cubexIP = firstNonEmpty(receipt.Metadata["cubex_ip"], cubexIP)
+		if rawPort := strings.TrimSpace(receipt.Metadata["ros_port"]); rawPort != "" {
+			if p, err := strconv.Atoi(rawPort); err == nil && p > 0 && p <= 65535 {
+				port = p
+			}
+		}
 	}
 	if hostAddr == "" {
 		return nil
 	}
 	fallbackDNS := strings.Split(config.GlobalRuntimeSpec.FallbackDNS, ",")[0]
-	logs, err := d.rosCtrl.RemoveBypass(ctx, hostAddr, port, user, spec.Password, cubexIP, fallbackDNS)
+	var logs []string
+	var err error
+	if scoped, ok := d.rosCtrl.(rosControllerWithMode); ok {
+		logs, err = scoped.RemoveBypassScoped(ctx, spec.LocalMode, hostAddr, port, user, spec.Password, cubexIP, fallbackDNS)
+	} else {
+		logs, err = d.rosCtrl.RemoveBypass(ctx, hostAddr, port, user, spec.Password, cubexIP, fallbackDNS)
+	}
 	for _, l := range logs {
 		sink.Logf("info", "%s", l)
 	}

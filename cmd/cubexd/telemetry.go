@@ -214,11 +214,17 @@ func (s *Server) recordTrafficSample(coreOutbound, coreInbound int64) (int64, in
 	defer s.trafficMu.Unlock()
 	currentMonth := time.Now().Format("2006-01")
 	if s.trafficMonth != "" && s.trafficMonth != currentMonth {
-		s.saveTrafficStateLocked(false)
-		dataDir := s.dataDir()
-		archiveFile := filepath.Join(dataDir, fmt.Sprintf("traffic_archive_%s.json", s.trafficMonth))
-		stateFile := filepath.Join(dataDir, "traffic_state.json")
-		if b, err := os.ReadFile(stateFile); err == nil {
+		prevState := TrafficMonthState{
+			YearMonth:        s.trafficMonth,
+			OutboundBytes:    s.monthOutboundBytes,
+			InboundBytes:     s.monthInboundBytes,
+			LastCoreOutbound: s.lastCoreOutboundBytes,
+			LastCoreInbound:  s.lastCoreInboundBytes,
+			UpdatedAt:        time.Now(),
+		}
+		if b, err := json.MarshalIndent(prevState, "", "  "); err == nil {
+			archiveFile := filepath.Join(s.dataDir(), fmt.Sprintf("traffic_archive_%s.json", s.trafficMonth))
+			_ = os.MkdirAll(filepath.Dir(archiveFile), 0755)
 			_ = WriteFileAtomic(archiveFile, b, 0644)
 		}
 		s.trafficMonth = currentMonth
@@ -602,6 +608,59 @@ func isUnifiBypassGateway(gatewayIP, rosHost string) bool {
 	return netenv.DetectRouterFingerprintFast(gw).Family == "unifi"
 }
 
+var (
+	probeCIDRCGNAT  = mustParseCIDR("100.64.0.0/10")
+	probeCIDRFakeIP = mustParseCIDR("198.18.0.0/15")
+	probeCIDRULA    = mustParseCIDR("fc00::/7")
+)
+
+func mustParseCIDR(cidr string) *net.IPNet {
+	_, n, err := net.ParseCIDR(cidr)
+	if err != nil {
+		panic(err)
+	}
+	return n
+}
+
+func isBlockedProbeIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	if probeCIDRCGNAT.Contains(ip) || probeCIDRFakeIP.Contains(ip) || probeCIDRULA.Contains(ip) {
+		return true
+	}
+	return false
+}
+
+func newSSRFSafeProbeTransport(timeout time.Duration) *http.Transport {
+	dialer := &net.Dialer{Timeout: timeout}
+	return &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("probe target resolved to no IP addresses")
+			}
+			for _, ipAddr := range ips {
+				if isBlockedProbeIP(ipAddr.IP) {
+					return nil, fmt.Errorf("probe target resolved to blocked IP %s", ipAddr.IP.String())
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+	}
+}
+
 func isSafePublicProbeURL(raw string) (*url.URL, bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u == nil {
@@ -614,10 +673,8 @@ func isSafePublicProbeURL(raw string) (*url.URL, bool) {
 	if host == "" || host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".lan") {
 		return nil, false
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
-			return nil, false
-		}
+	if ip := net.ParseIP(host); ip != nil && isBlockedProbeIP(ip) {
+		return nil, false
 	}
 	return u, true
 }
@@ -625,6 +682,9 @@ func isSafePublicProbeURL(raw string) (*url.URL, bool) {
 func (s *Server) handleSystemLatency(w http.ResponseWriter, r *http.Request) {
 	client := &http.Client{
 		Timeout: 2500 * time.Millisecond,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 	// 若前端传入具体探测站点 (?id=tmdb&url=https://api.themoviedb.org)，按真实链路测量单站点 RTT（零随机伪造）
 	targetID := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("id")))
@@ -635,7 +695,17 @@ func (s *Server) handleSystemLatency(w http.ResponseWriter, r *http.Request) {
 		initialized := ir != nil && (len(ir.Proxies) > 0 || len(ir.Subscriptions) > 0)
 		coreReady := s.engMgr.IsCoreReady()
 		probeClient := client
-		if !isDirectTarget {
+		if isDirectTarget {
+			dTr := newSSRFSafeProbeTransport(2500 * time.Millisecond)
+			defer dTr.CloseIdleConnections()
+			probeClient = &http.Client{
+				Timeout:   2500 * time.Millisecond,
+				Transport: dTr,
+				CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}
+		} else {
 			if !coreReady || !initialized {
 				sendJSON(w, map[string]any{
 					"ok":        false,
@@ -656,6 +726,9 @@ func (s *Server) handleSystemLatency(w http.ResponseWriter, r *http.Request) {
 				probeClient = &http.Client{
 					Timeout:   4500 * time.Millisecond,
 					Transport: pTr,
+					CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+						return http.ErrUseLastResponse
+					},
 				}
 			}
 		}
@@ -1019,11 +1092,14 @@ func (s *Server) SetDeviceMode(ip, mode string) error {
 }
 
 func (s *Server) TriggerSelfHeal() (string, error) {
+	s.subSyncMu.Lock()
 	ir := s.engMgr.GetIR()
 	result := security.AutoRemediateAll(ir)
 	if err := s.applyConfigIR(ir); err != nil {
+		s.subSyncMu.Unlock()
 		return "", err
 	}
+	s.subSyncMu.Unlock()
 	cached := s.hostMgr.GetCachedHostInfo()
 	hostCfg := s.hostMgr.GetConfig()
 	isROS := (cached != nil && cached.PlatformID == "routeros") || hostCfg.PlatformType == "routeros"

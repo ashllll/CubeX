@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,11 +33,31 @@ var (
 	errBlockedLoopbackOrSinkholeDNS = errors.New("host resolved to local loopback or sinkholed address")
 )
 
+var blockedSSRFCIDRs = []*net.IPNet{
+	{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}, // CGNAT 100.64.0.0/10
+	{IP: net.IPv4(198, 18, 0, 0), Mask: net.CIDRMask(15, 32)}, // Fake-IP 198.18.0.0/15
+}
+
+func allowPrivateSubTargets(flag bool) bool {
+	return flag || strings.TrimSpace(os.Getenv("CUBEX_ALLOW_PRIVATE_SUB_TARGETS")) == "1"
+}
+
 func isBlockedSSRFIP(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsPrivate() {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	for _, n := range blockedSSRFCIDRs {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func isLinkLocalSSRFIP(ip net.IP) bool {
@@ -212,6 +233,7 @@ func CreateFastDualStackDialer() func(ctx context.Context, network, addr string)
 }
 
 func createDualStackDialerWithLookup(allowPrivate bool, customLookup func(ctx context.Context, host string) ([]net.IP, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	allowPrivate = allowPrivateSubTargets(allowPrivate)
 	dialer := &net.Dialer{
 		Timeout:       8 * time.Second,
 		KeepAlive:     30 * time.Second,
@@ -310,8 +332,9 @@ func NewFetcher() *Fetcher {
 
 // NewFetcherWithOptions creates a subscription fetcher configured with custom proxy readiness probe, security options and backoff.
 func NewFetcherWithOptions(opts FetchOptions) *Fetcher {
+	allowPrivate := allowPrivateSubTargets(opts.AllowPrivateTargets)
 	tr := &http.Transport{
-		DialContext:     createDualStackDialerWithLookup(opts.AllowPrivateTargets, opts.LookupIP),
+		DialContext:     createDualStackDialerWithLookup(allowPrivate, opts.LookupIP),
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: opts.AllowInsecureTLS},
 	}
 	backoff := opts.UABackoff
@@ -332,7 +355,7 @@ func NewFetcherWithOptions(opts FetchOptions) *Fetcher {
 			if req.URL == nil {
 				return errors.New("invalid redirect URL")
 			}
-			return validateSubscriptionURL(req.URL.String(), opts.AllowPrivateTargets)
+			return validateSubscriptionURL(req.URL.String(), allowPrivate)
 		},
 	}
 	return &Fetcher{
@@ -340,13 +363,14 @@ func NewFetcherWithOptions(opts FetchOptions) *Fetcher {
 		proxyReadyCheck:     readyCheck,
 		uaBackoff:           backoff,
 		allowInsecureTLS:    opts.AllowInsecureTLS,
-		allowPrivateTargets: opts.AllowPrivateTargets,
+		allowPrivateTargets: allowPrivate,
 		lookupIP:            opts.LookupIP,
 	}
 }
 
 // validateSubscriptionURL enforces http/https scheme and blocks loopback/link-local targets by default (SSRF guard).
 func validateSubscriptionURL(rawURL string, allowPrivate bool) error {
+	allowPrivate = allowPrivateSubTargets(allowPrivate)
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
 		return errors.New("empty subscription URL")

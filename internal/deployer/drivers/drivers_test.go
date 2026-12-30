@@ -124,12 +124,14 @@ func TestSuggestIsolatedPrivateSubnet_ZeroOverlapAndZeroHardcode(t *testing.T) {
 }
 
 func TestAllSixDrivers_PreflightPlanExecuteRollbackVerify(t *testing.T) {
-	// 启动本地回环三灯模拟探针服务（127.0.0.1 随机空闲端口，100% 无外网/无代理依赖）
+	// 启动本地回环探针服务（127.0.0.1 随机空闲端口，100% 无外网/无代理依赖）
 	panelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/v1/system/three-light":
-			_, _ = w.Write([]byte(`{"domestic":{"ok":true,"latency_ms":5,"detail":"ok"},"proxy":{"ok":true,"latency_ms":18,"detail":"ok"},"dns":{"ok":true,"latency_ms":2,"detail":"ok"}}`))
+		case "/api/health":
+			_, _ = w.Write([]byte(`{"status":"ok","healthy":true}`))
+		case "/healthz/dataplane":
+			_, _ = w.Write([]byte(`{"status":"ok","state":"healthy","healthy":true,"core_alive":true,"dns_service":true,"dns_sentinel":true,"probe_duration_ms":3}`))
 		default:
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("ok"))
@@ -268,5 +270,82 @@ func TestPVELXCDriver_RefusesExistingCTID(t *testing.T) {
 	}
 	if !hasBlocker {
 		t.Fatalf("expected PVE driver to block overwriting an existing CTID, got %+v", rep.Checks)
+	}
+}
+
+func TestPVELXCDriver_ExecutePropagatesFailure(t *testing.T) {
+	sshMock := &fakeSSH{
+		replyFn: func(cmd string) (string, error) {
+			if strings.Contains(cmd, "pvesh get /cluster/nextid") {
+				return "210", nil
+			}
+			if strings.Contains(cmd, "pct status") {
+				return "FREE", nil
+			}
+			if strings.Contains(cmd, "cubex-install.sh") {
+				if strings.Contains(cmd, "PVE_SCRIPT_DEFERRED") {
+					t.Fatalf("installer command must not swallow errors with PVE_SCRIPT_DEFERRED: %s", cmd)
+				}
+				return "installer failed", errors.New("exit status 1")
+			}
+			return "OK", nil
+		},
+	}
+	drv := NewPVELXCDriver(t.TempDir(), sshMock, nil)
+	_, err := drv.Execute(context.Background(), deployer.TargetSpec{
+		Platform: deployer.PlatformPVELXC,
+		Host:     net.IPv4(127, 0, 0, 1).String(),
+	}, &deployer.DeployPlan{}, noopSink{})
+	if err == nil {
+		t.Fatal("expected Execute to return error when installer fails")
+	}
+}
+
+type capturePortROSCtrl struct {
+	fakeROSCtrl
+	rollbackPort int
+}
+
+func (c *capturePortROSCtrl) RemoveBypass(_ context.Context, _ string, port int, _, _, _, _ string) ([]string, error) {
+	c.rollbackPort = port
+	return []string{"ok"}, nil
+}
+
+func TestRouterOSDriver_RollbackRestoresPortFromReceipt(t *testing.T) {
+	ctrl := &capturePortROSCtrl{}
+	drv := NewRouterOSDriver(t.TempDir(), ctrl, nil)
+	receipt := &deployer.ExecutionReceipt{
+		Platform: deployer.PlatformRouterOS,
+		Metadata: map[string]string{
+			"ros_host": "192.0.2.1",
+			"ros_port": "8443",
+			"cubex_ip": "192.0.2.2",
+		},
+	}
+	if err := drv.Rollback(context.Background(), deployer.TargetSpec{Platform: deployer.PlatformRouterOS}, receipt, noopSink{}); err != nil {
+		t.Fatalf("Rollback failed: %v", err)
+	}
+	if ctrl.rollbackPort != 8443 {
+		t.Fatalf("expected rollback port 8443 from receipt metadata, got %d", ctrl.rollbackPort)
+	}
+}
+
+func TestVerifyTargetThreeLights_DetectsDegradedDataplane(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/health":
+			_, _ = w.Write([]byte(`{"status":"ok","healthy":true}`))
+		case "/healthz/dataplane":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"degraded","state":"degraded","healthy":false,"core_alive":false,"dns_service":false,"dns_sentinel":false}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	rep := VerifyTargetThreeLights(context.Background(), srv.URL, true, "ok", srv.Client())
+	if rep.AllGreen || rep.ProxyLight.Passed || rep.DNSLight.Passed {
+		t.Fatalf("expected degraded dataplane to fail ProxyLight/DNSLight/AllGreen, got %+v", rep)
 	}
 }

@@ -109,7 +109,7 @@ func MatchAIGroupName(groups []schema.StrategyGroup, memberValid func(string) bo
 	fallback := ""
 	for _, cand := range []string{"AI 专线", "AI", "OpenAI"} {
 		for i := range groups {
-			if groups[i].Name != cand {
+			if groups[i].Disabled || groups[i].Name != cand {
 				continue
 			}
 			if fallback == "" {

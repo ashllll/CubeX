@@ -56,8 +56,8 @@ func TestIsTrustedOriginAndSameOriginRequest(t *testing.T) {
 		t.Fatalf("expected Sec-Fetch-Site: cross-site rejected")
 	}
 
-	// Same-origin plain-HTTP custom FQDN rejected from non-loopback LAN peer (DNS rebinding defense),
-	// but accepted from loopback reverse proxy or when opted in via CUBEX_ALLOWED_ORIGINS.
+	// Same-origin plain-HTTP custom FQDN rejected from non-loopback LAN peer AND from plain-HTTP
+	// loopback peer without proxy trust opt-in (browser DNS-rebinding defense).
 	httpLANReq := httptest.NewRequest(http.MethodPost, "/api/v1/config/ir", nil)
 	httpLANReq.RemoteAddr = "192.0.2.50:54321"
 	httpLANReq.Host = "rebind.example.com:2026"
@@ -67,10 +67,26 @@ func TestIsTrustedOriginAndSameOriginRequest(t *testing.T) {
 
 	httpLoopReq := httptest.NewRequest(http.MethodPost, "/api/v1/config/ir", nil)
 	httpLoopReq.RemoteAddr = "127.0.0.1:54321"
-	httpLoopReq.Host = "proxy.example.com:2026"
-	if !IsSameOriginRequest("http://proxy.example.com:2026", httpLoopReq) {
-		t.Fatalf("expected plain-HTTP public FQDN via loopback reverse proxy accepted")
+	httpLoopReq.Host = "rebind.example.com:2026"
+	if IsSameOriginRequest("http://rebind.example.com:2026", httpLoopReq) {
+		t.Fatalf("expected untrusted plain-HTTP public FQDN from loopback peer rejected (DNS rebinding)")
 	}
+
+	// Accepted via loopback reverse proxy when X-Forwarded-Proto: https is set.
+	httpLoopHTTPS := httptest.NewRequest(http.MethodPost, "/api/v1/config/ir", nil)
+	httpLoopHTTPS.RemoteAddr = "127.0.0.1:54321"
+	httpLoopHTTPS.Host = "proxy.example.com:2026"
+	httpLoopHTTPS.Header.Set("X-Forwarded-Proto", "https")
+	if !IsSameOriginRequest("http://proxy.example.com:2026", httpLoopHTTPS) {
+		t.Fatalf("expected plain-HTTP public FQDN via loopback HTTPS reverse proxy accepted")
+	}
+
+	// Accepted via loopback reverse proxy when explicitly opted in with CUBEX_TRUST_LOOPBACK_PROXY=1.
+	t.Setenv("CUBEX_TRUST_LOOPBACK_PROXY", "1")
+	if !IsSameOriginRequest("http://rebind.example.com:2026", httpLoopReq) {
+		t.Fatalf("expected plain-HTTP public FQDN via loopback proxy accepted when CUBEX_TRUST_LOOPBACK_PROXY=1")
+	}
+	t.Setenv("CUBEX_TRUST_LOOPBACK_PROXY", "")
 
 	t.Setenv("CUBEX_ALLOWED_ORIGINS", "http://node.tailnet.ts.net:2026")
 	if !IsTrustedOrigin("http://node.tailnet.ts.net:2026") {

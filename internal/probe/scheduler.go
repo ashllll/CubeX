@@ -6,6 +6,7 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,23 +17,23 @@ import (
 
 // SchedulerConfig defines parameters for closed-loop EWMA route arbitration.
 type SchedulerConfig struct {
-	ClashAPIBase      string          // e.g. "http://127.0.0.1:9090"
+	ClashAPIBase           string          // e.g. "http://localhost:9090"
 	ClashAPISecret         string          // optional Bearer Token
 	ClashAPISecretProvider func() string   // optional dynamic Bearer Token provider
-	ProbeTargetURL    string          // default "https://www.gstatic.com/generate_204"
-	TickInterval      time.Duration   // scheduling cycle, default 12s
-	ProbeTimeout      time.Duration   // per-node probe timeout, default 2500ms
-	MaxConcurrency    int             // maximum concurrent active probes, default 4 (keeps memory ~35MB)
-	HotStandbyCount   int             // T1 hot-standby top candidates count, default 3
-	ColdBatchSize     int             // T2 cold-pool sweep count per tick, default 2
-	SwitchMarginMs    int             // proactive absolute improvement margin, default 25ms
-	SwitchMarginRatio float64         // proactive relative improvement ratio, default 0.18 (18%)
-	SwitchCooldown    time.Duration   // per-group proactive switch cooldown, default 60s
-	ManagedGroups     []string        // explicit groups to manage (empty = auto-detect non-excluded URLTest/Fallback groups only)
-	FallbackGroups    func() []string // names of fallback selectors in the active sing-box IR
-	EscapeCooldown    time.Duration   // cooldown between all-dead region escapes per top-level Selector (default 5m)
-	ReadinessCheck    func() bool     // optional startup readiness gate; skips probing cleanly until true
-	StartupGrace      time.Duration   // grace period suppressing transient startup connection errors (default 30s)
+	ProbeTargetURL         string          // default "https://www.gstatic.com/generate_204"
+	TickInterval           time.Duration   // scheduling cycle, default 12s
+	ProbeTimeout           time.Duration   // per-node probe timeout, default 2500ms
+	MaxConcurrency         int             // maximum concurrent active probes, default 4 (keeps memory ~35MB)
+	HotStandbyCount        int             // T1 hot-standby top candidates count, default 3
+	ColdBatchSize          int             // T2 cold-pool sweep count per tick, default 2
+	SwitchMarginMs         int             // proactive absolute improvement margin, default 25ms
+	SwitchMarginRatio      float64         // proactive relative improvement ratio, default 0.18 (18%)
+	SwitchCooldown         time.Duration   // per-group proactive switch cooldown, default 60s
+	ManagedGroups          []string        // explicit groups to manage (empty = auto-detect non-excluded URLTest/Fallback groups only)
+	FallbackGroups         func() []string // names of fallback selectors in the active sing-box IR
+	EscapeCooldown         time.Duration   // cooldown between all-dead region escapes per top-level Selector (default 5m)
+	ReadinessCheck         func() bool     // optional startup readiness gate; skips probing cleanly until true
+	StartupGrace           time.Duration   // grace period suppressing transient startup connection errors (default 30s)
 }
 
 // SwitchEvent records an audited closed-loop proxy routing transition.
@@ -245,6 +246,12 @@ func (s *EWMAScheduler) runSingleCycle(ctx context.Context) {
 	// Step 1: Collect managed groups and build deduplicated nodes to probe
 	targetGroups := s.filterManagedGroups(proxies)
 	if len(targetGroups) == 0 {
+		for node, result := range fallbackSamples {
+			s.ewma.RecordSample(node, result.delayMs, result.healthy)
+		}
+		if time.Now().UnixNano() >= s.pausedUntil.Load() {
+			s.evaluateAllDeadRegionEscapeFromSnapshot(ctx, proxies)
+		}
 		return
 	}
 	nodesToProbe := make(map[string]struct{}, 16)
@@ -789,6 +796,178 @@ func (s *EWMAScheduler) SetNodePenalizedForTest(nodeName string, until time.Time
 	s.penalizedUntil[nodeName] = until
 }
 
+// selectedLeafNode follows Now pointers through nested policy groups and returns the selected leaf node.
+func (s *EWMAScheduler) selectedLeafNode(name string, proxies map[string]clashProxyItem) string {
+	if name == "" {
+		return ""
+	}
+	visited := make(map[string]struct{}, 4)
+	cur := name
+	for i := 0; i < 16; i++ {
+		if cur == "" {
+			return ""
+		}
+		if _, seen := visited[cur]; seen {
+			return cur
+		}
+		visited[cur] = struct{}{}
+		item, ok := proxies[cur]
+		if !ok || !isPolicyGroupType(item.Type) {
+			return cur
+		}
+		if item.Now == "" {
+			return cur
+		}
+		cur = item.Now
+	}
+	return cur
+}
+
+func (s *EWMAScheduler) selectedLeafOfGroup(g clashProxyItem, proxies map[string]clashProxyItem) string {
+	if g.Now == "" {
+		return ""
+	}
+	return s.selectedLeafNode(g.Now, proxies)
+}
+
+func (s *EWMAScheduler) baseRotationGroups(proxies map[string]clashProxyItem) []clashProxyItem {
+	seen := make(map[string]bool, 8)
+	out := make([]clashProxyItem, 0, 8)
+	add := func(name string, item clashProxyItem) {
+		if name == "" {
+			name = item.Name
+		}
+		if name == "" || seen[name] {
+			return
+		}
+		if item.Name == "" {
+			item.Name = name
+		}
+		seen[name] = true
+		out = append(out, item)
+	}
+	for _, g := range s.filterManagedGroups(proxies) {
+		add(g.Name, g)
+	}
+	fb := s.fallbackGroups(proxies)
+	names := make([]string, 0, len(fb))
+	for name := range fb {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if item, ok := proxies[name]; ok {
+			add(name, item)
+		}
+	}
+	return out
+}
+
+func (s *EWMAScheduler) appendTopLevelSwitchableSelectors(groups []clashProxyItem, proxies map[string]clashProxyItem, deadNodes map[string]bool, includeAll bool) []clashProxyItem {
+	seen := make(map[string]bool, len(groups))
+	for _, g := range groups {
+		seen[g.Name] = true
+	}
+	names := make([]string, 0, 8)
+	for name, item := range proxies {
+		if seen[name] || isExcludedFromEWMA(name) || !isManualSwitchableGroupType(item.Type) || isRegionPolicySubGroupName(name) {
+			continue
+		}
+		if includeAll || deadNodes[s.selectedLeafNode(name, proxies)] {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		item := proxies[name]
+		if item.Name == "" {
+			item.Name = name
+		}
+		groups = append(groups, item)
+	}
+	return groups
+}
+
+func (s *EWMAScheduler) pickRotationTarget(g clashProxyItem, proxies map[string]clashProxyItem, blocked func(string) bool) string {
+	realCandidates := filterRealNodes(g.All, proxies)
+	candidates := append([]string(nil), realCandidates...)
+	if len(realCandidates) <= 1 {
+		for _, cand := range g.All {
+			if cand == "" || cand == g.Name || isBuiltInNode(cand) {
+				continue
+			}
+			item, ok := proxies[cand]
+			if !ok || !isPolicyGroupType(item.Type) {
+				continue
+			}
+			dup := false
+			for _, existing := range candidates {
+				if existing == cand {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				candidates = append(candidates, cand)
+			}
+		}
+	}
+	if s.ewma != nil {
+		for _, cand := range s.ewma.RankNodes(candidates) {
+			if !blocked(cand.NodeName) {
+				return cand.NodeName
+			}
+		}
+	}
+	for _, cand := range candidates {
+		if !blocked(cand) {
+			return cand
+		}
+	}
+	return ""
+}
+
+func (s *EWMAScheduler) isNodeDeadForRotation(nodeName string, proxies map[string]clashProxyItem) bool {
+	if s.ewma != nil {
+		if snap, ok := s.ewma.GetNodeSnapshot(nodeName); ok && snap.ConsecutiveFails > 0 {
+			return true
+		}
+	}
+	healthy, dead := s.isNodeHealthyInSnapshot(nodeName, proxies[nodeName])
+	return dead && !healthy
+}
+
+func (s *EWMAScheduler) rotationCandidateBlocked(cand string, avoid map[string]bool, proxies map[string]clashProxyItem) bool {
+	if avoid[cand] {
+		return true
+	}
+	if s.circuitBreaker != nil && s.circuitBreaker.IsNodeQuarantined(cand) {
+		return true
+	}
+	s.mu.Lock()
+	until, ok := s.penalizedUntil[cand]
+	s.mu.Unlock()
+	if ok && time.Now().Before(until) {
+		return true
+	}
+	leaf := s.selectedLeafNode(cand, proxies)
+	if leaf != cand {
+		if avoid[leaf] {
+			return true
+		}
+		if s.circuitBreaker != nil && s.circuitBreaker.IsNodeQuarantined(leaf) {
+			return true
+		}
+		s.mu.Lock()
+		until, ok = s.penalizedUntil[leaf]
+		s.mu.Unlock()
+		if ok && time.Now().Before(until) {
+			return true
+		}
+	}
+	return false
+}
+
 // PenalizeAndRotateNode penalizes a specific failing node across all managed groups currently selecting it
 // and immediately rotates to the best non-quarantined backup node. If every candidate is under cooldown,
 // it halts rotation cleanly to prevent all-down ping-pong storms.
@@ -806,7 +985,8 @@ func (s *EWMAScheduler) PenalizeAndRotateNode(nodeName, reason string, cooldown 
 		s.logErrorThrottled("被动熔断轮换拉取内核节点快照失败", err)
 		return nil, ""
 	}
-	groups := s.filterManagedGroups(proxies)
+	groups := s.baseRotationGroups(proxies)
+	groups = s.appendTopLevelSwitchableSelectors(groups, proxies, map[string]bool{nodeName: true}, false)
 	if len(groups) == 0 {
 		return nil, ""
 	}
@@ -822,46 +1002,17 @@ func (s *EWMAScheduler) PenalizeAndRotateNode(nodeName, reason string, cooldown 
 		s.ewma.RecordSample(nodeName, 9999, false)
 		s.ewma.RecordSample(nodeName, 9999, false)
 	}
-	isCandidateBlocked := func(cand string) bool {
-		if cand == nodeName {
-			return true
-		}
-		if s.circuitBreaker != nil && s.circuitBreaker.IsNodeQuarantined(cand) {
-			return true
-		}
-		s.mu.Lock()
-		until, ok := s.penalizedUntil[cand]
-		s.mu.Unlock()
-		return ok && time.Now().Before(until)
-	}
+	avoid := map[string]bool{nodeName: true}
 	for _, g := range groups {
 		if !isManualSwitchableGroupType(g.Type) {
 			continue
 		}
-		if g.Now != nodeName || len(g.All) <= 1 {
+		if s.selectedLeafOfGroup(g, proxies) != nodeName || len(g.All) <= 1 {
 			continue
 		}
-		realCandidates := filterRealNodes(g.All, proxies)
-		if len(realCandidates) <= 1 {
-			continue
-		}
-		chosen := ""
-		if s.ewma != nil {
-			for _, cand := range s.ewma.RankNodes(realCandidates) {
-				if !isCandidateBlocked(cand.NodeName) {
-					chosen = cand.NodeName
-					break
-				}
-			}
-		}
-		if chosen == "" {
-			for _, cand := range realCandidates {
-				if !isCandidateBlocked(cand) {
-					chosen = cand
-					break
-				}
-			}
-		}
+		chosen := s.pickRotationTarget(g, proxies, func(cand string) bool {
+			return s.rotationCandidateBlocked(cand, avoid, proxies)
+		})
 		if chosen == "" {
 			// All candidates are quarantined/cooling: stop rotating to prevent ping-pong storm.
 			continue
@@ -890,9 +1041,39 @@ func (s *EWMAScheduler) PenalizeAndRotateActive(reason string) (prevNode, nextNo
 		s.logErrorThrottled("黑洞惩罚轮换拉取内核节点快照失败", err)
 		return "", ""
 	}
-	groups := s.filterManagedGroups(proxies)
-	if len(groups) == 0 {
+	baseGroups := s.baseRotationGroups(proxies)
+	if len(baseGroups) == 0 {
+		baseGroups = s.appendTopLevelSwitchableSelectors(nil, proxies, nil, true)
+	}
+	if len(baseGroups) == 0 {
 		return "", ""
+	}
+	deadNodes := make(map[string]bool)
+	hasSwitchableBase := false
+	for _, g := range baseGroups {
+		if isManualSwitchableGroupType(g.Type) && s.selectedLeafOfGroup(g, proxies) != "" {
+			hasSwitchableBase = true
+			break
+		}
+	}
+	for _, g := range baseGroups {
+		leaf := s.selectedLeafOfGroup(g, proxies)
+		if leaf == "" {
+			continue
+		}
+		if hasSwitchableBase {
+			if isManualSwitchableGroupType(g.Type) {
+				deadNodes[leaf] = true
+			} else if s.isNodeDeadForRotation(leaf, proxies) {
+				deadNodes[leaf] = true
+			}
+		} else {
+			deadNodes[leaf] = true
+		}
+	}
+	groups := baseGroups
+	if hasSwitchableBase || len(deadNodes) > 0 {
+		groups = s.appendTopLevelSwitchableSelectors(groups, proxies, deadNodes, false)
 	}
 	now := time.Now()
 	s.mu.Lock()
@@ -902,61 +1083,43 @@ func (s *EWMAScheduler) PenalizeAndRotateActive(reason string) (prevNode, nextNo
 		if !isManualSwitchableGroupType(g.Type) {
 			continue
 		}
-		if g.Now == "" || len(g.All) <= 1 {
+		currentLeaf := s.selectedLeafOfGroup(g, proxies)
+		if currentLeaf == "" || len(g.All) <= 1 {
 			continue
 		}
-		realCandidates := filterRealNodes(g.All, proxies)
-		if len(realCandidates) <= 1 {
+		if hasSwitchableBase && !deadNodes[currentLeaf] {
 			continue
 		}
-		prevNode = g.Now
+		if prevNode == "" {
+			prevNode = currentLeaf
+		}
 		// Penalize current active node heavily (consecutive fails and high penalty delay)
 		if s.ewma != nil {
-			s.ewma.RecordSample(g.Now, 9999, false)
-			s.ewma.RecordSample(g.Now, 9999, false)
+			s.ewma.RecordSample(currentLeaf, 9999, false)
+			s.ewma.RecordSample(currentLeaf, 9999, false)
 		}
 		// Register 300-second automatic decay cooling window to prevent infinite blacklisting
 		s.mu.Lock()
 		if s.penalizedUntil == nil {
 			s.penalizedUntil = make(map[string]time.Time)
 		}
-		s.penalizedUntil[g.Now] = time.Now().Add(300 * time.Second)
+		s.penalizedUntil[currentLeaf] = time.Now().Add(300 * time.Second)
 		s.mu.Unlock()
-		var ranked []CandidateRank
-		if s.ewma != nil {
-			ranked = s.ewma.RankNodes(realCandidates)
+		avoid := map[string]bool{currentLeaf: true, g.Now: true}
+		chosen := s.pickRotationTarget(g, proxies, func(cand string) bool {
+			return s.rotationCandidateBlocked(cand, avoid, proxies)
+		})
+		if chosen == "" {
+			continue
 		}
-		// 仅在锁内筛选目标节点，锁外执行 HTTP 切换，避免持锁期间发生网络 IO 阻塞
-		s.mu.Lock()
-		for _, cand := range ranked {
-			if cand.NodeName != g.Now {
-				if until, ok := s.penalizedUntil[cand.NodeName]; ok && time.Now().Before(until) {
-					continue // skip candidate in penalty cooling window
-				}
-				nextNode = cand.NodeName
-				break
-			}
+		if err := s.switchClashGroup(ctx, g.Name, chosen); err != nil {
+			s.logErrorThrottled(fmt.Sprintf("黑洞惩罚切换策略组 [%s -> %s] 失败，尝试下一备选", g.Name, chosen), err)
+			// Try other candidates in this group if the first choice was rejected by core.
+			continue
 		}
-		// Fallback to first alternate node if EWMA ranking returned nothing
+		s.recordSwitch(g.Name, currentLeaf, chosen, reason, true, false)
 		if nextNode == "" {
-			for _, cand := range realCandidates {
-				if cand != g.Now {
-					if until, ok := s.penalizedUntil[cand]; ok && time.Now().Before(until) {
-						continue
-					}
-					nextNode = cand
-					break
-				}
-			}
-		}
-		s.mu.Unlock()
-		if nextNode != "" {
-			if err := s.switchClashGroup(ctx, g.Name, nextNode); err != nil {
-				s.logErrorThrottled(fmt.Sprintf("黑洞惩罚切换策略组 [%s -> %s] 失败", g.Name, nextNode), err)
-			} else {
-				s.recordSwitch(g.Name, g.Now, nextNode, reason, true, false)
-			}
-			break
+			nextNode = chosen
 		}
 	}
 	return prevNode, nextNode

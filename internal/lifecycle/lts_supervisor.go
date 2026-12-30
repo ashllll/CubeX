@@ -164,7 +164,7 @@ func (s *LTSDaemonSupervisor) DeterministicShutdown(
 	if drainHAFn != nil {
 		_ = drainHAFn(ctx)
 	}
-	if s.nftActive.Swap(false) {
+	if s.nftActive.Swap(false) || runtime.GOOS == "linux" {
 		_ = dataplane.TeardownAtomicNftRules(ctx)
 	}
 	netenv.SyncFirewallDNSGuardRules(ctx, true)

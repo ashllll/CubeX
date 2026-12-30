@@ -313,7 +313,16 @@ echo "🌟 [CubeX] Listening on 0.0.0.0:${LISTEN_PORT} (Dual-Engine: Mihomo + si
 
 chmod +x /app/bin/* 2>/dev/null || true
 cd /app
-while true; do
+_STOP=0
+_CHILD_PID=""
+_forward_signal() {
+    _STOP=1
+    if [ -n "${_CHILD_PID:-}" ]; then
+        kill -TERM "$_CHILD_PID" 2>/dev/null || true
+    fi
+}
+trap '_forward_signal' TERM INT QUIT
+while [ "$_STOP" -eq 0 ]; do
     # Reap any orphaned proxy core processes and stale Fake-IP routes/conntrack before respawning cubexd
     pkill -x mihomo 2>/dev/null || killall mihomo 2>/dev/null || true
     pkill -x sing-box 2>/dev/null || killall sing-box 2>/dev/null || true
@@ -330,7 +339,15 @@ while true; do
             conntrack -D -s "$_ep_ct" >/dev/null 2>&1 || true
         done
     fi
-    /app/bin/cubexd -dir /app -listen ":${LISTEN_PORT}" "$@" || true
-    echo "🔄 [CubeX] Daemon exited. Respawning in 1 second..."
-    sleep 1
+    /app/bin/cubexd -dir /app -listen ":${LISTEN_PORT}" "$@" &
+    _CHILD_PID=$!
+    _rc=0
+    wait "$_CHILD_PID" || _rc=$?
+    _CHILD_PID=""
+    if [ "$_STOP" -eq 1 ]; then
+        exit 0
+    fi
+    echo "🔄 [CubeX] Daemon exited (rc=${_rc}). Respawning in 1 second..."
+    sleep 1 || true
 done
+exit 0

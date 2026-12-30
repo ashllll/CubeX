@@ -76,15 +76,26 @@ func (m *Manager) ExportDesensitizedBackup(version string) (*BackupData, error) 
 		return nil, err
 	}
 	if len(b.IR) > 0 {
-		masked := desensitizeConfigFile("config.ir.json", b.IR)
+		masked, mErr := desensitizeConfigFile("config.ir.json", b.IR)
+		if mErr != nil {
+			return nil, mErr
+		}
 		b.IR = json.RawMessage(masked)
 		b.State = json.RawMessage(masked)
 	}
 	if len(b.ROSConfig) > 0 {
-		b.ROSConfig = json.RawMessage(desensitizeConfigFile("ros-config.json", b.ROSConfig))
+		masked, mErr := desensitizeConfigFile("ros-config.json", b.ROSConfig)
+		if mErr != nil {
+			return nil, mErr
+		}
+		b.ROSConfig = json.RawMessage(masked)
 	}
 	if len(b.HostConfig) > 0 {
-		b.HostConfig = json.RawMessage(desensitizeConfigFile("host-config.json", b.HostConfig))
+		masked, mErr := desensitizeConfigFile("host-config.json", b.HostConfig)
+		if mErr != nil {
+			return nil, mErr
+		}
+		b.HostConfig = json.RawMessage(masked)
 	}
 	return b, nil
 }

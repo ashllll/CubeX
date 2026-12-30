@@ -179,7 +179,17 @@ with zipfile.ZipFile(zf, "r") as z:
             if m.external_attr > 0: os.chmod(t, (m.external_attr >> 16) & 0o777)
 ' "$_zep_zf" "$_zep_dst" "$_zep_preserve" 2>/dev/null || return 1
     elif command -v unzip >/dev/null 2>&1; then
-        if unzip -Z1 "$_zep_zf" 2>/dev/null | grep -Eq '(^/|\\|(^|/)\.\.(/|$))'; then
+        _zep_names=$(unzip -Z1 "$_zep_zf" 2>/dev/null)
+        _zep_names_rc=$?
+        _zep_modes=$(unzip -Z -l "$_zep_zf" 2>/dev/null)
+        _zep_modes_rc=$?
+        if [ "$_zep_names_rc" -ne 0 ] || [ -z "$_zep_names" ] || [ "$_zep_modes_rc" -ne 0 ] || [ -z "$_zep_modes" ]; then
+            return 1
+        fi
+        if printf '%s\n' "$_zep_names" | grep -Eq '(^/|\\|(^|/)\.\.(/|$))'; then
+            return 1
+        fi
+        if printf '%s\n' "$_zep_modes" | awk 'NR>2 && $1 ~ /^l/ {found=1} END {exit !found}'; then
             return 1
         fi
         if [ "$_zep_preserve" = "1" ]; then

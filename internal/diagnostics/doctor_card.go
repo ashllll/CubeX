@@ -529,28 +529,42 @@ func checkForeignGroupIsDirectWithSecret(ctx context.Context, clashPort int, cla
 		return false
 	}
 	base := config.ResolveClashAPIBase(clashPort)
-	reqCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/proxies/"+url.PathEscape("国外流量"), nil)
-	if err != nil {
-		return false
+	client := &http.Client{Timeout: 900 * time.Millisecond}
+	nowDirectRe := regexp.MustCompile(`"now"\s*:\s*"(?i:DIRECT|REJECT)"`)
+	for _, groupName := range []string{"🌐 国外流量", "国外流量"} {
+		reqCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/proxies/"+url.PathEscape(groupName), nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		if clashSecret != "" {
+			req.Header.Set("Authorization", "Bearer "+clashSecret)
+		}
+		resp, err := client.Do(req)
+		if err != nil || resp == nil {
+			cancel()
+			return false
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			resp.Body.Close()
+			cancel()
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			cancel()
+			return false
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		cancel()
+		if readErr != nil {
+			return false
+		}
+		return nowDirectRe.Match(body)
 	}
-	if clashSecret != "" {
-		req.Header.Set("Authorization", "Bearer "+clashSecret)
-	}
-	resp, err := (&http.Client{Timeout: 900 * time.Millisecond}).Do(req)
-	if err != nil || resp == nil {
-		return false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if err != nil {
-		return false
-	}
-	return regexp.MustCompile(`"now"\s*:\s*"(?i:DIRECT|REJECT)"`).Match(body)
+	return false
 }
 
 func checkDomesticVsProxyConnectivity(ctx context.Context) CheckItemStatus {

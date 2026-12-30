@@ -196,17 +196,15 @@ func (d *PVELXCDriver) Execute(ctx context.Context, spec deployer.TargetSpec, _ 
 	sink.OnStepDone("pve-inject-tun", "cgroups v2 (c 10:200 rwm) 与 /dev/net/tun 配置就绪")
 	sink.SetProgress(55)
 	sink.OnStepStart("pve-install-cubex", fmt.Sprintf("在 PVE 执行 CT %d 全自动创建与 CubeX 注入", ctid))
-	installCmd := fmt.Sprintf("CUBEX_CTID=%d CUBEX_PORT=%d sh /opt/cubex-install.sh --platform=pve --ctid=%d --port=%d --non-interactive 2>&1 || printf 'PVE_SCRIPT_DEFERRED'", ctid, port, ctid, port)
-	out, err := d.ssh.Run(ctx, sshCfg, installCmd)
+	installCmd := fmt.Sprintf("CUBEX_CTID=%d CUBEX_PORT=%d sh /opt/cubex-install.sh --platform=pve --ctid=%d --port=%d --non-interactive 2>&1", ctid, port, ctid, port)
+	_, err := d.ssh.Run(ctx, sshCfg, installCmd)
 	if err != nil {
 		sink.OnStepFailed("pve-install-cubex", err)
 		return receipt, err
 	}
 	receipt.ContainerName = fmt.Sprintf("ct-%d", ctid)
 	receipt.Metadata["ctid"] = strconv.Itoa(ctid)
-	if !strings.Contains(out, "PVE_SCRIPT_DEFERRED") {
-		receipt.Metadata["created_new_ct"] = "true"
-	}
+	receipt.Metadata["created_new_ct"] = "true"
 	sink.OnStepDone("pve-install-cubex", fmt.Sprintf("CT %d 编排指令已完成", ctid))
 	sink.SetProgress(82)
 	if strings.TrimSpace(spec.ContainerIP) != "" {

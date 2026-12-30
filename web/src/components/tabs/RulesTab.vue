@@ -724,7 +724,7 @@
 </template>
 
 <script setup>
-import { inject, ref, computed, onMounted } from 'vue'
+import { inject, ref, computed, onMounted, watch } from 'vue'
 import CbxIcon from '../CbxIcon.vue'
 import { apiFetch } from '../../utils/apiFetch'
 
@@ -829,6 +829,12 @@ async function fetchUserOverrides() {
 
 onMounted(() => {
   if (!app?.needsAuthUnlock) {
+    fetchUserOverrides()
+  }
+})
+
+watch(() => app?.needsAuthUnlock, (locked, prev) => {
+  if (prev && !locked) {
     fetchUserOverrides()
   }
 })

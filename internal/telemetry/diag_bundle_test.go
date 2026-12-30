@@ -45,6 +45,31 @@ func TestRedactSensitiveJSON(t *testing.T) {
 	}
 }
 
+func TestRedactSensitiveJSON_PreservesKeyNamesAndValidJSON(t *testing.T) {
+	raw := []byte(`{
+		"clash_secret": "clash-top-secret",
+		"private-key": "wg-priv-key-val",
+		"preshared-key": "wg-psk-val",
+		"short-id": "abcdef0123456789",
+		"auth-str": "hy-auth-secret",
+		"api-key": "my-api-key",
+		"name": "CleanNode"
+	}`)
+	redacted := RedactSensitiveJSON(raw)
+	var parsed map[string]string
+	if err := json.Unmarshal([]byte(redacted), &parsed); err != nil {
+		t.Fatalf("redacted output must remain valid JSON: %v\noutput: %s", err, redacted)
+	}
+	for _, key := range []string{"clash_secret", "private-key", "preshared-key", "short-id", "auth-str", "api-key"} {
+		if parsed[key] != "***REDACTED***" {
+			t.Errorf("key %q = %q, want ***REDACTED***", key, parsed[key])
+		}
+	}
+	if parsed["name"] != "CleanNode" {
+		t.Errorf("non-sensitive key corrupted: %q", parsed["name"])
+	}
+}
+
 func TestServeDiagnosticBundleGzipStream(t *testing.T) {
 	rec := NewFlightRecorder()
 	rec.Record(CatEngineSwitch, "INFO", "Switch to sing-box", 45)

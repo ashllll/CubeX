@@ -31,6 +31,7 @@ func (a *linuxLinkAdapter) Probe(ctx context.Context, req HostLinkRequest, deps 
 		if err != nil {
 			return nil, info, err
 		}
+		defer client.Close()
 	}
 	info.Connected = true
 	// 0. RouterOS Probing & Telemetry

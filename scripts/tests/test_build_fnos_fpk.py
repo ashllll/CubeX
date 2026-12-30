@@ -51,8 +51,10 @@ class TestBuildFnosFpkManifest(unittest.TestCase):
 
     def test_prepare_and_build_fpk_writes_nonempty_matching_platform(self):
         orig_cwd = os.getcwd()
+        orig_root = fpk_builder.ROOT_DIR
         with tempfile.TemporaryDirectory() as tmpdir:
             try:
+                fpk_builder.ROOT_DIR = tmpdir
                 os.chdir(tmpdir)
                 for arch_name, fnos_arch, fnos_plat in (
                     ("amd64", "x86_64", "x86"),
@@ -74,6 +76,7 @@ class TestBuildFnosFpkManifest(unittest.TestCase):
                     )
                     self.assertEqual(errs, [], f"unexpected audit errors for {arch_name}: {errs}")
             finally:
+                fpk_builder.ROOT_DIR = orig_root
                 os.chdir(orig_cwd)
 
     def test_audit_fnos_fpk_rejects_empty_or_mismatched_platform(self):

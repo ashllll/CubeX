@@ -89,6 +89,7 @@ func TestStaleFlowKiller_KillStalledConnections(t *testing.T) {
 	var mu sync.Mutex
 	deletedIDs := make([]string, 0)
 
+	now := time.Now()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/connections" {
 			resp := clashapi.ConnectionsResponse{
@@ -96,17 +97,32 @@ func TestStaleFlowKiller_KillStalledConnections(t *testing.T) {
 					{
 						ID:     "conn-stalled",
 						Chains: []string{"Proxy", "HK-01"},
-						Upload: 5000, Download: 0, // Stalled!
+						Upload: 5000, Download: 0, Start: now.Add(-30 * time.Second), // Stalled >= 15s!
+					},
+					{
+						ID:     "conn-fresh",
+						Chains: []string{"Proxy", "HK-01"},
+						Upload: 5000, Download: 0, Start: now.Add(-5 * time.Second), // Fresh TLS/TTFT must NOT be killed
+					},
+					{
+						ID:     "conn-zero-start",
+						Chains: []string{"Proxy", "HK-01"},
+						Upload: 5000, Download: 0, // Missing start time must NOT be killed
 					},
 					{
 						ID:     "conn-normal",
 						Chains: []string{"Proxy", "HK-01"},
-						Upload: 5000, Download: 10000, // Normal
+						Upload: 5000, Download: 10000, Start: now.Add(-60 * time.Second), // Normal
 					},
 					{
 						ID:     "conn-direct",
 						Chains: []string{"DIRECT"},
-						Upload: 5000, Download: 0, // Direct should NOT be killed by proxy stall detector
+						Upload: 5000, Download: 0, Start: now.Add(-30 * time.Second), // Direct should NOT be killed
+					},
+					{
+						ID:     "conn-direct-last-ci",
+						Chains: []string{"Group", "direct"},
+						Upload: 5000, Download: 0, Start: now.Add(-30 * time.Second), // Case-insensitive tail DIRECT should NOT be killed
 					},
 				},
 			}

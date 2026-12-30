@@ -15,6 +15,9 @@ jobs:
   docker-build:
     name: Build & Push Multi-Arch Docker Images
     runs-on: ubuntu-latest
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -29,8 +32,6 @@ jobs:
       - name: Log in to Docker Hub (Optional)
         if: env.DOCKERHUB_USERNAME != ''
         uses: docker/login-action@v3
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -69,26 +70,26 @@ jobs:
           SB_VER="${SB_TAG#v}"
 
           echo "Downloading official Mihomo ${MH_VER} binaries (-compatible- amd64 + arm64 + armv7)..."
-          curl -sL "https://github.com/MetaCubeX/mihomo/releases/download/${MH_VER}/mihomo-linux-amd64-compatible-${MH_VER}.gz" | gzip -d > bin/amd64/mihomo
-          curl -sL "https://github.com/MetaCubeX/mihomo/releases/download/${MH_VER}/mihomo-linux-arm64-${MH_VER}.gz" | gzip -d > bin/arm64/mihomo
-          curl -sL "https://github.com/MetaCubeX/mihomo/releases/download/${MH_VER}/mihomo-linux-armv7-${MH_VER}.gz" | gzip -d > bin/armv7/mihomo
+          curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/${MH_VER}/mihomo-linux-amd64-compatible-${MH_VER}.gz" | gzip -d > bin/amd64/mihomo
+          curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/${MH_VER}/mihomo-linux-arm64-${MH_VER}.gz" | gzip -d > bin/arm64/mihomo
+          curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/download/${MH_VER}/mihomo-linux-armv7-${MH_VER}.gz" | gzip -d > bin/armv7/mihomo
           chmod +x bin/amd64/mihomo bin/arm64/mihomo bin/armv7/mihomo
 
           echo "Downloading official static musl sing-box ${SB_TAG} binaries..."
-          curl -sL "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/sing-box-${SB_VER}-linux-amd64-musl.tar.gz" | tar -xz -C /tmp
+          curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/sing-box-${SB_VER}-linux-amd64-musl.tar.gz" | tar -xz -C /tmp
           mv /tmp/sing-box-*/sing-box bin/amd64/sing-box
           rm -rf /tmp/sing-box-*
-          curl -sL "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/sing-box-${SB_VER}-linux-arm64-musl.tar.gz" | tar -xz -C /tmp
+          curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/sing-box-${SB_VER}-linux-arm64-musl.tar.gz" | tar -xz -C /tmp
           mv /tmp/sing-box-*/sing-box bin/arm64/sing-box
           rm -rf /tmp/sing-box-*
-          curl -sL "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/sing-box-${SB_VER}-linux-armv7-musl.tar.gz" | tar -xz -C /tmp
+          curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/${SB_TAG}/sing-box-${SB_VER}-linux-armv7-musl.tar.gz" | tar -xz -C /tmp
           mv /tmp/sing-box-*/sing-box bin/armv7/sing-box
           rm -rf /tmp/sing-box-*
           chmod +x bin/amd64/sing-box bin/arm64/sing-box bin/armv7/sing-box
 
           echo "Downloading GeoIP and GeoSite rulesets..."
-          curl -sLo etc/geosite.dat https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat
-          curl -sLo etc/GeoIP.dat https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat
+          curl -fsSLo etc/geosite.dat https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat
+          curl -fsSLo etc/GeoIP.dat https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat
 
       - name: Build and Push Multi-Arch Docker Image
         uses: docker/build-push-action@v5
@@ -106,17 +107,12 @@ jobs:
 
       - name: Sync Docker Hub Repository Overview
         if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' && startsWith(github.ref, 'refs/tags/')
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           python3 scripts/publish_release.py --sync-dockerhub-only --tag "${GITHUB_REF#refs/tags/}"
 
       - name: Enforce 1-Version Retention on Docker Hub
         if: env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != ''
         env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 scripts/enforce_10_version_retention.py --dockerhub-only

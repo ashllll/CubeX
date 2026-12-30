@@ -253,14 +253,13 @@ func (m *Manager) ResolveName(ip, mac string) string {
 
 // SetPolicy updates or creates a routing policy for an IP or MAC address.
 func (m *Manager) SetPolicy(ip, mac, mode, boundNode string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	ip = strings.TrimSpace(ip)
 	mac = strings.ToUpper(strings.TrimSpace(mac))
 	mode = strings.TrimSpace(mode)
 	if mode == "" {
 		mode = "rule"
 	}
+	m.mu.Lock()
 	if m.store.Policies == nil {
 		m.store.Policies = make(map[string]DevicePolicy)
 	}
@@ -273,22 +272,28 @@ func (m *Manager) SetPolicy(ip, mac, mode, boundNode string) error {
 		m.store.Policies[ip] = policy
 	}
 	if mac != "" {
+		if existing, ok := m.store.Policies[mac]; ok && existing.LastIP != "" && existing.LastIP != "-" && existing.LastIP != ip {
+			delete(m.store.Policies, existing.LastIP)
+		}
 		m.store.Policies[mac] = policy
 	}
-	if err := m.saveStoreLocked(); err != nil {
-		return err
+	saveErr := m.saveStoreLocked()
+	rosMgr := m.rosMgr
+	enable := (mode == "proxy" || mode == "rule" || mode == "node" || mode == "media")
+	aliasName := ""
+	if mac != "" {
+		aliasName = m.store.Aliases[mac]
 	}
-	// Sync to RouterOS cubex-clients if connected
-	if m.rosMgr != nil && ip != "" && ip != "-" {
-		enable := (mode == "proxy" || mode == "rule" || mode == "node" || mode == "media")
-		aliasName := ""
-		if mac != "" {
-			aliasName = m.store.Aliases[mac]
-		}
-		if aliasName == "" {
-			aliasName = m.store.Aliases[ip]
-		}
-		_ = m.rosMgr.SetClientProxy(ip, enable, aliasName)
+	if aliasName == "" {
+		aliasName = m.store.Aliases[ip]
+	}
+	m.mu.Unlock()
+	if saveErr != nil {
+		return saveErr
+	}
+	// Sync to RouterOS cubex-clients if connected (network I/O outside manager lock)
+	if rosMgr != nil && ip != "" && ip != "-" {
+		_ = rosMgr.SetClientProxy(ip, enable, aliasName)
 	}
 	return nil
 }
@@ -452,14 +457,26 @@ func (m *Manager) GetPolicies() map[string]DevicePolicy {
 // GetDevices returns a comprehensive list of LAN devices discovered across all sources.
 func (m *Manager) GetDevices() []Device {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
+	aliases := make(map[string]string, len(m.store.Aliases))
+	for k, v := range m.store.Aliases {
+		aliases[k] = v
+	}
+	policies := make(map[string]DevicePolicy, len(m.store.Policies))
+	for k, v := range m.store.Policies {
+		policies[k] = v
+	}
+	rosMgr := m.rosMgr
+	clashURL := m.clashURL
+	httpClient := m.httpClient
+	secretProvider := m.secretProvider
+	m.mu.RUnlock()
 	deviceMap := make(map[string]*Device) // key: IP
 	macToIP := make(map[string]string)
 	now := time.Now().Unix()
-	rosReachable := m.rosMgr != nil && m.rosMgr.IsConnectedCached()
+	rosReachable := rosMgr != nil && rosMgr.IsConnectedCached()
 	var rosProxiedClients map[string]bool
 	if rosReachable {
-		if proxiedIPs, err := m.rosMgr.GetProxiedClients(); err == nil {
+		if proxiedIPs, err := rosMgr.GetProxiedClients(); err == nil {
 			rosProxiedClients = make(map[string]bool)
 			for _, pIP := range proxiedIPs {
 				rosProxiedClients[pIP] = true
@@ -468,7 +485,7 @@ func (m *Manager) GetDevices() []Device {
 	}
 	// 1. Fetch from RouterOS DHCP server leases (richest info)
 	if rosReachable {
-		if data, err := m.rosMgr.QueryROS("/ip/dhcp-server/lease"); err == nil {
+		if data, err := rosMgr.QueryROS("/ip/dhcp-server/lease"); err == nil {
 			var leases []map[string]any
 			if json.Unmarshal(data, &leases) == nil {
 				for _, l := range leases {
@@ -502,7 +519,7 @@ func (m *Manager) GetDevices() []Device {
 			}
 		}
 		// 2. Fetch from RouterOS ARP table
-		if data, err := m.rosMgr.QueryROS("/ip/arp"); err == nil {
+		if data, err := rosMgr.QueryROS("/ip/arp"); err == nil {
 			var arps []map[string]any
 			if json.Unmarshal(data, &arps) == nil {
 				for _, a := range arps {
@@ -517,6 +534,9 @@ func (m *Manager) GetDevices() []Device {
 					if existing, ok := deviceMap[ip]; ok {
 						if existing.MAC == "" {
 							existing.MAC = macUpper
+							if macUpper != "" {
+								macToIP[macUpper] = ip
+							}
 						}
 						if existing.Interface == "" {
 							existing.Interface = iface
@@ -558,6 +578,7 @@ func (m *Manager) GetDevices() []Device {
 		if existing, ok := deviceMap[ip]; ok {
 			if existing.MAC == "" && macUpper != "" {
 				existing.MAC = macUpper
+				macToIP[macUpper] = ip
 			}
 			if existing.HostName == "" && hc.HostName != "" {
 				existing.HostName = hc.HostName
@@ -608,6 +629,9 @@ func (m *Manager) GetDevices() []Device {
 				if existing, ok := deviceMap[ip]; ok {
 					if existing.MAC == "" {
 						existing.MAC = macUpper
+						if macUpper != "" {
+							macToIP[macUpper] = ip
+						}
 					}
 					if existing.Interface == "" {
 						existing.Interface = iface
@@ -627,17 +651,14 @@ func (m *Manager) GetDevices() []Device {
 		}
 	}
 	// 4. Inject active connections client IPs from Clash
-	req, err := http.NewRequest(http.MethodGet, m.clashURL+"/connections", nil)
+	req, err := http.NewRequest(http.MethodGet, clashURL+"/connections", nil)
 	if err == nil {
-		m.mu.RLock()
-		sp := m.secretProvider
-		m.mu.RUnlock()
-		if sp != nil {
-			if sec := sp(); sec != "" {
+		if secretProvider != nil {
+			if sec := secretProvider(); sec != "" {
 				req.Header.Set("Authorization", "Bearer "+sec)
 			}
 		}
-		if resp, err := m.httpClient.Do(req); err == nil {
+		if resp, err := httpClient.Do(req); err == nil {
 			var connData struct {
 				Connections []struct {
 					Metadata struct {
@@ -680,14 +701,14 @@ func (m *Manager) GetDevices() []Device {
 		d.SubnetLabel = formatDeviceSubnetLabel(ip, d.Interface, localPrefix24)
 		// Priority 1: Check alias by MAC (permanent and authoritative)
 		if d.MAC != "" && d.MAC != "-" {
-			if alias, ok := m.store.Aliases[d.MAC]; ok && alias != "" {
+			if alias, ok := aliases[d.MAC]; ok && alias != "" {
 				d.Name = alias
 				d.IsCustom = true
 			}
 		}
 		// Priority 2: Check alias by IP only if MAC is unknown/missing
 		if !d.IsCustom && (d.MAC == "" || d.MAC == "-") {
-			if alias, ok := m.store.Aliases[ip]; ok && alias != "" {
+			if alias, ok := aliases[ip]; ok && alias != "" {
 				d.Name = alias
 				d.IsCustom = true
 			}
@@ -700,12 +721,17 @@ func (m *Manager) GetDevices() []Device {
 				d.Name = d.IP
 			}
 		}
-		// Populate routing policy
-		if pol, ok := m.store.Policies[ip]; ok {
-			d.Mode = pol.Mode
-			d.BoundNode = pol.BoundNode
-		} else if d.MAC != "" {
-			if pol, ok := m.store.Policies[d.MAC]; ok {
+		// Populate routing policy (MAC policy authoritative over stale IP keys)
+		policyFound := false
+		if d.MAC != "" && d.MAC != "-" {
+			if pol, ok := policies[d.MAC]; ok {
+				d.Mode = pol.Mode
+				d.BoundNode = pol.BoundNode
+				policyFound = true
+			}
+		}
+		if !policyFound {
+			if pol, ok := policies[ip]; ok {
 				d.Mode = pol.Mode
 				d.BoundNode = pol.BoundNode
 			}
@@ -731,7 +757,7 @@ func (m *Manager) GetDevices() []Device {
 		result = append(result, *d)
 	}
 	// Also add any stored aliases/policies that might not be in ARP currently (offline devices)
-	for key, alias := range m.store.Aliases {
+	for key, alias := range aliases {
 		if strings.Contains(key, ":") { // MAC
 			if _, exists := macToIP[key]; !exists {
 				// Check if an offline device with the exact same alias was already added by IP
@@ -754,7 +780,7 @@ func (m *Manager) GetDevices() []Device {
 						LastSeen: 0,
 						Mode:     "rule",
 					}
-					if pol, ok := m.store.Policies[key]; ok {
+					if pol, ok := policies[key]; ok {
 						dev.Mode = pol.Mode
 						dev.BoundNode = pol.BoundNode
 						if dev.IP == "-" && pol.LastIP != "" && pol.LastIP != "-" {
@@ -788,7 +814,7 @@ func (m *Manager) GetDevices() []Device {
 						LastSeen: 0,
 						Mode:     "rule",
 					}
-					if pol, ok := m.store.Policies[key]; ok {
+					if pol, ok := policies[key]; ok {
 						dev.Mode = pol.Mode
 						dev.BoundNode = pol.BoundNode
 						if dev.IP == "-" && pol.LastIP != "" && pol.LastIP != "-" {
@@ -803,16 +829,15 @@ func (m *Manager) GetDevices() []Device {
 		}
 	}
 	// Surface any explicitly persisted device policies that were not yet seen in ARP/leases
-	if len(result) == 0 && len(m.store.Policies) > 0 {
-		for ip, pol := range m.store.Policies {
-			name := ip
+	if len(result) == 0 && len(policies) > 0 {
+		for key, pol := range policies {
+			name := key
 			isCustom := false
-			if alias, ok := m.store.Aliases[ip]; ok && alias != "" {
+			if alias, ok := aliases[key]; ok && alias != "" {
 				name = alias
 				isCustom = true
 			}
-			result = append(result, Device{
-				IP:        ip,
+			dev := Device{
 				Name:      name,
 				HostName:  name,
 				Mode:      pol.Mode,
@@ -823,7 +848,18 @@ func (m *Manager) GetDevices() []Device {
 				LastSeen:  now,
 				IsProxied: pol.Mode == "proxy" || pol.Mode == "rule" || pol.Mode == "node" || pol.Mode == "media",
 				IsMedia:   pol.Mode == "media",
-			})
+			}
+			if strings.Contains(key, ":") {
+				dev.MAC = key
+				dev.IP = "-"
+				if pol.LastIP != "" && pol.LastIP != "-" && !strings.Contains(pol.LastIP, ":") {
+					dev.IP = pol.LastIP
+				}
+			} else {
+				dev.IP = key
+				dev.MAC = "-"
+			}
+			result = append(result, dev)
 		}
 	}
 	// Deterministic ordering prevents UI cards from jumping randomly across refreshes:

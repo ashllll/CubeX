@@ -283,7 +283,7 @@ def evaluate_probe_results(
 
 
 REMOTE_SANDBOX_PROBE_PY = r'''
-import os, re, sys, json, time, shutil, subprocess, urllib.request, urllib.error, concurrent.futures
+import os, re, sys, json, time, shutil, subprocess, urllib.request, urllib.error, concurrent.futures, tempfile
 
 payload = json.loads(sys.stdin.read())
 nodes_to_probe = payload["nodes"]
@@ -293,9 +293,7 @@ config_yaml = os.path.join(etc_dir, "config.yaml")
 base_port = int(payload.get("sandbox_base_port", 23100))
 ctrl_port = int(payload.get("sandbox_ctrl_port", 19995))
 
-WORKDIR = f"/tmp/cubex-safe-reload-probe-{int(time.time())}"
-shutil.rmtree(WORKDIR, ignore_errors=True)
-os.makedirs(WORKDIR, exist_ok=True)
+WORKDIR = tempfile.mkdtemp(prefix="cubex-safe-reload-probe-")
 
 with open(config_yaml) as f:
     raw = f.read()
@@ -541,7 +539,7 @@ print(json.dumps({"ok": len(errors) == 0, "errors": errors, "report": report}, e
 
 
 REMOTE_FAILOVER_DRILL_PY = r'''
-import os, re, sys, json, time, shutil, subprocess, urllib.request, urllib.error
+import os, re, sys, json, time, shutil, subprocess, urllib.request, urllib.error, tempfile
 
 payload = json.loads(sys.stdin.read())
 ir = payload["ir"]
@@ -554,9 +552,7 @@ needed_groups = payload["needed_groups"]
 stage_specs = payload["stages"]
 health_url = payload.get("health_url", "https://www.gstatic.com/generate_204")
 
-WORKDIR = f"/tmp/cubex-safe-reload-failover-{int(time.time())}"
-shutil.rmtree(WORKDIR, ignore_errors=True)
-os.makedirs(WORKDIR, exist_ok=True)
+WORKDIR = tempfile.mkdtemp(prefix="cubex-safe-reload-failover-")
 
 with open(config_yaml) as f:
     raw = f.read()

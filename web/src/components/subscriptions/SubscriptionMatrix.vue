@@ -117,7 +117,7 @@
 </template>
 
 <script setup>
-import { ref, computed, inject, onMounted } from 'vue'
+import { ref, computed, inject, onMounted, watch } from 'vue'
 import { apiFetch } from '../../utils/apiFetch'
 import { normalizeSubQualityReport, resolveSlaDisplayState, computeSlaSummary } from '../../utils/subscriptionSla'
 import CbxIcon from '../CbxIcon.vue'
@@ -159,6 +159,12 @@ const refreshQuality = async () => {
 
 onMounted(() => {
   if (!app?.needsAuthUnlock) {
+    refreshQuality()
+  }
+})
+
+watch(() => app?.needsAuthUnlock, (locked, prev) => {
+  if (prev && !locked) {
     refreshQuality()
   }
 })

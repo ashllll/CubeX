@@ -169,3 +169,58 @@ func TestAtomicInstallerRollbackOnFailure(t *testing.T) {
 		t.Errorf("update failed! content got %q, want %q", string(updated), string(newContent))
 	}
 }
+
+func TestAtomicInstaller_MaxAssetSizeAndRollbackContext(t *testing.T) {
+	tmpDir := t.TempDir()
+	targetFile := filepath.Join(tmpDir, "asset.bin")
+	orig := []byte("ORIG-V1")
+	if err := os.WriteFile(targetFile, orig, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	oversized := []byte("0123456789ABCDEF")
+	srvOver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(oversized)
+	}))
+	defer srvOver.Close()
+
+	installer := NewAtomicInstaller(5 * time.Second)
+	installer.maxAssetSize = 8
+	if err := installer.InstallFile(context.Background(), srvOver.URL, targetFile, "", 0644, nil, nil); err == nil {
+		t.Fatal("expected explicit error when downloaded asset exceeds maxAssetSize")
+	}
+	gotOrig, _ := os.ReadFile(targetFile)
+	if string(gotOrig) != string(orig) {
+		t.Fatalf("target file changed after oversized download: %q", string(gotOrig))
+	}
+
+	// Rollback postReload must run with a non-canceled context even if original ctx was canceled.
+	small := []byte("V2OK")
+	srvOK := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(small)
+	}))
+	defer srvOK.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	var rollbackCtxErr error
+	err := installer.InstallFile(ctx, srvOK.URL, targetFile, "", 0644, nil, func(callCtx context.Context) error {
+		calls++
+		if calls == 1 {
+			cancel()
+			return errors.New("reload failed after cancel")
+		}
+		rollbackCtxErr = callCtx.Err()
+		return nil
+	})
+	if err == nil {
+		t.Fatal("expected error from failed postReload")
+	}
+	if calls != 2 || rollbackCtxErr != nil {
+		t.Fatalf("expected rollback postReload with live context, calls=%d rollbackCtxErr=%v", calls, rollbackCtxErr)
+	}
+	restored, _ := os.ReadFile(targetFile)
+	if string(restored) != string(orig) {
+		t.Fatalf("expected rollback to restore %q, got %q", string(orig), string(restored))
+	}
+}

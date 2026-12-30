@@ -186,6 +186,37 @@ func AlignNodeAirportPrefixes(ir *ConfigIR) {
 	}
 }
 
+// IsProxyNodeDisabled reports whether a proxy node is disabled directly, belongs to a disabled
+// subscription (matching by SubID, or "[sub.Name]" prefix when SubID is empty), or matches any
+// matching subscription's DisabledNodes entry.
+func IsProxyNodeDisabled(p ProxyNode, subs []Subscription) bool {
+	if p.Disabled {
+		return true
+	}
+	if len(subs) == 0 {
+		return false
+	}
+	if p.SubID != "" {
+		for _, sub := range subs {
+			if sub.ID == p.SubID {
+				if !sub.Enabled || sub.ShouldDisableNode(p) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, sub := range subs {
+		if sub.Name != "" && !sub.Enabled && strings.HasPrefix(p.Name, fmt.Sprintf("[%s]", sub.Name)) {
+			return true
+		}
+		if sub.ShouldDisableNode(p) {
+			return true
+		}
+	}
+	return false
+}
+
 // SyncAllStrategyGroups dynamically aligns region clusters (24 groups) and business routing groups.
 func SyncAllStrategyGroups(ir *ConfigIR) {
 	if ir == nil {
@@ -197,32 +228,18 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 	}
 	// 1. Ensure all nodes have airport prefixes
 	AlignNodeAirportPrefixes(ir)
-	// Build map of disabled subscriptions (over-quota subscriptions stay enabled)
-	disabledSubIDs := make(map[string]bool)
+	// Build disabled subscription prefixes for checking previously saved strategy group tags
 	disabledSubPrefixes := make([]string, 0)
 	for _, sub := range ir.Subscriptions {
-		if !sub.Enabled {
-			if sub.ID != "" {
-				disabledSubIDs[sub.ID] = true
-			}
-			if sub.Name != "" {
-				disabledSubPrefixes = append(disabledSubPrefixes, fmt.Sprintf("[%s]", sub.Name))
-			}
+		if !sub.Enabled && sub.Name != "" {
+			disabledSubPrefixes = append(disabledSubPrefixes, fmt.Sprintf("[%s]", sub.Name))
 		}
 	}
 	isProxyDisabled := func(p *ProxyNode) bool {
-		if p.Disabled {
+		if p == nil {
 			return true
 		}
-		if p.SubID != "" && disabledSubIDs[p.SubID] {
-			return true
-		}
-		for _, pfx := range disabledSubPrefixes {
-			if strings.HasPrefix(p.Name, pfx) {
-				return true
-			}
-		}
-		return false
+		return IsProxyNodeDisabled(*p, ir.Subscriptions)
 	}
 	isTagDisabled := func(tag string) bool {
 		for _, pfx := range disabledSubPrefixes {
@@ -231,6 +248,12 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			}
 		}
 		return false
+	}
+	enabledProxies := make([]ProxyNode, 0, len(ir.Proxies))
+	for _, p := range ir.Proxies {
+		if !IsProxyNodeDisabled(p, ir.Subscriptions) {
+			enabledProxies = append(enabledProxies, p)
+		}
 	}
 	// 1. Classify all proxies into regional buckets
 	regionNodes := make(map[string][]string)
@@ -290,7 +313,7 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		overseasExcludes := existingMap["🌐 国外流量"].ExcludeKeywords
 		var overseasAllowed map[string]bool
 		if len(overseasExcludes) > 0 {
-			allowed := FilterNodesByKeywordsWithExclude(ir.Proxies, nil, overseasExcludes, "ALL", "")
+			allowed := FilterNodesByKeywordsWithExclude(enabledProxies, nil, overseasExcludes, "ALL", "")
 			overseasAllowed = make(map[string]bool, len(allowed))
 			for _, name := range allowed {
 				overseasAllowed[name] = true
@@ -362,7 +385,7 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 				continue
 			}
 			if len(g.FilterKeywords) > 0 || len(g.ExcludeKeywords) > 0 || g.FilterRegex != "" {
-				matchedNodes := FilterNodesByKeywordsWithExclude(ir.Proxies, g.FilterKeywords, g.ExcludeKeywords, g.FilterLogic, g.FilterRegex)
+				matchedNodes := FilterNodesByKeywordsWithExclude(enabledProxies, g.FilterKeywords, g.ExcludeKeywords, g.FilterLogic, g.FilterRegex)
 				if len(matchedNodes) > 0 {
 					SortNodeNamesByHealthAndQuality(matchedNodes, ir.Proxies)
 					g.Proxies = matchedNodes
@@ -594,7 +617,7 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			for _, oldName := range []string{"OpenAI & AI", "OpenAI / Claude", "OpenAI", "ChatGPT"} {
 				if eg, ok := existingMap[oldName]; ok {
 					if len(eg.Proxies) > 0 {
-						bizGrp.Proxies = mergeProxiesUnique(candidates, eg.Proxies)
+						bizGrp.Proxies = mergeProxiesFiltered(validCandidateMap, candidates, eg.Proxies)
 					}
 					break
 				}
@@ -628,7 +651,7 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			}
 			// Dynamic multi-keyword filtering (OR / AND / ALL logic + optional ExcludeKeywords)
 			if len(g.FilterKeywords) > 0 || len(g.ExcludeKeywords) > 0 || g.FilterRegex != "" {
-				matchedNodes := FilterNodesByKeywordsWithExclude(ir.Proxies, g.FilterKeywords, g.ExcludeKeywords, g.FilterLogic, g.FilterRegex)
+				matchedNodes := FilterNodesByKeywordsWithExclude(enabledProxies, g.FilterKeywords, g.ExcludeKeywords, g.FilterLogic, g.FilterRegex)
 				if len(matchedNodes) > 0 {
 					SortNodeNamesByHealthAndQuality(matchedNodes, ir.Proxies)
 					g.Proxies = matchedNodes

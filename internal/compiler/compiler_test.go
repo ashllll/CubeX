@@ -470,8 +470,25 @@ func TestDNSRewriteCompilers(t *testing.T) {
 			ID:      "rw_2",
 			Domain:  "nas.lan",
 			Type:    schema.DNSRewriteTypeA,
-			Target:  "10.0.0.100",
+			Target:  "198.51.100.100",
 			Enabled: true,
+		},
+		{
+			ID:      "rw_3",
+			Domain:  "app.lan",
+			Type:    schema.DNSRewriteTypeCNAME,
+			Target:  "nas.lan",
+			Enabled: true,
+		},
+	}
+	ir.Proxies = []schema.ProxyNode{
+		{
+			Name:     "HK-Test",
+			Type:     "ss",
+			Server:   "203.0.113.10",
+			Port:     8388,
+			Cipher:   "aes-128-gcm",
+			Password: "test-password",
 		},
 	}
 
@@ -491,8 +508,11 @@ func TestDNSRewriteCompilers(t *testing.T) {
 	if hosts["services.googleapis.cn"] != "services.googleapis.com" {
 		t.Errorf("Mihomo missing services.googleapis.cn rewrite: got %v", hosts["services.googleapis.cn"])
 	}
-	if hosts["nas.lan"] != "10.0.0.100" {
+	if hosts["nas.lan"] != "198.51.100.100" {
 		t.Errorf("Mihomo missing nas.lan rewrite: got %v", hosts["nas.lan"])
+	}
+	if hosts["app.lan"] != "nas.lan" {
+		t.Errorf("Mihomo missing app.lan CNAME rewrite: got %v", hosts["app.lan"])
 	}
 
 	// 2. Sing-box Verification
@@ -507,7 +527,8 @@ func TestDNSRewriteCompilers(t *testing.T) {
 	dnsSec, _ := singboxMap["dns"].(map[string]any)
 	dnsRules, _ := dnsSec["rules"].([]any)
 
-	foundCNAME := false
+	foundCNAMERoute := false
+	foundLANCNAME := false
 	foundA := false
 	for _, r := range dnsRules {
 		rMap, _ := r.(map[string]any)
@@ -515,17 +536,39 @@ func TestDNSRewriteCompilers(t *testing.T) {
 			ansList, _ := rMap["answer"].([]any)
 			for _, ans := range ansList {
 				ansStr, _ := ans.(string)
-				if strings.Contains(ansStr, "services.googleapis.cn. 300 IN CNAME services.googleapis.com.") {
-					foundCNAME = true
+				if strings.Contains(ansStr, "IN CNAME services.googleapis.com.") {
+					t.Errorf("Sing-box must not emit bare predefined CNAME-only RR: %s", ansStr)
 				}
-				if strings.Contains(ansStr, "nas.lan. 300 IN A 10.0.0.100") {
+				if strings.Contains(ansStr, "nas.lan. 300 IN A 198.51.100.100") {
 					foundA = true
+				}
+			}
+		} else if rMap["server"] == "dns-fakeip" {
+			if doms, ok := rMap["domain"].([]any); ok {
+				for _, d := range doms {
+					if d == "services.googleapis.cn" {
+						foundCNAMERoute = true
+					}
+					if d == "app.lan" {
+						t.Errorf("Sing-box must not hijack LAN CNAME app.lan into dns-fakeip: %+v", rMap)
+					}
+				}
+			}
+		} else if rMap["server"] == "dns-direct" {
+			if doms, ok := rMap["domain"].([]any); ok {
+				for _, d := range doms {
+					if d == "app.lan" {
+						foundLANCNAME = true
+					}
 				}
 			}
 		}
 	}
-	if !foundCNAME {
-		t.Errorf("Sing-box missing CNAME rewrite rule")
+	if !foundCNAMERoute {
+		t.Errorf("Sing-box missing CNAME dns-fakeip route rule for services.googleapis.cn")
+	}
+	if !foundLANCNAME {
+		t.Errorf("Sing-box missing dns-direct route rule for LAN CNAME app.lan")
 	}
 	if !foundA {
 		t.Errorf("Sing-box missing A rewrite rule")

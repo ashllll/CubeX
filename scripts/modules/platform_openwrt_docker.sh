@@ -231,16 +231,14 @@ run_platform_openwrt_docker() {
 
         if [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ] || [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = "1" ]; then
             msg "${YELLOW}   -> 检测到 OpenWrt 开启了 Flow Offloading (加速流表)，注入豁免规则以确保 100% 规则分流...${NC}"
-            mkdir -p /etc/nftables.d 2>/dev/null || true
-            cat << 'NFT_EOF' > /etc/nftables.d/10-cubex-offload-exempt.nft
-chain cubex_flow_exempt {
-    type filter hook forward priority -5; policy accept;
-    ip daddr 198.18.0.0/15 counter return
-    ip saddr 198.18.0.0/15 counter return
-}
+            rm -f /etc/nftables.d/10-cubex-offload-exempt.nft 2>/dev/null || true
+            mkdir -p /usr/share/nftables.d/chain-pre/forward 2>/dev/null || true
+            cat << NFT_EOF > /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft
+iifname { "${LAN_IF}", "macvlan-shim" } ip daddr 198.18.0.0/15 counter accept
+iifname { "${LAN_IF}", "macvlan-shim" } ip saddr 198.18.0.0/15 counter accept
 NFT_EOF
-            nft insert rule inet fw4 forward ip daddr 198.18.0.0/15 counter return 2>/dev/null || true
-            nft insert rule inet fw4 forward ip saddr 198.18.0.0/15 counter return 2>/dev/null || true
+            nft insert rule inet fw4 forward iifname "${LAN_IF}" ip daddr 198.18.0.0/15 counter accept comment "cubex_exempt" 2>/dev/null || true
+            nft insert rule inet fw4 forward iifname "${LAN_IF}" ip saddr 198.18.0.0/15 counter accept comment "cubex_exempt" 2>/dev/null || true
         fi
         /etc/init.d/firewall reload >/dev/null 2>&1 || true
     fi
@@ -325,6 +323,17 @@ RCEOF
     uci set network.cubex_fakeip.gateway="$CUBEX_IP"
     uci commit network
 
+    if [ ! -f "${OW_DATA_DIR}/dhcp_dns.cubex.bak" ]; then
+        mkdir -p "${OW_DATA_DIR}" 2>/dev/null || true
+        _OW_ORIG_REBIND=$(uci -q get dhcp.@dnsmasq[0].rebind_protection 2>/dev/null || true)
+        _OW_ORIG_DNS_SVC=$(uci -q get dhcp.lan.dns_service 2>/dev/null || true)
+        _OW_ORIG_RA_DNS=$(uci -q get dhcp.lan.ra_dns 2>/dev/null || true)
+        [ -n "$_OW_ORIG_REBIND" ] || _OW_ORIG_REBIND="__UNSET__"
+        [ -n "$_OW_ORIG_DNS_SVC" ] || _OW_ORIG_DNS_SVC="__UNSET__"
+        [ -n "$_OW_ORIG_RA_DNS" ] || _OW_ORIG_RA_DNS="__UNSET__"
+        printf '%s\n%s\n%s\n' "$_OW_ORIG_REBIND" "$_OW_ORIG_DNS_SVC" "$_OW_ORIG_RA_DNS" > "${OW_DATA_DIR}/dhcp_dns.cubex.bak" 2>/dev/null || true
+    fi
+
     uci -q delete dhcp.@dnsmasq[0].rebind_domain 2>/dev/null || true
     uci add_list dhcp.@dnsmasq[0].rebind_domain='198.18.0.0/15'
     uci set dhcp.@dnsmasq[0].rebind_protection='0'
@@ -369,8 +378,10 @@ RCEOF
     uci -q delete firewall.cubex_bypass || true
     uci set firewall.cubex_bypass=rule
     uci set firewall.cubex_bypass.name='CubeX-Bypass-Forward'
-    uci set firewall.cubex_bypass.src='*'
+    uci set firewall.cubex_bypass.family='ipv4'
+    uci set firewall.cubex_bypass.src='lan'
     uci set firewall.cubex_bypass.dest='*'
+    uci set firewall.cubex_bypass.dest_ip='198.18.0.0/15'
     uci set firewall.cubex_bypass.proto='all'
     uci set firewall.cubex_bypass.target='ACCEPT'
 
@@ -400,16 +411,14 @@ RCEOF
     uci commit firewall 2>/dev/null || true
 
     if [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ] || [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = "1" ]; then
-        mkdir -p /etc/nftables.d 2>/dev/null || true
-        cat << 'NFT_EOF' > /etc/nftables.d/10-cubex-offload-exempt.nft
-chain cubex_flow_exempt {
-    type filter hook forward priority -5; policy accept;
-    ip daddr 198.18.0.0/15 counter return
-    ip saddr 198.18.0.0/15 counter return
-}
+        rm -f /etc/nftables.d/10-cubex-offload-exempt.nft 2>/dev/null || true
+        mkdir -p /usr/share/nftables.d/chain-pre/forward 2>/dev/null || true
+        cat << NFT_EOF > /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft
+iifname { "${LAN_IF}", "macvlan-shim" } ip daddr 198.18.0.0/15 counter accept
+iifname { "${LAN_IF}", "macvlan-shim" } ip saddr 198.18.0.0/15 counter accept
 NFT_EOF
-        nft insert rule inet fw4 forward ip daddr 198.18.0.0/15 counter return 2>/dev/null || true
-        nft insert rule inet fw4 forward ip saddr 198.18.0.0/15 counter return 2>/dev/null || true
+        nft insert rule inet fw4 forward iifname "${LAN_IF}" ip daddr 198.18.0.0/15 counter accept comment "cubex_exempt" 2>/dev/null || true
+        nft insert rule inet fw4 forward iifname "${LAN_IF}" ip saddr 198.18.0.0/15 counter accept comment "cubex_exempt" 2>/dev/null || true
     fi
     iptables -C FORWARD -d 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -d 198.18.0.0/15 -j ACCEPT 2>/dev/null || true
     iptables -C FORWARD -s 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -s 198.18.0.0/15 -j ACCEPT 2>/dev/null || true
@@ -421,6 +430,8 @@ CUBEX_IP="${CUBEX_IP}"
 CUBEX_PORT="${OW_PORT}"
 BACKUP_DNS="223.5.5.5"
 CONTAINER_NAME="${CONTAINER_NAME}"
+SHIM_IP="${SHIM_IP}"
+ROUTER_IP="${ROUTER_IP}"
 EOF
     cat << 'EOF' >> /usr/bin/cubex-watchdog.sh
 
@@ -457,6 +468,7 @@ while true; do
     [ -z "$_wd_redir" ] && _wd_redir="1"
 
     if [ "$_wd_alive" -eq 1 ]; then
+        docker exec "${CONTAINER_NAME}" ip route replace "${ROUTER_IP}/32" via "${SHIM_IP}" dev eth0 >/dev/null 2>&1 || true
         _need_restore=0
         case "$_wd_route" in
             *"via ${CUBEX_IP}"*) ;;
@@ -595,7 +607,8 @@ if [ -f /etc/rc.local ]; then
 fi
 _NFT_REMOVED=0
 [ -f /etc/nftables.d/10-cubex-offload-exempt.nft ] && _NFT_REMOVED=1
-rm -f /etc/nftables.d/10-cubex-offload-exempt.nft 2>/dev/null || true
+[ -f /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft ] && _NFT_REMOVED=1
+rm -f /etc/nftables.d/10-cubex-offload-exempt.nft /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft 2>/dev/null || true
 if command -v uci >/dev/null 2>&1; then
     _FW_CHG=0
     for _fk in cubex_bypass cubex_fakeip_hairpin cubex_dnat cubex_hairpin cubex_dns_redir_udp cubex_dns_redir_tcp cubex_tproxy; do
@@ -638,6 +651,15 @@ if command -v uci >/dev/null 2>&1; then
     for _opt in $(uci -q get dhcp.lan.dhcp_option 2>/dev/null); do
         case "$_opt" in 6,*) uci -q del_list dhcp.lan.dhcp_option="$_opt" || true ;; esac
     done
+    if [ -f "${OW_DATA_DIR}/dhcp_dns.cubex.bak" ]; then
+        _U_ORIG_REBIND=$(sed -n '1p' "${OW_DATA_DIR}/dhcp_dns.cubex.bak" 2>/dev/null || true)
+        _U_ORIG_DNS_SVC=$(sed -n '2p' "${OW_DATA_DIR}/dhcp_dns.cubex.bak" 2>/dev/null || true)
+        _U_ORIG_RA_DNS=$(sed -n '3p' "${OW_DATA_DIR}/dhcp_dns.cubex.bak" 2>/dev/null || true)
+        case "$_U_ORIG_REBIND" in ''|'__UNSET__') uci -q delete dhcp.@dnsmasq[0].rebind_protection 2>/dev/null || true ;; *) uci set dhcp.@dnsmasq[0].rebind_protection="$_U_ORIG_REBIND" 2>/dev/null || true ;; esac
+        case "$_U_ORIG_DNS_SVC" in ''|'__UNSET__') uci -q delete dhcp.lan.dns_service 2>/dev/null || true ;; *) uci set dhcp.lan.dns_service="$_U_ORIG_DNS_SVC" 2>/dev/null || true ;; esac
+        case "$_U_ORIG_RA_DNS" in ''|'__UNSET__') uci -q delete dhcp.lan.ra_dns 2>/dev/null || true ;; *) uci set dhcp.lan.ra_dns="$_U_ORIG_RA_DNS" 2>/dev/null || true ;; esac
+        rm -f "${OW_DATA_DIR}/dhcp_dns.cubex.bak" 2>/dev/null || true
+    fi
     uci commit dhcp >/dev/null 2>&1 || true
     /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
 fi
@@ -671,7 +693,9 @@ if command -v nft >/dev/null 2>&1; then
     nft delete table inet cubex >/dev/null 2>&1 || true
     nft delete table inet cubex_symbiotic >/dev/null 2>&1 || true
     nft delete chain inet fw4 cubex_flow_exempt 2>/dev/null || true
-    for _nh in $(nft -a list chain inet fw4 forward 2>/dev/null | awk '/198\.18\.0\.0\/15|198\.18\.0\.0\/16|198\.19\.0\.0\/16/ && /return/ {for(i=1;i<=NF;i++) if($i=="handle") print $(i+1)}'); do
+    nft delete chain inet fw4 cubex_dns_fix 2>/dev/null || true
+    nft delete chain inet fw4 cubex_dns_hairpin 2>/dev/null || true
+    for _nh in $(nft -a list chain inet fw4 forward 2>/dev/null | awk '(/198\.18\.0\.0\/15|198\.18\.0\.0\/16|198\.19\.0\.0\/16/ && (/return/ || /accept/)) || /cubex_exempt/ {for(i=1;i<=NF;i++) if($i=="handle") print $(i+1)}'); do
         nft delete rule inet fw4 forward handle "$_nh" 2>/dev/null || true
     done
 fi

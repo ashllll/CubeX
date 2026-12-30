@@ -26,6 +26,7 @@ func (s *Server) handleHADrain(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Mode string `json:"mode"`
 	}
@@ -47,6 +48,7 @@ func (s *Server) handleHADrain(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Mode == "resume" {
 		s.isMaintenance.Store(false)
+		s.syncKernelFastPath(nil)
 		if s.rosMgr != nil {
 			_ = s.rosMgr.NotifyEngineReady(r.Context())
 		}
@@ -157,6 +159,7 @@ func (s *Server) handleUpstreamUpgrade(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ProviderID string `json:"provider_id"`
 	}
@@ -168,7 +171,7 @@ func (s *Server) handleUpstreamUpgrade(w http.ResponseWriter, r *http.Request) {
 	// 代理至 rosMgr 传统升级总线，同时支持四维插件化升级
 	switch req.ProviderID {
 	case "control_plane", "control.cubexd":
-		if s.liveUpgrade != nil {
+		if s.shouldUseLiveUpgradeDirectly() {
 			if err := s.liveUpgrade(); err != nil {
 				sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
 				return
@@ -176,9 +179,7 @@ func (s *Server) handleUpstreamUpgrade(w http.ResponseWriter, r *http.Request) {
 			sendJSON(w, map[string]any{"ok": true, "message": "控制面已交接"})
 			return
 		}
-		msg, err := s.rosMgr.UpgradePanel(true, func() error {
-			return nil
-		})
+		msg, err := s.rosMgr.UpgradePanel(true, s.schedulePanelRestart)
 		if err != nil {
 			sendJSON(w, map[string]any{"ok": false, "rolled_back": false, "error": err.Error()})
 			return

@@ -1,4 +1,4 @@
-import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { apiFetch } from '../../src/utils/apiFetch'
 
 export const PLATFORM_CATALOG = [
@@ -99,6 +99,8 @@ export function useDeployerState() {
     port: 80,
     username: 'admin',
     password: '',
+    ssh_private_key: '',
+    api_token: '',
     install_dir: '',
     listen_port: 2026,
     preferred_engine: 'mihomo',
@@ -165,7 +167,7 @@ export function useDeployerState() {
     targetForm.port = meta.defaultPort
     if (meta.manualOnly) {
       targetForm.local_mode = false
-      targetForm.password = ''
+      clearTargetSecrets()
       preflightReport.value = null
       deployPlan.value = null
       actionError.value = ''
@@ -220,6 +222,12 @@ export function useDeployerState() {
       gateway_ip: String(targetForm.gateway_ip || '').trim(),
       extra_options: extra,
     }
+  }
+
+  function clearTargetSecrets() {
+    targetForm.password = ''
+    targetForm.ssh_private_key = ''
+    targetForm.api_token = ''
   }
 
   async function checkHeartbeat() {
@@ -413,10 +421,6 @@ export function useDeployerState() {
         return false
       }
       activeJob.value = data.job
-      // 凭据即用即焚：作业提交后立即清空浏览器内存态口令/私钥/Token
-      targetForm.password = ''
-      targetForm.ssh_private_key = ''
-      targetForm.api_token = ''
       currentStep.value = 4
       connectJobStream(data.job.job_id)
       return true
@@ -438,6 +442,12 @@ export function useDeployerState() {
         activeJob.value = data.job
         if (data.job.phase === 'completed') {
           currentStep.value = 5
+        }
+        if (['completed', 'failed', 'rolled_back'].includes(data.job.phase)) {
+          closeJobStream()
+        }
+        if (data.job.phase === 'completed' || data.job.phase === 'rolled_back') {
+          clearTargetSecrets()
         }
       }
     } catch (_) {}
@@ -490,6 +500,10 @@ export function useDeployerState() {
           }
           if (ev.type === 'done' && ev.phase === 'completed') {
             currentStep.value = 5
+          }
+          const finalPhase = (ev.payload && ev.payload.phase) || ev.phase
+          if (finalPhase === 'completed' || finalPhase === 'rolled_back') {
+            clearTargetSecrets()
           }
           closeJobStream()
         } else {
@@ -568,6 +582,10 @@ export function useDeployerState() {
         json: { check_ids: Array.isArray(checkIds) ? checkIds : [] },
       })
       const json = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        actionError.value = json?.error || json?.message || `自动修复失败（HTTP ${res.status}）`
+        return false
+      }
       const data = json?.data || null
       if (data) {
         doctorFixReport.value = data
@@ -576,6 +594,7 @@ export function useDeployerState() {
         }
         return true
       }
+      actionError.value = json?.error || json?.message || '自动修复未返回有效结果'
     } catch (_) {
       checkHeartbeat()
     } finally {
@@ -605,14 +624,25 @@ export function useDeployerState() {
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange)
     }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', clearTargetSecrets)
+    }
   })
 
   onUnmounted(() => {
     closeJobStream()
+    clearTargetSecrets()
     if (heartbeatTimer) clearInterval(heartbeatTimer)
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', clearTargetSecrets)
+    }
+  })
+
+  watch(currentStep, (step) => {
+    if (step === 1) clearTargetSecrets()
   })
 
   return {
@@ -650,6 +680,7 @@ export function useDeployerState() {
     runPreflight,
     buildDeployPlan,
     startJob,
+    clearTargetSecrets,
     triggerRollback,
     fetchDoctorReport,
     runDoctorAutoFix,

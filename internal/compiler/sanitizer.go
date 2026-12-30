@@ -178,7 +178,7 @@ func collectPreSanitizeDeviceTargetState(ir *schema.ConfigIR) (bool, map[string]
 	hadOrig := false
 	for _, p := range ir.Proxies {
 		name := strings.TrimSpace(p.Name)
-		if p.Disabled {
+		if schema.IsProxyNodeDisabled(p, ir.Subscriptions) {
 			hadOrig = true
 			if name != "" {
 				disabled[name] = true
@@ -316,10 +316,14 @@ func isAllowedLocalCustomUpstream(p schema.ProxyNode, ir *schema.ConfigIR) bool 
 }
 
 func sanitizeAndDeduplicateNodesWithIR(nodes []schema.ProxyNode, ir *schema.ConfigIR) []schema.ProxyNode {
+	var subs []schema.Subscription
+	if ir != nil {
+		subs = ir.Subscriptions
+	}
 	cleanProxies := make([]schema.ProxyNode, 0, len(nodes))
 	nameSet := make(map[string]bool)
 	for _, p := range nodes {
-		if p.Disabled {
+		if schema.IsProxyNodeDisabled(p, subs) {
 			continue
 		}
 		p.Name = strings.TrimSpace(p.Name)

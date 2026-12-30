@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -103,6 +104,9 @@ func (sm *StateSnapshotManager) CreateSnapshot(version, platform string) (*State
 			}
 		}
 	}
+	if len(snap.IRData) == 0 {
+		return nil, nil, fmt.Errorf("gateway IR configuration is missing or empty: %s", irPath)
+	}
 	// 2. Read Host Config
 	hostPath := filepath.Join(sm.dataDir, "host-config.json")
 	if d, err := os.ReadFile(hostPath); err == nil && len(d) > 0 {
@@ -167,6 +171,24 @@ func (sm *StateSnapshotManager) RestoreSnapshot(rawBytes []byte, reloadFn func()
 	if _, err := DecodeBackupIR(snap.IRData); err != nil {
 		return nil, fmt.Errorf("corrupt or invalid IR payload in snapshot: %w", err)
 	}
+	isNullSidecar := func(raw json.RawMessage) bool {
+		return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+	}
+	if fieldPath, masked := containsMaskedSentinel(snap.IRData); masked {
+		return nil, fmt.Errorf("snapshot IR contains masked credential sentinel at %s", fieldPath)
+	}
+	for label, raw := range map[string]json.RawMessage{
+		"host_config":     snap.HostConfig,
+		"ros_config":      snap.ROSConfig,
+		"device_policies": snap.DevicePolicies,
+	} {
+		if len(raw) == 0 || isNullSidecar(raw) {
+			continue
+		}
+		if fieldPath, masked := containsMaskedSentinel(raw); masked {
+			return nil, fmt.Errorf("snapshot sidecar %s contains masked credential sentinel at %s", label, fieldPath)
+		}
+	}
 	if err := os.MkdirAll(sm.dataDir, 0700); err != nil {
 		return nil, fmt.Errorf("failed to prepare data directory: %w", err)
 	}
@@ -177,19 +199,19 @@ func (sm *StateSnapshotManager) RestoreSnapshot(rawBytes []byte, reloadFn func()
 	entries := []restoreEntry{
 		{path: filepath.Join(sm.dataDir, "config.ir.json"), payload: snap.IRData},
 	}
-	if len(snap.HostConfig) > 0 {
+	if len(snap.HostConfig) > 0 && !isNullSidecar(snap.HostConfig) {
 		entries = append(entries, restoreEntry{path: filepath.Join(sm.dataDir, "host-config.json"), payload: snap.HostConfig})
 	}
-	if len(snap.ROSConfig) > 0 {
+	if len(snap.ROSConfig) > 0 && !isNullSidecar(snap.ROSConfig) {
 		entries = append(entries, restoreEntry{path: filepath.Join(sm.dataDir, "ros-config.json"), payload: snap.ROSConfig})
 	}
-	if len(snap.DevicePolicies) > 0 {
+	if len(snap.DevicePolicies) > 0 && !isNullSidecar(snap.DevicePolicies) {
 		entries = append(entries, restoreEntry{path: filepath.Join(sm.dataDir, "devices.json"), payload: snap.DevicePolicies})
 	}
 	// Capture prior file state for all-or-nothing rollback (including reloadFn failures).
 	type priorFile struct {
-		path   string
-		data   []byte
+		path    string
+		data    []byte
 		existed bool
 	}
 	priors := make([]priorFile, 0, len(entries))

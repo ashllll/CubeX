@@ -175,3 +175,26 @@ func TestMonthlyLedgerMonthRollover(t *testing.T) {
 	}
 }
 
+func TestIsProxyChain_ExcludesDirectAndRejectInGroupChains(t *testing.T) {
+	cases := []struct {
+		chains []string
+		want   bool
+	}{
+		{nil, false},
+		{[]string{"DIRECT"}, false},
+		{[]string{"REJECT"}, false},
+		{[]string{"DIRECT", "🎯 全球直连"}, false},
+		{[]string{"REJECT", "🛑 广告拦截"}, false},
+		{[]string{"🎯 全球直连", "direct"}, false},
+		{[]string{"GLOBAL"}, false},
+		{[]string{"COMPATIBLE"}, false},
+		{[]string{"HK-Edge-01", "🌐 国外流量"}, true},
+		{[]string{"🌐 国外流量", "US-Edge-02"}, true},
+	}
+	for _, tc := range cases {
+		if got := isProxyChain(tc.chains); got != tc.want {
+			t.Errorf("isProxyChain(%v) = %v, want %v", tc.chains, got, tc.want)
+		}
+	}
+}
+

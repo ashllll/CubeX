@@ -322,9 +322,34 @@ func (d *FrontDispatcher) MatchesConfiguredAddrs(dnsAddr, mixedAddr, clashAddr s
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.started && !d.closed &&
-		d.cfgDNSAddr == dnsAddr &&
-		d.cfgMixedAddr == mixedAddr &&
-		d.cfgClashAddr == clashAddr
+		normalizeBindAddr(d.cfgDNSAddr) == normalizeBindAddr(dnsAddr) &&
+		normalizeBindAddr(d.cfgMixedAddr) == normalizeBindAddr(mixedAddr) &&
+		normalizeBindAddr(d.cfgClashAddr) == normalizeBindAddr(clashAddr)
+}
+
+// ConfiguredAddrs returns the configured listen addresses recorded when StartWithAddrs succeeded.
+func (d *FrontDispatcher) ConfiguredAddrs() (dnsAddr, mixedAddr, clashAddr string) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.started || d.closed {
+		return
+	}
+	return d.cfgDNSAddr, d.cfgMixedAddr, d.cfgClashAddr
+}
+
+func normalizeBindAddr(addr string) string {
+	trimmed := strings.TrimSpace(addr)
+	host, port, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	if host == "" || host == "::" {
+		return net.JoinHostPort("::", port)
+	}
+	return net.JoinHostPort(host, port)
 }
 
 // CurrentUpstreams returns the currently configured atomic upstream slot addresses.

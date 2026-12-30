@@ -29,6 +29,8 @@ type ipPerspectiveEntry struct {
 	expiresAt time.Time
 }
 
+const maxIPPerspectiveCacheEntries = 256
+
 var (
 	ipPerspectiveMu    sync.RWMutex
 	ipPerspectiveCache = make(map[string]ipPerspectiveEntry)
@@ -36,6 +38,41 @@ var (
 	overrideReloadMu    sync.Mutex
 	overrideReloadTimer *time.Timer
 )
+
+func stopOverrideReloadTimer() {
+	overrideReloadMu.Lock()
+	if overrideReloadTimer != nil {
+		overrideReloadTimer.Stop()
+		overrideReloadTimer = nil
+	}
+	overrideReloadMu.Unlock()
+}
+
+func setIPPerspectiveCacheEntryLocked(key string, entry ipPerspectiveEntry) {
+	now := time.Now()
+	if len(ipPerspectiveCache) >= maxIPPerspectiveCacheEntries {
+		for k, v := range ipPerspectiveCache {
+			if now.After(v.expiresAt) {
+				delete(ipPerspectiveCache, k)
+			}
+		}
+	}
+	for len(ipPerspectiveCache) >= maxIPPerspectiveCacheEntries {
+		oldestKey := ""
+		var oldestExp time.Time
+		for k, v := range ipPerspectiveCache {
+			if oldestKey == "" || v.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.expiresAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(ipPerspectiveCache, oldestKey)
+	}
+	ipPerspectiveCache[key] = entry
+}
 
 // registerV97Routes registers all CubeX v9.7.0 core upgrade endpoints
 func (s *Server) registerV97Routes(mux *http.ServeMux) {
@@ -67,14 +104,6 @@ func (s *Server) handleProxyTriangleScores(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	targetNode := strings.TrimSpace(r.URL.Query().Get("node"))
-	// Seed latest delay cache into triangle engine if delay is available
-	s.delayCacheMu.RLock()
-	for node, entry := range s.delayCache {
-		if entry.result.Delay > 0 && entry.result.Delay < 9999 {
-			s.triangleEngine.RecordLatency(node, entry.result.Delay)
-		}
-	}
-	s.delayCacheMu.RUnlock()
 	wLat, wJit, wBw := s.triangleEngine.GetWeights()
 	weights := map[string]any{
 		"latency":   int(wLat * 100),
@@ -232,6 +261,7 @@ func (s *Server) handleProxyBurstSpeedtest(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Node string `json:"node"`
 	}
@@ -471,6 +501,7 @@ func (s *Server) handleGroupBandwidthProbe(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Group string `json:"group"`
 		Force bool   `json:"force"`
@@ -792,6 +823,7 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 		sendJSON(w, map[string]any{"ok": false, "error": "user override manager not initialized"})
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Target   string `json:"target"`
 		Outbound string `json:"outbound"` // "PROXIES", "DIRECT", "REJECT", "CLEAR"
@@ -920,11 +952,6 @@ func (s *Server) handleProxyIPPerspective(w http.ResponseWriter, r *http.Request
 		MeanJitterMs:  5,
 	}
 	if s.triangleEngine != nil {
-		s.delayCacheMu.RLock()
-		if entry, ok := s.delayCache[nodeName]; ok && entry.result.Delay > 0 && entry.result.Delay < 9999 {
-			s.triangleEngine.RecordLatency(nodeName, entry.result.Delay)
-		}
-		s.delayCacheMu.RUnlock()
 		stat = s.triangleEngine.GetNodeScore(nodeName)
 	}
 	// Quadrant 2: Bandwidth & Throughput
@@ -1012,12 +1039,12 @@ func (s *Server) handleProxyIPPerspective(w http.ResponseWriter, r *http.Request
 		},
 		"overall_score": stat.TotalScore,
 	}
-	// Cache for 1 hour
+	// Cache for 1 hour (bounded to maxIPPerspectiveCacheEntries)
 	ipPerspectiveMu.Lock()
-	ipPerspectiveCache[nodeName] = ipPerspectiveEntry{
+	setIPPerspectiveCacheEntryLocked(nodeName, ipPerspectiveEntry{
 		data:      result,
 		expiresAt: time.Now().Add(1 * time.Hour),
-	}
+	})
 	ipPerspectiveMu.Unlock()
 	sendJSON(w, result)
 }

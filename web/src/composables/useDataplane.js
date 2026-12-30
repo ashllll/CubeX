@@ -65,6 +65,7 @@ export function useDataplane() {
       })
       if (res.ok || res.status === 503) {
         const data = await res.json()
+        if (!data || data.hidden) return
         snapshot.value = Object.freeze(data)
         lastError.value = null
       }

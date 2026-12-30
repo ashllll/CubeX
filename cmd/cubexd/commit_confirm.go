@@ -76,9 +76,10 @@ type CommitConfirmManager struct {
 	onRollback  func(tx CommitConfirmTx) error
 	healthCheck func() (bool, string)
 	closed      bool
+	restoreOnce sync.Once
 }
 
-// NewCommitConfirmManager 初始化防失联状态机并从 store/data/commit_confirm.json 恢复未决事务
+// NewCommitConfirmManager 初始化防失联状态机；持久化未决事务恢复延迟到 Start() 中执行，避免在 Server 依赖未装配完成前触发回滚
 func NewCommitConfirmManager(workDir string, onRollback func(tx CommitConfirmTx) error, healthCheck func() (bool, string)) *CommitConfirmManager {
 	layout := config.ResolveStorageLayout(workDir)
 	m := &CommitConfirmManager{
@@ -91,8 +92,17 @@ func NewCommitConfirmManager(workDir string, onRollback func(tx CommitConfirmTx)
 	if m.healthCheck == nil {
 		m.healthCheck = defaultCommitHealthCheck
 	}
-	m.restorePersistedState()
 	return m
+}
+
+// Start 幂等恢复持久化的未决事务（须在 Server 全部管理器装配完毕并成为主控后调用）
+func (m *CommitConfirmManager) Start() {
+	if m == nil {
+		return
+	}
+	m.restoreOnce.Do(func() {
+		m.restorePersistedState()
+	})
 }
 
 func defaultCommitHealthCheck() (bool, string) {
@@ -194,6 +204,11 @@ func (m *CommitConfirmManager) Begin(action, undoKind, targetIP string, prevIRJS
 		m.timer.Stop()
 		m.timer = nil
 	}
+	irSnap := append([]byte(nil), prevIRJSON...)
+	if m.tx.State == CommitStatePendingConfirm && len(m.tx.IRSnapshotJSON) > 0 {
+		// Preserve the original confirmed rollback baseline across nested/consecutive pending changes
+		irSnap = append([]byte(nil), m.tx.IRSnapshotJSON...)
+	}
 	m.tx = CommitConfirmTx{
 		TxID:                 txID,
 		Action:               action,
@@ -203,7 +218,7 @@ func (m *CommitConfirmManager) Begin(action, undoKind, targetIP string, prevIRJS
 		TTLSeconds:           int(ttl.Seconds()),
 		UndoKind:             undoKind,
 		TargetIP:             targetIP,
-		IRSnapshotJSON:       append([]byte(nil), prevIRJSON...),
+		IRSnapshotJSON:       irSnap,
 		IptablesSnapshotPath: iptablesSnap,
 		Message:              fmt.Sprintf("已启用 %d 秒防失联保护：如失联或未确认将自动回滚。", int(ttl.Seconds())),
 		UpdatedAt:            now,
@@ -450,6 +465,7 @@ func (s *Server) handleCommitConfirm(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"code": 0, "ok": true, "data": CommitConfirmStatus{State: CommitStateIdle}})
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		TxID string `json:"tx_id"`
 	}
@@ -474,6 +490,7 @@ func (s *Server) handleCommitRollback(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"code": 0, "ok": true, "data": CommitConfirmStatus{State: CommitStateIdle}})
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		TxID   string `json:"tx_id"`
 		Reason string `json:"reason"`
