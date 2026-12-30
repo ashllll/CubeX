@@ -1,6 +1,7 @@
 package security
 
 import (
+	"encoding/base64"
 	"testing"
 
 	"github.com/zyeyefyass/CubeX/internal/schema"
@@ -61,5 +62,84 @@ func TestAutoRemediateAll(t *testing.T) {
 	report := RunSecurityAudit(ir)
 	if report.TotalScore != 100 {
 		t.Errorf("expected 100 score after remediation, got %d", report.TotalScore)
+	}
+}
+
+func makeTestSDNS(proto byte) string {
+	return "sdns://" + base64.RawURLEncoding.EncodeToString([]byte{proto, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00})
+}
+
+func TestIsEncryptedDNSEndpoint(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{"https://dns.example.com/dns-query", true},
+		{"  HTTPS://cloudflare-dns.com/dns-query  ", true},
+		{"tls://dns.example.com:853", true},
+		{"quic://dns.example.com:853", true},
+		{"h3://dns.example.com/dns-query", true},
+		{makeTestSDNS(0x01), true},  // DNSCrypt
+		{makeTestSDNS(0x02), true},  // DoH
+		{makeTestSDNS(0x03), true},  // DoT
+		{makeTestSDNS(0x04), true},  // DoQ
+		{makeTestSDNS(0x05), true},  // ODoH
+		{makeTestSDNS(0x00), false}, // Plain DNS stamp
+		{"sdns://!!!invalid!!!", false},
+		{"tcp://8.8.8.8", false},
+		{"TCP://1.1.1.1:53", false},
+		{"udp://8.8.8.8", false},
+		{"8.8.8.8", false},
+		{"https://", false},
+		{"tls://", false},
+		{"   ", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := isEncryptedDNSEndpoint(tc.raw); got != tc.want {
+			t.Errorf("isEncryptedDNSEndpoint(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestSecurityRadar_RejectsPlaintextTCPAndUDP(t *testing.T) {
+	origTargets := webrtc.DefaultSTUNTags
+	webrtc.DefaultSTUNTags = nil
+	defer func() { webrtc.DefaultSTUNTags = origTargets }()
+
+	ir := schema.NewDefaultIR()
+	ir.Network.IPv6 = false
+	ir.Network.QUICPolicy = "smart"
+	ir.DNS.EnableFakeIP = true
+	ir.DNS.RemoteDNS = []string{"tcp://8.8.8.8"}
+	ir.DNS.FallbackDNS = []string{"tcp://8.8.8.8", "  HTTPS://cloudflare-dns.com/dns-query ", "h3://dns.example.com/dns-query"}
+
+	report := RunSecurityAudit(ir)
+	byID := make(map[string]SecurityTestItem, len(report.Items))
+	for _, item := range report.Items {
+		byID[item.ID] = item
+	}
+	if byID["apple_type65"].Status == StatusPass {
+		t.Fatalf("expected apple_type65 to reject tcp://8.8.8.8, got %+v", byID["apple_type65"])
+	}
+	if byID["ecs_privacy"].Status == StatusPass {
+		t.Fatalf("expected ecs_privacy to reject tcp://8.8.8.8, got %+v", byID["ecs_privacy"])
+	}
+	if byID["dns_fallback"].Status == StatusPass {
+		t.Fatalf("expected dns_fallback to reject tcp://8.8.8.8, got %+v", byID["dns_fallback"])
+	}
+
+	res := AutoRemediateAll(ir)
+	if len(ir.DNS.FallbackDNS) != 2 {
+		t.Fatalf("expected remediation to keep only HTTPS and h3 fallback entries, got %+v", ir.DNS.FallbackDNS)
+	}
+	if res.NewTotalScore == 100 {
+		t.Fatalf("expected score < 100 when RemoteDNS still has tcp://8.8.8.8, got %d", res.NewTotalScore)
+	}
+	post := RunSecurityAudit(ir)
+	for _, item := range post.Items {
+		if item.ID == "dns_fallback" && item.Status != StatusPass {
+			t.Fatalf("expected dns_fallback pass after stripping tcp:// fallback with trimmed HTTPS and h3, got %+v", item)
+		}
 	}
 }

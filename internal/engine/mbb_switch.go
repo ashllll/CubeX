@@ -136,10 +136,11 @@ func (m *Manager) ensureFrontDispatcher(ir *schema.ConfigIR) bool {
 	}
 	// 如果外部端口正被已有旧内核直接占用（例如刚从旧版升级首次热切），先跳过待下次冷启动接管
 	disp := NewFrontDispatcher()
+	dataBindHost := frontDispatcherDataBindHost(ir)
 	clashBindHost := frontDispatcherClashBindHost(ir)
 	if err := disp.StartWithAddrs(
-		fmt.Sprintf("0.0.0.0:%d", dnsPort),
-		fmt.Sprintf("0.0.0.0:%d", mixedPort),
+		fmt.Sprintf("%s:%d", dataBindHost, dnsPort),
+		fmt.Sprintf("%s:%d", dataBindHost, mixedPort),
 		fmt.Sprintf("%s:%d", clashBindHost, clashPort),
 	); err != nil {
 		log.Printf("ℹ️ [MBB] 前置分派器暂未接管外部端口 (%v)，本次自动回退经典热切模式", err)
@@ -152,11 +153,19 @@ func (m *Manager) ensureFrontDispatcher(ir *schema.ConfigIR) bool {
 	return true
 }
 
-func frontDispatcherClashBindHost(ir *schema.ConfigIR) string {
-	if (ir != nil && strings.TrimSpace(ir.Network.ClashSecret) != "") || os.Getenv("CUBEX_LOCAL_CONTROLLER_ONLY") == "1" {
-		return "127.0.0.1"
+func frontDispatcherDataBindHost(ir *schema.ConfigIR) string {
+	if ir != nil && ir.Network.AllowLAN {
+		return "0.0.0.0"
 	}
-	return "0.0.0.0"
+	return "127.0.0.1"
+}
+
+func frontDispatcherClashBindHost(ir *schema.ConfigIR) string {
+	var netCfg schema.NetworkConfig
+	if ir != nil {
+		netCfg = ir.Network
+	}
+	return compiler.ResolveClashControllerBindHost(netCfg, false)
 }
 
 // reapDrainingSlot 在连续重入 (A->B->A) 或停机前彻底回收指定槽位（targetSlot=="" 时回收全部排空槽）

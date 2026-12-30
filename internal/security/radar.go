@@ -1,6 +1,7 @@
 package security
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"time"
@@ -8,6 +9,51 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/schema"
 	"github.com/zyeyefyass/CubeX/internal/webrtc"
 )
+
+// isEncryptedDNSEndpoint reports whether raw specifies an encrypted DNS upstream
+// (DoH, DoT, DoQ, HTTP/3 DoH, or a valid encrypted DNSCrypt/DoH/DoT/DoQ/ODoH sdns:// stamp).
+// Plaintext schemes such as tcp://, udp://, bare IP addresses, and plain sdns:// stamps return false.
+func isEncryptedDNSEndpoint(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	for _, prefix := range []string{"https://", "tls://", "quic://", "h3://"} {
+		if strings.HasPrefix(lower, prefix) {
+			return len(trimmed) > len(prefix)
+		}
+	}
+	if strings.HasPrefix(lower, "sdns://") {
+		payload := strings.TrimRight(trimmed[len("sdns://"):], "=")
+		decoded, err := base64.RawURLEncoding.DecodeString(payload)
+		if err != nil || len(decoded) == 0 {
+			return false
+		}
+		// DNSCrypt stamp byte 0: 0x00 is plain DNS; 0x01 DNSCrypt, 0x02 DoH, 0x03 DoT, 0x04 DoQ, 0x05 ODoH.
+		switch decoded[0] {
+		case 0x01, 0x02, 0x03, 0x04, 0x05:
+			return true
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func countRemoteDNSEndpoints(endpoints []string) (encrypted, plain int) {
+	for _, raw := range endpoints {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		if isEncryptedDNSEndpoint(raw) {
+			encrypted++
+		} else {
+			plain++
+		}
+	}
+	return encrypted, plain
+}
 
 // RunSecurityAudit executes hardcore multi-vector security, anti-leak and privacy probes.
 func RunSecurityAudit(ir *schema.ConfigIR) *SecurityAuditReport {
@@ -123,19 +169,7 @@ func auditType65(ir *schema.ConfigIR, engine string, ts string) (SecurityTestIte
 	logs := []string{
 		fmt.Sprintf("[%s] [AUDIT-2] 正在校验 Apple Type 65 (HTTPS/SVCB) 阻断配置 (RFC 9460)...", ts),
 	}
-	encryptedDNS, plainDNS := 0, 0
-	for _, dnsStr := range ir.DNS.RemoteDNS {
-		s := strings.ToLower(strings.TrimSpace(dnsStr))
-		if s == "" {
-			continue
-		}
-		if strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "tls://") ||
-			strings.HasPrefix(s, "quic://") || strings.HasPrefix(s, "h3://") || strings.HasPrefix(s, "tcp://") {
-			encryptedDNS++
-		} else {
-			plainDNS++
-		}
-	}
+	encryptedDNS, plainDNS := countRemoteDNSEndpoints(ir.DNS.RemoteDNS)
 	type65Shielded := ir.DNS.EnableFakeIP && encryptedDNS > 0 && plainDNS == 0
 	if type65Shielded {
 		logs = append(logs, fmt.Sprintf("[%s] ↳ 配置校验: Fake-IP 已启用，RemoteDNS 加密端点 %d 个、明文 0 个；编译器对 HTTPS/SVCB 查询下发阻断/disable-qtype-65 [PASS]", ts, encryptedDNS))
@@ -225,19 +259,7 @@ func auditWebRTC(ir *schema.ConfigIR, ts string) (SecurityTestItem, []string) {
 
 // 4. EDNS0 Client Subnet (ECS) 真实客户端子网剥离
 func auditECS(ir *schema.ConfigIR, ts string) (SecurityTestItem, []string) {
-	encryptedDNS, plainDNS := 0, 0
-	for _, dnsStr := range ir.DNS.RemoteDNS {
-		v := strings.ToLower(strings.TrimSpace(dnsStr))
-		if v == "" {
-			continue
-		}
-		if strings.HasPrefix(v, "https://") || strings.HasPrefix(v, "tls://") ||
-			strings.HasPrefix(v, "quic://") || strings.HasPrefix(v, "h3://") || strings.HasPrefix(v, "tcp://") {
-			encryptedDNS++
-		} else {
-			plainDNS++
-		}
-	}
+	encryptedDNS, plainDNS := countRemoteDNSEndpoints(ir.DNS.RemoteDNS)
 	logs := []string{
 		fmt.Sprintf("[%s] [AUDIT-4] 正在校验 EDNS0 Client Subnet (ECS) 远程 DNS 传输配置 (RFC 7871)...", ts),
 	}
@@ -278,7 +300,7 @@ func auditDNSFallback(ir *schema.ConfigIR, ts string) (SecurityTestItem, []strin
 	}
 	hasPlaintextFallback := false
 	for _, fb := range ir.DNS.FallbackDNS {
-		if !strings.HasPrefix(fb, "https://") && !strings.HasPrefix(fb, "tls://") && !strings.HasPrefix(fb, "quic://") {
+		if !isEncryptedDNSEndpoint(fb) {
 			hasPlaintextFallback = true
 			break
 		}

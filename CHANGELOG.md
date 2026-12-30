@@ -5,6 +5,9 @@
 ---
 
 ## [Unreleased]
+### 安全加固：前置分派器限流超时、控制器回环默认绑定与 DNS 加密校验收紧（2026-12-30）
+* 收敛 `FrontDispatcher` 并发与生命周期边界（每监听器 TCP 上限、握手/空闲/半关闭超时、`Accept`/`ReadFromUDP` 指数退避、有界 UDP 工作池及 `connsMu`/`stopCh` 无竞态关闭），统一双核与 MBB 数据面按 `AllowLAN` 绑定、Clash 控制器默认强制 `127.0.0.1`（仅显式 `CUBEX_EXPOSE_CONTROLLER_LAN=1` 且启用 `AllowLAN` 与非空密钥时放开 LAN），并通过共享 `isEncryptedDNSEndpoint` 修复安全雷达与自愈对明文 `tcp://`/`udp://` 及明文 `sdns://` 印章的误判。
+
 ### CI 修复：同步 `70668b0` 安装脚本安全加固至源模块（2026-12-30）
 * 将提交 `70668b0` 对 `install.sh` 与 `scripts/install.sh` 的 3 处安全加固（`cubex_fetch_expected_sha256`、`cubex_extract_native_into_store`、`UNPACK_TMP`）无损回写至源模板 `scripts/modules/common.sh` 与 `scripts/modules/platform_pve_host.sh`，恢复 `scripts/build_installers.py --check` 一致性（生成产物相对 `70668b0` 零 diff）。
 

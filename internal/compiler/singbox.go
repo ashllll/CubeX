@@ -702,7 +702,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 	}
 	listenBind := "0.0.0.0"
-	if slotActive || portableActive {
+	if slotActive || portableActive || !net.AllowLAN {
 		listenBind = "127.0.0.1"
 	}
 	inbounds = append(inbounds,
@@ -2263,11 +2263,8 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		cfg["route"] = routeObj
 		clashDefaultMode := string(schema.ModeDirect)
 		memProf := ResolveMemoryTierProfile()
-		clashCtrlHost := "0.0.0.0"
+		clashCtrlHost := ResolveClashControllerBindHost(net, slotActive)
 		cacheDBPath := memProf.SingboxCacheDBPath
-		if slotActive || strings.TrimSpace(net.ClashSecret) != "" || os.Getenv("CUBEX_LOCAL_CONTROLLER_ONLY") == "1" {
-			clashCtrlHost = "127.0.0.1"
-		}
 		if slotActive {
 			cacheDBPath = slotIsolatedCacheDBPath(cacheDBPath, slot)
 		} else if portableActive {
@@ -2343,11 +2340,8 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	cfg["route"] = routeObj
 	// 5. Experimental Clash API & Cache DB (闪存延寿：>256MB 优先迁入 /run/cubex/cache；<=256MB 关闭 store_fakeip)
 	memProf := ResolveMemoryTierProfile()
-	clashCtrlHost := "0.0.0.0"
+	clashCtrlHost := ResolveClashControllerBindHost(net, slotActive)
 	cacheDBPath := memProf.SingboxCacheDBPath
-	if slotActive || strings.TrimSpace(net.ClashSecret) != "" || os.Getenv("CUBEX_LOCAL_CONTROLLER_ONLY") == "1" {
-		clashCtrlHost = "127.0.0.1"
-	}
 	if slotActive {
 		cacheDBPath = slotIsolatedCacheDBPath(cacheDBPath, slot)
 	} else if portableActive {

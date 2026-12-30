@@ -55,30 +55,17 @@ func AutoRemediateAll(ir *schema.ConfigIR) *RemediateResult {
 	}
 	// 4. EDNS0 Client Subnet (ECS) status: there is no explicit IR field to write,
 	// so do not claim to have stripped ECS at the client; keep remote DNS encrypted.
-	ecsEncrypted := 0
-	ecsPlain := 0
-	for _, dnsStr := range ir.DNS.RemoteDNS {
-		s := strings.ToLower(strings.TrimSpace(dnsStr))
-		if s == "" {
-			continue
-		}
-		if strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "tls://") ||
-			strings.HasPrefix(s, "quic://") || strings.HasPrefix(s, "h3://") || strings.HasPrefix(s, "tcp://") {
-			ecsEncrypted++
-		} else {
-			ecsPlain++
-		}
-	}
+	ecsEncrypted, ecsPlain := countRemoteDNSEndpoints(ir.DNS.RemoteDNS)
 	if ecsEncrypted > 0 && ecsPlain == 0 {
 		remediatedItems = append(remediatedItems, "EDNS0 ECS: 远程 DNS 已全部为加密端点；无显式 ECS 剥离配置可写入，上游 ECS 行为未在本次验证")
 	} else {
 		remediatedItems = append(remediatedItems, "EDNS0 ECS: 仍存在明文或不完整远程 DNS 配置，无法确认 ECS 隐私保护")
 	}
 	// 5. DNS 0-Plaintext Fallback Fuse Hardening
-	cleanFallback := make([]string, 0)
+	cleanFallback := make([]string, 0, len(ir.DNS.FallbackDNS))
 	for _, fb := range ir.DNS.FallbackDNS {
-		if strings.HasPrefix(fb, "https://") || strings.HasPrefix(fb, "tls://") || strings.HasPrefix(fb, "quic://") {
-			cleanFallback = append(cleanFallback, fb)
+		if isEncryptedDNSEndpoint(fb) {
+			cleanFallback = append(cleanFallback, strings.TrimSpace(fb))
 		}
 	}
 	if len(cleanFallback) == 0 {

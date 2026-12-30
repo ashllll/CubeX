@@ -2,8 +2,11 @@ package engine
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
+	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -170,4 +173,331 @@ func TestFrontDispatcher_AtomicDNSSwitchAndLongLivedTCPDrain(t *testing.T) {
 	}
 	disp.SetFallbackBuffering(false)
 	_ = io.EOF
+}
+
+func TestFrontDispatcher_LoopbackBindAndConcurrentLifecycle(t *testing.T) {
+	dnsAddr, closeDNS := startMockUDPResponder(t, 'L')
+	defer closeDNS()
+	tcpAddr, closeTCP := startMockTCPServer(t, 'L')
+	defer closeTCP()
+
+	disp := NewFrontDispatcher()
+	disp.maxUDPWorkers = 4
+	disp.udpQueueSize = 16
+	if err := disp.StartWithAddrs("127.0.0.1:0", "127.0.0.1:0", "127.0.0.1:0"); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	dA, mA, cA := disp.LocalAddrs()
+	for name, addr := range map[string]string{"dns": dA, "mixed": mA, "clash": cA} {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			t.Fatalf("%s SplitHostPort(%q): %v", name, addr, err)
+		}
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			t.Fatalf("%s expected loopback bind, got %q", name, addr)
+		}
+	}
+	disp.SetUpstreams(dnsAddr, tcpAddr, tcpAddr)
+
+	// Hammer UDP and concurrent Close() under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 10; j++ {
+				_ = probeInternalDNS(dA, 150*time.Millisecond)
+			}
+		}()
+	}
+	time.Sleep(15 * time.Millisecond)
+	var closeWG sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		closeWG.Add(1)
+		go func() {
+			defer closeWG.Done()
+			disp.Close()
+		}()
+	}
+	closeWG.Wait()
+	wg.Wait()
+	if disp.IsStarted() {
+		t.Fatalf("expected dispatcher to report stopped after Close()")
+	}
+
+	// Verify clean restart after Close()
+	if err := disp.StartWithAddrs("127.0.0.1:0", "127.0.0.1:0", "127.0.0.1:0"); err != nil {
+		t.Fatalf("restart failed: %v", err)
+	}
+	defer disp.Close()
+	if !disp.IsStarted() {
+		t.Fatalf("expected dispatcher to report started after restart")
+	}
+}
+
+func TestFrontDispatcher_TCPConnCap(t *testing.T) {
+	tcpAddr, closeTCP := startMockTCPServer(t, 'C')
+	defer closeTCP()
+
+	disp := NewFrontDispatcher()
+	disp.maxTCPConns = 2
+	if err := disp.StartWithAddrs("", "127.0.0.1:0", ""); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	defer disp.Close()
+	disp.SetUpstreams("", tcpAddr, "")
+	_, mixedAddr, _ := disp.LocalAddrs()
+
+	c1, err := net.DialTimeout("tcp", mixedAddr, time.Second)
+	if err != nil {
+		t.Fatalf("dial c1: %v", err)
+	}
+	defer c1.Close()
+	c2, err := net.DialTimeout("tcp", mixedAddr, time.Second)
+	if err != nil {
+		t.Fatalf("dial c2: %v", err)
+	}
+	defer c2.Close()
+
+	// Ensure both connections are accepted and active before opening c3.
+	buf := make([]byte, 8)
+	_, _ = c1.Write([]byte("1"))
+	if n, err := c1.Read(buf); err != nil || string(buf[:n]) != "C1" {
+		t.Fatalf("c1 echo failed: %q %v", string(buf[:n]), err)
+	}
+	_, _ = c2.Write([]byte("2"))
+	if n, err := c2.Read(buf); err != nil || string(buf[:n]) != "C2" {
+		t.Fatalf("c2 echo failed: %q %v", string(buf[:n]), err)
+	}
+
+	c3, err := net.DialTimeout("tcp", mixedAddr, time.Second)
+	if err == nil {
+		defer c3.Close()
+		_ = c3.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		_, _ = c3.Write([]byte("3"))
+		n, rerr := c3.Read(buf)
+		if rerr == nil && n > 0 {
+			t.Fatalf("expected 3rd connection to be rejected by maxTCPConns=2, got %q", string(buf[:n]))
+		}
+	}
+
+	// Releasing c1 must allow a new connection.
+	_ = c1.Close()
+	time.Sleep(50 * time.Millisecond)
+	c4, err := net.DialTimeout("tcp", mixedAddr, time.Second)
+	if err != nil {
+		t.Fatalf("dial c4 after release: %v", err)
+	}
+	defer c4.Close()
+	_ = c4.SetReadDeadline(time.Now().Add(time.Second))
+	_, _ = c4.Write([]byte("4"))
+	if n, err := c4.Read(buf); err != nil || string(buf[:n]) != "C4" {
+		t.Fatalf("c4 echo failed after slot release: %q %v", string(buf[:n]), err)
+	}
+}
+
+func TestFrontDispatcher_IdleAndHalfCloseDeadlines(t *testing.T) {
+	// 1. Idle connection must close after idleTimeout, while active traffic stays open.
+	tcpAddr, closeTCP := startMockTCPServer(t, 'I')
+	defer closeTCP()
+
+	disp := NewFrontDispatcher()
+	disp.idleTimeout = 100 * time.Millisecond
+	disp.halfCloseTimeout = 80 * time.Millisecond
+	if err := disp.StartWithAddrs("", "127.0.0.1:0", ""); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	defer disp.Close()
+	disp.SetUpstreams("", tcpAddr, "")
+	_, mixedAddr, _ := disp.LocalAddrs()
+
+	idleConn, err := net.DialTimeout("tcp", mixedAddr, time.Second)
+	if err != nil {
+		t.Fatalf("dial idleConn: %v", err)
+	}
+	defer idleConn.Close()
+	start := time.Now()
+	_ = idleConn.SetReadDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 8)
+	if _, err := idleConn.Read(buf); err == nil {
+		t.Fatalf("expected idle connection to close after idleTimeout")
+	}
+	if elapsed := time.Since(start); elapsed > 700*time.Millisecond {
+		t.Fatalf("idle connection took too long to close: %v", elapsed)
+	}
+
+	// Active connection sending every 30ms survives past idleTimeout.
+	activeConn, err := net.DialTimeout("tcp", mixedAddr, time.Second)
+	if err != nil {
+		t.Fatalf("dial activeConn: %v", err)
+	}
+	defer activeConn.Close()
+	for i := 0; i < 6; i++ {
+		time.Sleep(30 * time.Millisecond)
+		_ = activeConn.SetDeadline(time.Now().Add(500 * time.Millisecond))
+		if _, err := activeConn.Write([]byte("a")); err != nil {
+			t.Fatalf("active write %d failed: %v", i, err)
+		}
+		if n, err := activeConn.Read(buf); err != nil || string(buf[:n]) != "Ia" {
+			t.Fatalf("active read %d failed: %q %v", i, string(buf[:n]), err)
+		}
+	}
+
+	// 2. Half-open upstream (ignores client FIN) must be closed within halfCloseTimeout.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen stall server: %v", err)
+	}
+	defer ln.Close()
+	holdCh := make(chan struct{})
+	defer close(holdCh)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.Copy(io.Discard, c)
+		<-holdCh // intentionally ignore EOF and never close write side
+	}()
+	disp.SetUpstreams("", ln.Addr().String(), "")
+	hoConn, err := net.DialTimeout("tcp", mixedAddr, time.Second)
+	if err != nil {
+		t.Fatalf("dial half-open conn: %v", err)
+	}
+	defer hoConn.Close()
+	if tc, ok := hoConn.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
+	startHO := time.Now()
+	_ = hoConn.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := hoConn.Read(buf); err == nil {
+		t.Fatalf("expected half-open connection to be closed by halfCloseTimeout")
+	}
+	if elapsed := time.Since(startHO); elapsed > 700*time.Millisecond {
+		t.Fatalf("half-open connection took too long to close: %v", elapsed)
+	}
+
+	// 3. Handshake deadline must not be overwritten by idleTimeout before the first client byte is read.
+	dispHS := NewFrontDispatcher()
+	dispHS.handshakeTimeout = 80 * time.Millisecond
+	dispHS.idleTimeout = 2 * time.Second
+	if err := dispHS.StartWithAddrs("", "127.0.0.1:0", ""); err != nil {
+		t.Fatalf("start dispHS failed: %v", err)
+	}
+	defer dispHS.Close()
+	dispHS.SetUpstreams("", tcpAddr, "")
+	_, hsMixedAddr, _ := dispHS.LocalAddrs()
+	silentConn, err := net.DialTimeout("tcp", hsMixedAddr, time.Second)
+	if err != nil {
+		t.Fatalf("dial silentConn: %v", err)
+	}
+	defer silentConn.Close()
+	startHS := time.Now()
+	_ = silentConn.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := silentConn.Read(buf); err == nil {
+		t.Fatalf("expected silent client to time out at handshakeTimeout")
+	}
+	if elapsed := time.Since(startHS); elapsed > 600*time.Millisecond {
+		t.Fatalf("silent client was not closed at handshakeTimeout (elapsed=%v)", elapsed)
+	}
+}
+
+type transientErrListener struct {
+	mu      sync.Mutex
+	calls   int
+	stopCh  chan struct{}
+	addr    net.Addr
+	closed  bool
+	onClose func()
+}
+
+func (l *transientErrListener) Accept() (net.Conn, error) {
+	l.mu.Lock()
+	l.calls++
+	closed := l.closed
+	l.mu.Unlock()
+	if closed {
+		return nil, net.ErrClosed
+	}
+	return nil, errors.New("too many open files")
+}
+
+func (l *transientErrListener) Close() error {
+	l.mu.Lock()
+	l.closed = true
+	l.mu.Unlock()
+	return nil
+}
+
+func (l *transientErrListener) Addr() net.Addr { return l.addr }
+
+func TestFrontDispatcher_AcceptErrorBackoff(t *testing.T) {
+	if got := nextErrorBackoff(0); got != 5*time.Millisecond {
+		t.Fatalf("initial backoff = %v, want 5ms", got)
+	}
+	if got := nextErrorBackoff(5 * time.Millisecond); got != 10*time.Millisecond {
+		t.Fatalf("doubled backoff = %v, want 10ms", got)
+	}
+	if got := nextErrorBackoff(700 * time.Millisecond); got != time.Second {
+		t.Fatalf("capped backoff = %v, want 1s", got)
+	}
+
+	stop := newDispatcherStop()
+	ln := &transientErrListener{stopCh: stop.ch, addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0}}
+	disp := NewFrontDispatcher()
+	var up atomic.Pointer[string]
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		disp.serveTCPForward(ln, stop.ch, &up, "test", 4)
+	}()
+	time.Sleep(40 * time.Millisecond)
+	stop.close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatalf("serveTCPForward did not exit promptly when stopCh closed")
+	}
+	ln.mu.Lock()
+	calls := ln.calls
+	ln.mu.Unlock()
+	// With 5ms -> 10ms -> 20ms -> 40ms backoff over 40ms, calls must be very small (not a busy loop).
+	if calls == 0 || calls > 10 {
+		t.Fatalf("expected backed-off Accept calls in [1,10], got %d", calls)
+	}
+}
+
+func TestFrontDispatcher_BoundedUDPWorkers(t *testing.T) {
+	dnsAddr, closeDNS := startMockUDPResponder(t, 'U')
+	defer closeDNS()
+
+	baseGoroutines := runtime.NumGoroutine()
+	disp := NewFrontDispatcher()
+	disp.maxUDPWorkers = 4
+	disp.udpQueueSize = 8
+	if err := disp.StartWithAddrs("127.0.0.1:0", "", ""); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	defer disp.Close()
+	disp.SetUpstreams(dnsAddr, "", "")
+	frontDNS, _, _ := disp.LocalAddrs()
+
+	c, err := net.DialTimeout("udp", frontDNS, time.Second)
+	if err != nil {
+		t.Fatalf("dial udp: %v", err)
+	}
+	defer c.Close()
+	pkt := make([]byte, 16)
+	binary.BigEndian.PutUint16(pkt[0:2], 0x4358)
+	binary.BigEndian.PutUint16(pkt[2:4], 0x0100)
+	binary.BigEndian.PutUint16(pkt[4:6], 1)
+	for i := 0; i < 64; i++ {
+		_, _ = c.Write(pkt)
+	}
+	time.Sleep(20 * time.Millisecond)
+	peak := runtime.NumGoroutine()
+	if peak-baseGoroutines > 20 {
+		t.Fatalf("expected bounded UDP worker pool, goroutine growth=%d (base=%d peak=%d)", peak-baseGoroutines, baseGoroutines, peak)
+	}
 }

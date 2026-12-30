@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -12,6 +13,105 @@ import (
 
 	"github.com/zyeyefyass/CubeX/internal/netutil"
 )
+
+const (
+	defaultMaxTCPConnsPerListener = 2048
+	defaultMaxUDPWorkers          = 128
+	defaultUDPQueueSize           = 1024
+	defaultTCPHandshakeTimeout    = 5 * time.Second
+	defaultTCPIdleTimeout         = 5 * time.Minute
+	defaultTCPHalfCloseTimeout    = 10 * time.Second
+	defaultTCPKeepAlivePeriod     = 30 * time.Second
+	acceptBackoffInitial          = 5 * time.Millisecond
+	acceptBackoffMax              = 1 * time.Second
+)
+
+type dispatcherStop struct {
+	ch   chan struct{}
+	once sync.Once
+}
+
+func newDispatcherStop() *dispatcherStop {
+	return &dispatcherStop{ch: make(chan struct{})}
+}
+
+func (s *dispatcherStop) close() {
+	if s != nil {
+		s.once.Do(func() { close(s.ch) })
+	}
+}
+
+type udpPacketJob struct {
+	pkt        []byte
+	clientAddr *net.UDPAddr
+}
+
+// idleDeadlineConn refreshes read/write deadlines while active (throttled to avoid per-packet syscalls)
+// and stops extending them once either side has half-closed so stalled peers time out cleanly.
+// When waitForFirstRead is true, the caller's initial handshake deadline is preserved until the
+// first non-empty Read completes so silent clients cannot extend themselves to idleTimeout.
+type idleDeadlineConn struct {
+	net.Conn
+	idleTimeout      time.Duration
+	halfClosed       *atomic.Bool
+	waitForFirstRead bool
+	firstReadDone    atomic.Bool
+	lastRefresh      atomic.Int64
+}
+
+func newIdleDeadlineConn(c net.Conn, idleTimeout time.Duration, halfClosed *atomic.Bool, waitForFirstRead bool) *idleDeadlineConn {
+	ic := &idleDeadlineConn{
+		Conn:             c,
+		idleTimeout:      idleTimeout,
+		halfClosed:       halfClosed,
+		waitForFirstRead: waitForFirstRead,
+	}
+	if !waitForFirstRead {
+		ic.firstReadDone.Store(true)
+		ic.refreshDeadline(true)
+	}
+	return ic
+}
+
+func (c *idleDeadlineConn) refreshDeadline(force bool) {
+	if c.idleTimeout <= 0 || c.halfClosed.Load() {
+		return
+	}
+	if c.waitForFirstRead && !c.firstReadDone.Load() {
+		return
+	}
+	now := time.Now()
+	nowNano := now.UnixNano()
+	interval := c.idleTimeout / 4
+	if interval > 30*time.Second {
+		interval = 30 * time.Second
+	}
+	if !force {
+		prev := c.lastRefresh.Load()
+		if nowNano-prev < int64(interval) {
+			return
+		}
+	}
+	c.lastRefresh.Store(nowNano)
+	_ = c.Conn.SetDeadline(now.Add(c.idleTimeout))
+}
+
+func (c *idleDeadlineConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		force := c.waitForFirstRead && c.firstReadDone.CompareAndSwap(false, true)
+		c.refreshDeadline(force)
+	}
+	return n, err
+}
+
+func (c *idleDeadlineConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if n > 0 {
+		c.refreshDeadline(false)
+	}
+	return n, err
+}
 
 // FrontDispatcher 由 cubexd 常驻托管宿主机外部 :53 (UDP+TCP)、:7890 (Mixed TCP) 与 :9090 (Clash API TCP) 监听套接字，
 // 通过原子上游指针实现 Make-Before-Break 零断流热切：存量长连接继续在旧槽排空，新连接毫秒级切换至新槽，彻底消除 address already in use。
@@ -28,25 +128,68 @@ type FrontDispatcher struct {
 	clashUpstream atomic.Pointer[string]
 	// 低内存退避切核期间开启微缓冲重试（<=300ms），保证 :53 DNS 零超时
 	fallbackBuffering atomic.Bool
-	stopCh            chan struct{}
+	stop              *dispatcherStop
+
+	connsMu     sync.Mutex
+	connsClosed bool
+	activeConns map[net.Conn]struct{}
+
+	// Configurable bounds (zero falls back to package defaults; overridden in unit tests).
+	maxTCPConns      int
+	maxUDPWorkers    int
+	udpQueueSize     int
+	handshakeTimeout time.Duration
+	idleTimeout      time.Duration
+	halfCloseTimeout time.Duration
 }
 
 // NewFrontDispatcher 创建一个尚未绑定的前置分派器实例
 func NewFrontDispatcher() *FrontDispatcher {
 	return &FrontDispatcher{
-		stopCh: make(chan struct{}),
+		stop:        newDispatcherStop(),
+		activeConns: make(map[net.Conn]struct{}),
 	}
+}
+
+func (d *FrontDispatcher) limits() (maxTCP, maxUDP, udpQueue int, handshake, idle, halfClose time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	maxTCP = d.maxTCPConns
+	if maxTCP <= 0 {
+		maxTCP = defaultMaxTCPConnsPerListener
+	}
+	maxUDP = d.maxUDPWorkers
+	if maxUDP <= 0 {
+		maxUDP = defaultMaxUDPWorkers
+	}
+	udpQueue = d.udpQueueSize
+	if udpQueue <= 0 {
+		udpQueue = defaultUDPQueueSize
+	}
+	handshake = d.handshakeTimeout
+	if handshake <= 0 {
+		handshake = defaultTCPHandshakeTimeout
+	}
+	idle = d.idleTimeout
+	if idle <= 0 {
+		idle = defaultTCPIdleTimeout
+	}
+	halfClose = d.halfCloseTimeout
+	if halfClose <= 0 {
+		halfClose = defaultTCPHalfCloseTimeout
+	}
+	return
 }
 
 // StartWithAddrs 绑定指定的外部监听地址（生产为 :53 / :7890 / :9090，单测可使用 127.0.0.1:0）
 func (d *FrontDispatcher) StartWithAddrs(dnsAddr, mixedAddr, clashAddr string) error {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.started {
+		d.mu.Unlock()
 		return nil
 	}
-	if d.closed {
-		d.stopCh = make(chan struct{})
+	if d.closed || d.stop == nil {
+		d.stop = newDispatcherStop()
 		d.closed = false
 	}
 	var udpConn *net.UDPConn
@@ -68,15 +211,18 @@ func (d *FrontDispatcher) StartWithAddrs(dnsAddr, mixedAddr, clashAddr string) e
 	if dnsAddr != "" {
 		uAddr, err := net.ResolveUDPAddr("udp", dnsAddr)
 		if err != nil {
+			d.mu.Unlock()
 			return err
 		}
 		udpConn, err = net.ListenUDP("udp", uAddr)
 		if err != nil {
+			d.mu.Unlock()
 			return err
 		}
 		dnsTCP, err = net.Listen("tcp", udpConn.LocalAddr().String())
 		if err != nil {
 			cleanup()
+			d.mu.Unlock()
 			return err
 		}
 	}
@@ -85,6 +231,7 @@ func (d *FrontDispatcher) StartWithAddrs(dnsAddr, mixedAddr, clashAddr string) e
 		mixedLn, err = net.Listen("tcp", mixedAddr)
 		if err != nil {
 			cleanup()
+			d.mu.Unlock()
 			return err
 		}
 	}
@@ -93,6 +240,7 @@ func (d *FrontDispatcher) StartWithAddrs(dnsAddr, mixedAddr, clashAddr string) e
 		clashLn, err = net.Listen("tcp", clashAddr)
 		if err != nil {
 			cleanup()
+			d.mu.Unlock()
 			return err
 		}
 	}
@@ -100,18 +248,32 @@ func (d *FrontDispatcher) StartWithAddrs(dnsAddr, mixedAddr, clashAddr string) e
 	d.dnsTCPList = dnsTCP
 	d.mixedList = mixedLn
 	d.clashList = clashLn
+	d.connsMu.Lock()
+	if d.activeConns == nil {
+		d.activeConns = make(map[net.Conn]struct{})
+	}
+	d.connsClosed = false
+	d.connsMu.Unlock()
+	stopCh := d.stop.ch
 	d.started = true
-	if d.dnsUDPConn != nil {
-		netutil.SafeGo("FrontDNSUDP", d.serveDNSUDP)
+	d.mu.Unlock()
+
+	maxTCP, maxUDP, udpQueue, _, _, _ := d.limits()
+	if udpConn != nil {
+		jobCh := make(chan udpPacketJob, udpQueue)
+		for i := 0; i < maxUDP; i++ {
+			netutil.SafeGo("FrontDNSUDPWorker", func() { d.runDNSUDPWorker(udpConn, stopCh, jobCh) })
+		}
+		netutil.SafeGo("FrontDNSUDP", func() { d.serveDNSUDP(udpConn, stopCh, jobCh) })
 	}
-	if d.dnsTCPList != nil {
-		netutil.SafeGo("FrontDNSTCP", func() { d.serveTCPForward(d.dnsTCPList, &d.dnsUpstream, "dns-tcp") })
+	if dnsTCP != nil {
+		netutil.SafeGo("FrontDNSTCP", func() { d.serveTCPForward(dnsTCP, stopCh, &d.dnsUpstream, "dns-tcp", maxTCP) })
 	}
-	if d.mixedList != nil {
-		netutil.SafeGo("FrontMixedTCP", func() { d.serveTCPForward(d.mixedList, &d.mixedUpstream, "mixed") })
+	if mixedLn != nil {
+		netutil.SafeGo("FrontMixedTCP", func() { d.serveTCPForward(mixedLn, stopCh, &d.mixedUpstream, "mixed", maxTCP) })
 	}
-	if d.clashList != nil {
-		netutil.SafeGo("FrontClashTCP", func() { d.serveTCPForward(d.clashList, &d.clashUpstream, "clash-api") })
+	if clashLn != nil {
+		netutil.SafeGo("FrontClashTCP", func() { d.serveTCPForward(clashLn, stopCh, &d.clashUpstream, "clash-api", maxTCP) })
 	}
 	return nil
 }
@@ -169,62 +331,156 @@ func (d *FrontDispatcher) LocalAddrs() (dnsAddr, mixedAddr, clashAddr string) {
 	return
 }
 
-// Close 优雅关闭所有前置监听套接字
+// Close 优雅关闭所有前置监听套接字与活跃转发连接
 func (d *FrontDispatcher) Close() {
 	if d == nil {
 		return
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.closed {
+		d.mu.Unlock()
 		return
 	}
 	d.closed = true
 	d.started = false
-	close(d.stopCh)
-	if d.dnsUDPConn != nil {
-		_ = d.dnsUDPConn.Close()
-		d.dnsUDPConn = nil
+	stop := d.stop
+	udpConn := d.dnsUDPConn
+	d.dnsUDPConn = nil
+	dnsTCP := d.dnsTCPList
+	d.dnsTCPList = nil
+	mixedLn := d.mixedList
+	d.mixedList = nil
+	clashLn := d.clashList
+	d.clashList = nil
+	d.mu.Unlock()
+
+	stop.close()
+	if udpConn != nil {
+		_ = udpConn.Close()
 	}
-	if d.dnsTCPList != nil {
-		_ = d.dnsTCPList.Close()
-		d.dnsTCPList = nil
+	if dnsTCP != nil {
+		_ = dnsTCP.Close()
 	}
-	if d.mixedList != nil {
-		_ = d.mixedList.Close()
-		d.mixedList = nil
+	if mixedLn != nil {
+		_ = mixedLn.Close()
 	}
-	if d.clashList != nil {
-		_ = d.clashList.Close()
-		d.clashList = nil
+	if clashLn != nil {
+		_ = clashLn.Close()
+	}
+
+	d.connsMu.Lock()
+	d.connsClosed = true
+	conns := make([]net.Conn, 0, len(d.activeConns))
+	for c := range d.activeConns {
+		conns = append(conns, c)
+	}
+	clear(d.activeConns)
+	d.connsMu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
 	}
 }
 
-func (d *FrontDispatcher) serveDNSUDP() {
+func (d *FrontDispatcher) trackConn(c net.Conn, stopCh <-chan struct{}) bool {
+	d.connsMu.Lock()
+	defer d.connsMu.Unlock()
+	if d.connsClosed {
+		return false
+	}
+	select {
+	case <-stopCh:
+		return false
+	default:
+	}
+	if d.activeConns == nil {
+		d.activeConns = make(map[net.Conn]struct{})
+	}
+	d.activeConns[c] = struct{}{}
+	return true
+}
+
+func (d *FrontDispatcher) untrackConn(c net.Conn) {
+	d.connsMu.Lock()
+	delete(d.activeConns, c)
+	d.connsMu.Unlock()
+}
+
+func isClosedNetErr(err error) bool {
+	return errors.Is(err, net.ErrClosed) || strings.Contains(err.Error(), "use of closed network connection")
+}
+
+func nextErrorBackoff(current time.Duration) time.Duration {
+	if current < acceptBackoffInitial {
+		return acceptBackoffInitial
+	}
+	next := current * 2
+	if next > acceptBackoffMax {
+		return acceptBackoffMax
+	}
+	return next
+}
+
+func waitErrorBackoff(stopCh <-chan struct{}, current time.Duration) (next time.Duration, stopped bool) {
+	wait := nextErrorBackoff(current)
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-stopCh:
+		return wait, true
+	case <-timer.C:
+		return wait, false
+	}
+}
+
+func (d *FrontDispatcher) serveDNSUDP(udpConn *net.UDPConn, stopCh <-chan struct{}, jobCh chan<- udpPacketJob) {
 	buf := make([]byte, 4096)
+	var backoff time.Duration
 	for {
-		n, clientAddr, err := d.dnsUDPConn.ReadFromUDP(buf)
+		n, clientAddr, err := udpConn.ReadFromUDP(buf)
 		if err != nil {
 			select {
-			case <-d.stopCh:
+			case <-stopCh:
 				return
 			default:
-				if strings.Contains(err.Error(), "use of closed network connection") {
+				if isClosedNetErr(err) {
+					return
+				}
+				var stopped bool
+				backoff, stopped = waitErrorBackoff(stopCh, backoff)
+				if stopped {
 					return
 				}
 				continue
 			}
 		}
+		backoff = 0
 		if n < 12 {
 			continue
 		}
 		pkt := make([]byte, n)
 		copy(pkt, buf[:n])
-		netutil.SafeGo("serveDNSUDP_223", func() { d.forwardDNSUDPPacket(pkt, clientAddr) })
+		select {
+		case jobCh <- udpPacketJob{pkt: pkt, clientAddr: clientAddr}:
+		case <-stopCh:
+			return
+		default:
+			// Drop packet when UDP worker queue is saturated to prevent unbounded goroutine/memory growth.
+		}
 	}
 }
 
-func (d *FrontDispatcher) forwardDNSUDPPacket(pkt []byte, clientAddr *net.UDPAddr) {
+func (d *FrontDispatcher) runDNSUDPWorker(udpConn *net.UDPConn, stopCh <-chan struct{}, jobCh <-chan udpPacketJob) {
+	for {
+		select {
+		case <-stopCh:
+			return
+		case job := <-jobCh:
+			d.forwardDNSUDPPacket(udpConn, stopCh, job.pkt, job.clientAddr)
+		}
+	}
+}
+
+func (d *FrontDispatcher) forwardDNSUDPPacket(udpConn *net.UDPConn, stopCh <-chan struct{}, pkt []byte, clientAddr *net.UDPAddr) {
 	const maxMicroBufferWait = 300 * time.Millisecond
 	deadline := time.Now().Add(maxMicroBufferWait)
 	for {
@@ -240,7 +496,7 @@ func (d *FrontDispatcher) forwardDNSUDPPacket(pkt []byte, clientAddr *net.UDPAdd
 			}
 			resp, err := exchangeUDPOnce(upstream, pkt, readTimeout)
 			if err == nil && len(resp) >= 12 {
-				_, _ = d.dnsUDPConn.WriteToUDP(resp, clientAddr)
+				_, _ = udpConn.WriteToUDP(resp, clientAddr)
 				return
 			}
 		}
@@ -248,13 +504,12 @@ func (d *FrontDispatcher) forwardDNSUDPPacket(pkt []byte, clientAddr *net.UDPAdd
 		if time.Now().After(deadline) {
 			return
 		}
-		if !d.fallbackBuffering.Load() && upstream != "" && time.Now().Add(180*time.Millisecond).After(deadline) {
-			// 非退避模式也保留短促重试以覆盖亚毫秒切流抖动
-		}
+		timer := time.NewTimer(25 * time.Millisecond)
 		select {
-		case <-d.stopCh:
+		case <-stopCh:
+			timer.Stop()
 			return
-		case <-time.After(25 * time.Millisecond):
+		case <-timer.C:
 		}
 	}
 }
@@ -277,26 +532,59 @@ func exchangeUDPOnce(upstream string, req []byte, timeout time.Duration) ([]byte
 	return resp[:n], nil
 }
 
-func (d *FrontDispatcher) serveTCPForward(ln net.Listener, upstreamPtr *atomic.Pointer[string], label string) {
+func (d *FrontDispatcher) serveTCPForward(ln net.Listener, stopCh <-chan struct{}, upstreamPtr *atomic.Pointer[string], label string, maxConns int) {
+	sem := make(chan struct{}, maxConns)
+	var backoff time.Duration
 	for {
 		clientConn, err := ln.Accept()
 		if err != nil {
 			select {
-			case <-d.stopCh:
+			case <-stopCh:
 				return
 			default:
-				if strings.Contains(err.Error(), "use of closed network connection") {
+				if isClosedNetErr(err) {
+					return
+				}
+				var stopped bool
+				backoff, stopped = waitErrorBackoff(stopCh, backoff)
+				if stopped {
 					return
 				}
 				continue
 			}
 		}
-		netutil.SafeGo("serveTCPForward_294", func() { d.proxyTCPConn(clientConn, upstreamPtr, label) })
+		backoff = 0
+		select {
+		case sem <- struct{}{}:
+		default:
+			_ = clientConn.Close()
+			continue
+		}
+		netutil.SafeGo("serveTCPForwardConn", func() {
+			defer func() { <-sem }()
+			d.proxyTCPConn(clientConn, stopCh, upstreamPtr, label)
+		})
 	}
 }
 
-func (d *FrontDispatcher) proxyTCPConn(clientConn net.Conn, upstreamPtr *atomic.Pointer[string], label string) {
+func configureTCPKeepAlive(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetKeepAlivePeriod(defaultTCPKeepAlivePeriod)
+	}
+}
+
+func (d *FrontDispatcher) proxyTCPConn(clientConn net.Conn, stopCh <-chan struct{}, upstreamPtr *atomic.Pointer[string], label string) {
 	defer clientConn.Close()
+	if !d.trackConn(clientConn, stopCh) {
+		return
+	}
+	defer d.untrackConn(clientConn)
+
+	_, _, _, handshakeTimeout, idleTimeout, halfCloseTimeout := d.limits()
+	configureTCPKeepAlive(clientConn)
+	_ = clientConn.SetDeadline(time.Now().Add(handshakeTimeout))
+
 	var upstreamConn net.Conn
 	var dialErr error
 	deadline := time.Now().Add(300 * time.Millisecond)
@@ -315,27 +603,44 @@ func (d *FrontDispatcher) proxyTCPConn(clientConn net.Conn, upstreamPtr *atomic.
 		if time.Now().After(deadline) {
 			return
 		}
+		timer := time.NewTimer(25 * time.Millisecond)
 		select {
-		case <-d.stopCh:
+		case <-stopCh:
+			timer.Stop()
 			return
-		case <-time.After(25 * time.Millisecond):
+		case <-timer.C:
 		}
 	}
 	defer upstreamConn.Close()
-	// Linux 下两个 *net.TCPConn 之间 io.Copy 自动触发零拷贝 splice(2)，存量连接独立生命周期随旧槽自然排空
-	done := make(chan struct{}, 2)
-	netutil.SafeGo("FrontTCPCopyUp", func() {
-		_, _ = io.Copy(upstreamConn, clientConn)
-		if tc, ok := upstreamConn.(*net.TCPConn); ok {
+	if !d.trackConn(upstreamConn, stopCh) {
+		return
+	}
+	defer d.untrackConn(upstreamConn)
+
+	configureTCPKeepAlive(upstreamConn)
+	var halfClosed atomic.Bool
+	wrappedClient := newIdleDeadlineConn(clientConn, idleTimeout, &halfClosed, true)
+	wrappedUpstream := newIdleDeadlineConn(upstreamConn, idleTimeout, &halfClosed, false)
+
+	markHalfClosed := func(dst, src net.Conn) {
+		halfClosed.Store(true)
+		if tc, ok := dst.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
+		cut := time.Now().Add(halfCloseTimeout)
+		_ = dst.SetReadDeadline(cut)
+		_ = src.SetReadDeadline(cut)
+	}
+
+	done := make(chan struct{}, 2)
+	netutil.SafeGo("FrontTCPCopyUp", func() {
+		_, _ = io.Copy(wrappedUpstream, wrappedClient)
+		markHalfClosed(upstreamConn, clientConn)
 		done <- struct{}{}
 	})
 	netutil.SafeGo("FrontTCPCopyDown", func() {
-		_, _ = io.Copy(clientConn, upstreamConn)
-		if tc, ok := clientConn.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
-		}
+		_, _ = io.Copy(wrappedClient, wrappedUpstream)
+		markHalfClosed(clientConn, upstreamConn)
 		done <- struct{}{}
 	})
 	<-done

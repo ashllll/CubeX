@@ -17,6 +17,28 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// ResolveClashControllerBindHost determines the listen host for the Clash API controller.
+// It always binds to 127.0.0.1 by default (whether ClashSecret is empty or set) and only
+// binds to 0.0.0.0 when ALL LAN-exposure safeguards are explicitly satisfied:
+// non-slot mode, AllowLAN enabled, a non-empty ClashSecret configured,
+// CUBEX_LOCAL_CONTROLLER_ONLY not truthy, and CUBEX_EXPOSE_CONTROLLER_LAN explicitly truthy
+// ("1"/"true"/"yes", case-insensitive). Unauthenticated controllers are never exposed on 0.0.0.0.
+func ResolveClashControllerBindHost(netCfg schema.NetworkConfig, slotActive bool) string {
+	if slotActive || !netCfg.AllowLAN || strings.TrimSpace(netCfg.ClashSecret) == "" {
+		return "127.0.0.1"
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CUBEX_LOCAL_CONTROLLER_ONLY"))) {
+	case "1", "true", "yes":
+		return "127.0.0.1"
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CUBEX_EXPOSE_CONTROLLER_LAN"))) {
+	case "1", "true", "yes":
+		return "0.0.0.0"
+	default:
+		return "127.0.0.1"
+	}
+}
+
 // isMRSAvailable checks whether a compiled binary Mihomo rule set exists on disk (>= 20 bytes).
 // Small official sets such as xbox@cn.mrs are ~54 bytes upstream.
 func isMRSAvailable(ruleFilename string) bool {
@@ -75,10 +97,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	if ir.Meta.LogLevel != "" {
 		logLevel = ir.Meta.LogLevel
 	}
-	extCtrlHost := "0.0.0.0"
-	if slotActive || strings.TrimSpace(net.ClashSecret) != "" || os.Getenv("CUBEX_LOCAL_CONTROLLER_ONLY") == "1" {
-		extCtrlHost = "127.0.0.1"
-	}
+	extCtrlHost := ResolveClashControllerBindHost(net, slotActive)
 	cfg := map[string]any{
 		"mixed-port":          net.MixedPort,
 		"allow-lan":           net.AllowLAN && !portableActive,

@@ -206,6 +206,58 @@ func TestSingBox_BindsControllerToLoopbackWhenSecretSet(t *testing.T) {
 	}
 }
 
+func TestDualEngine_NeverExposeUnauthenticatedControllerAndHonorAllowLAN(t *testing.T) {
+	t.Setenv("CUBEX_LOCAL_CONTROLLER_ONLY", "0")
+	t.Setenv("CUBEX_EXPOSE_CONTROLLER_LAN", "")
+	ir := schema.NewDefaultIR()
+	ir.Network.ClashAPIPort = 9090
+	ir.Network.ClashSecret = ""
+	ir.Network.AllowLAN = true
+	ir.Proxies = []schema.ProxyNode{
+		{Name: "Node-A", Type: "trojan", Server: "node-a.example.com", Port: 443, Password: "pw"},
+	}
+
+	mRaw, err := BuildMihomo(ir)
+	if err != nil {
+		t.Fatalf("BuildMihomo failed: %v", err)
+	}
+	var mCfg map[string]any
+	if err := yaml.Unmarshal(mRaw, &mCfg); err != nil {
+		t.Fatalf("unmarshal mihomo yaml: %v", err)
+	}
+	if ctrl, _ := mCfg["external-controller"].(string); !strings.HasPrefix(ctrl, "127.0.0.1:") {
+		t.Fatalf("expected mihomo external-controller bound to 127.0.0.1 when secret empty, got %q", ctrl)
+	}
+
+	ir.Network.AllowLAN = false
+	sRaw, err := BuildSingBox(ir)
+	if err != nil {
+		t.Fatalf("BuildSingBox failed: %v", err)
+	}
+	var sCfg struct {
+		Inbounds []map[string]any `json:"inbounds"`
+		Experimental struct {
+			ClashAPI struct {
+				ExternalController string `json:"external_controller"`
+			} `json:"clash_api"`
+		} `json:"experimental"`
+	}
+	if err := json.Unmarshal(sRaw, &sCfg); err != nil {
+		t.Fatalf("unmarshal sing-box json: %v", err)
+	}
+	if !strings.HasPrefix(sCfg.Experimental.ClashAPI.ExternalController, "127.0.0.1:") {
+		t.Fatalf("expected sing-box external_controller bound to 127.0.0.1 when secret empty, got %q", sCfg.Experimental.ClashAPI.ExternalController)
+	}
+	for _, in := range sCfg.Inbounds {
+		tag, _ := in["tag"].(string)
+		if tag == "mixed-in" || tag == "dns-in" {
+			if listen, _ := in["listen"].(string); listen != "127.0.0.1" {
+				t.Fatalf("expected sing-box inbound %s bound to 127.0.0.1 when AllowLAN=false, got %q", tag, listen)
+			}
+		}
+	}
+}
+
 func TestDualEngineRoutingSpecificityAndDisabledNodeExclusions(t *testing.T) {
 	ir := schema.NewDefaultIR()
 	ir.Subscriptions = []schema.Subscription{
