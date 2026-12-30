@@ -5,6 +5,9 @@
 ---
 
 ## [Unreleased]
+### CI 修复：同步 `70668b0` 安装脚本安全加固至源模块（2026-12-30）
+* 将提交 `70668b0` 对 `install.sh` 与 `scripts/install.sh` 的 3 处安全加固（`cubex_fetch_expected_sha256`、`cubex_extract_native_into_store`、`UNPACK_TMP`）无损回写至源模板 `scripts/modules/common.sh` 与 `scripts/modules/platform_pve_host.sh`，恢复 `scripts/build_installers.py --check` 一致性（生成产物相对 `70668b0` 零 diff）。
+
 ### 安全加固、备份完整性、并发一致性、`clash_secret` 鉴权与双核路由对齐（2026-12-30）
 * **供应链、TLS 与原子规则更新**：`internal/ros/device_runtime.go` 将 `allGeoRuleDefs` 中的 `GeoIP.dat` 统一为小写 `geoip.dat`，移除官方/GitHub 下载上的硬编码 `InsecureSkipVerify: true`（仅允许显式 `CUBEX_INSECURE_TLS` 非默认开启），为 `UpgradePanel` `-help` 探针补充 10s `CommandContext` 超时，新增 `verifyAssetSHA256FromDirectManifest` 严格从官方直连 HTTPS GitHub 校验 `SHA256SUMS` 并默认 fail-closed（仅在 `CUBEX_ALLOW_UNVERIFIED_UPGRADE=1` 时记录告警放行缺失/不可达/非 GitHub 清单，哈希不匹配始终阻断），将解压下载改为 `.dl_tmp` + 原子 `os.Rename`，并使 `UpdateGeoData` 在任一规则暂存失败时中止切换、全部成功后再备份并原子替换（`reloadCoreFn` 失败则全量回滚）。`internal/sub/fetcher.go` 默认开启 TLS 校验并新增 `http`/`https` 协议及防 SSRF（禁 loopback/link-local/metadata，重定向同步校验）。同步根目录 `install.sh` 与 `scripts/install.sh`（直连官方 GitHub `SHA256SUMS`、`mktemp -d`、去掉 `|| true` 并原子替换二进制），修复 `scripts/systemd/upgrade-controller.sh` 锁目录、双目录权限校验及失败清理。
 * **备份完整性与凭据防覆盖**：`internal/backup/state_snapshot.go` 还原前重新计算并校验 `ChecksumSHA256`，以 `DecodeBackupIR` 严校 IR 结构，统一 `WriteFileAtomicSecure`（`0600`）落盘，支持全量回滚并在重载失败回滚后补调 `reloadFn()`。`internal/backup/archive.go` 与 `manager.go` 加深敏感键递归脱敏（覆盖 `obfs`/`obfs-password`/`auth-str`/`pre-shared-key`/`passwd`/`reality-opts` 等嵌套字段），并在导入路径拒绝含掩码占位符的脱敏导出。
