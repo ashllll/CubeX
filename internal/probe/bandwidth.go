@@ -109,7 +109,7 @@ func (p *BandwidthProber) ProbeWithKey(ctx context.Context, cacheKey, proxyURL, 
 	p.mu.Unlock()
 	// Configure HTTP client using explicit proxy URL (no local DialContext DNS resolution for target host)
 	transport := &http.Transport{
-		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: probeInsecureSkipVerify()},
 		DisableKeepAlives: true,
 	}
 	defer transport.CloseIdleConnections()

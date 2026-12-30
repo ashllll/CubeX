@@ -122,6 +122,13 @@ func (m *Manager) SaveConfig(cfg Config) error {
 	return m.saveLocked()
 }
 
+// ReloadFromDisk reloads dns_rewrite.json from disk into memory.
+func (m *Manager) ReloadFromDisk() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.loadLocked()
+}
+
 // IsEnabled returns true if DNS rewriting is globally active.
 func (m *Manager) IsEnabled() bool {
 	m.mu.RLock()

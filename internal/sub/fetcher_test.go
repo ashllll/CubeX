@@ -14,7 +14,7 @@ import (
 )
 
 func TestFetcherErrorAttribution(t *testing.T) {
-	f := NewFetcher()
+	f := NewFetcherWithOptions(FetchOptions{AllowPrivateTargets: true})
 
 	t.Run("http_status", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

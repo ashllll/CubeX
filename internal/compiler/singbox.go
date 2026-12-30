@@ -554,12 +554,29 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 					})
 				}
 			}
-			if len(dnsPolicy.SingboxProxySuffixes) > 0 {
-				baseRules = append(baseRules, map[string]any{
-					"domain_suffix": dnsPolicy.SingboxProxySuffixes,
-					"server":        "dns-fakeip",
-					"rewrite_ttl":   1,
-				})
+			mergedDNSOverrides := MergeOverrideDomainRules(dnsPolicy.ForceProxyDomains, dnsPolicy.ForceDirectDomains)
+			overrideHandled := make(map[string]struct{}, len(mergedDNSOverrides))
+			for i := 0; i < len(mergedDNSOverrides); {
+				isProxy := mergedDNSOverrides[i].IsProxy
+				var batch []string
+				for i < len(mergedDNSOverrides) && mergedDNSOverrides[i].IsProxy == isProxy {
+					d := mergedDNSOverrides[i].Domain
+					batch = append(batch, d)
+					overrideHandled[d] = struct{}{}
+					i++
+				}
+				if isProxy {
+					baseRules = append(baseRules, map[string]any{
+						"domain_suffix": batch,
+						"server":        "dns-fakeip",
+						"rewrite_ttl":   1,
+					})
+				} else {
+					baseRules = append(baseRules, map[string]any{
+						"domain_suffix": batch,
+						"server":        "dns-direct",
+					})
+				}
 			}
 			if hasProxyPath && len(dnsPolicy.GameProxySuffixes) > 0 {
 				baseRules = append(baseRules, map[string]any{
@@ -568,10 +585,16 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 					"rewrite_ttl":   1,
 				})
 			}
-			fakeIPSuffixes, fakeIPRegexes := dnsPolicy.SingboxDirectSuffixes, dnsPolicy.SingboxDirectRegexes
-			if len(fakeIPSuffixes) > 0 {
+			var remainingDirectSuffixes []string
+			for _, s := range dnsPolicy.SingboxDirectSuffixes {
+				if _, already := overrideHandled[s]; !already {
+					remainingDirectSuffixes = append(remainingDirectSuffixes, s)
+				}
+			}
+			fakeIPRegexes := dnsPolicy.SingboxDirectRegexes
+			if len(remainingDirectSuffixes) > 0 {
 				baseRules = append(baseRules, map[string]any{
-					"domain_suffix": fakeIPSuffixes,
+					"domain_suffix": remainingDirectSuffixes,
 					"server":        "dns-direct",
 				})
 			}

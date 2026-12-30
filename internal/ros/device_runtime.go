@@ -93,6 +93,7 @@ type deviceRuntime struct {
 	localVerExecHook       func(binPath string, args ...string) ([]byte, error)
 	latestMihomoVerFn      func() (string, error)
 	latestSingboxVerFn     func() (string, error)
+	releaseSHA256Hook      func(ownerRepo, tag, assetName string) (string, error)
 	precheckCfgMu          sync.RWMutex
 	precheckConfigProvider func(coreKind string) ([]byte, error)
 	lastGeoResult          *GeoUpdateResult
@@ -475,10 +476,14 @@ func (m *deviceRuntime) UpgradePanel(force bool, restartFn func() error) (string
 	} else {
 		binURL = m.optimizeURL(binURL)
 	}
+	directManifestURL := fmt.Sprintf("https://github.com/zyeyefyass/CubeX/releases/download/%s/SHA256SUMS", effectiveTag)
+	mixedProxy := m.resolveMixedProxyURL()
 	downloadErr := m.downloadFile(binURL, tmpPath)
+	usedZipFallback := false
+	var zipPkgName string
 	if downloadErr != nil {
-		// Try candidate 2: extract binary from zip release package
-		zipPkgName := fmt.Sprintf("CubeX-%s-linux-%s.zip", effectiveTag, arch)
+		// Try candidate 2: verify and extract binary from zip release package
+		zipPkgName = fmt.Sprintf("CubeX-%s-linux-%s.zip", effectiveTag, arch)
 		if runtime.GOOS == "windows" {
 			zipPkgName = fmt.Sprintf("CubeX-%s-windows-%s.zip", effectiveTag, arch)
 		}
@@ -492,13 +497,26 @@ func (m *deviceRuntime) UpgradePanel(force bool, restartFn func() error) (string
 		if runtime.GOOS == "windows" {
 			targetBinName = "cubexd.exe"
 		}
-		downloadErr = m.downloadAndExtractZip(zipURL, targetBinName, tmpPath)
+		downloadErr = m.downloadVerifyAndExtractZip(zipURL, directManifestURL, zipPkgName, mixedProxy, targetBinName, tmpPath)
+		usedZipFallback = true
 	}
 	if downloadErr != nil {
+		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("download panel binary failed: %w", downloadErr)
 	}
+	// CRITICAL: Verify SHA-256 against official direct GitHub SHA256SUMS BEFORE chmod +x or executing tmpPath!
+	if !usedZipFallback {
+		if err := m.verifyReleaseFileSHA256("zyeyefyass/CubeX", effectiveTag, directManifestURL, assetName, tmpPath, mixedProxy); err != nil {
+			_ = os.Remove(tmpPath)
+			return "", fmt.Errorf("panel binary checksum verification failed: %w", err)
+		}
+	}
+	if err := validateDownloadedCoreBinary(tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("downloaded panel binary validation failed: %w", err)
+	}
 	_ = os.Chmod(tmpPath, 0755)
-	// Verify new binary by executing quick version test if possible
+	// Verify new binary by executing quick version test ONLY after cryptographic checksum & magic verification
 	if runtime.GOOS != "windows" {
 		probeCtx, probeCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		out, err := exec.CommandContext(probeCtx, tmpPath, "-help").CombinedOutput()
@@ -507,12 +525,6 @@ func (m *deviceRuntime) UpgradePanel(force bool, restartFn func() error) (string
 			_ = os.Remove(tmpPath)
 			return "", fmt.Errorf("downloaded binary verification failed: %w", err)
 		}
-	}
-	// Verify SHA-256 against official direct GitHub SHA256SUMS (never trust mirror-supplied checksums).
-	directManifestURL := fmt.Sprintf("https://github.com/zyeyefyass/CubeX/releases/download/%s/SHA256SUMS", effectiveTag)
-	if err := verifyAssetSHA256FromDirectManifest(directManifestURL, assetName, tmpPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("panel binary checksum verification failed: %w", err)
 	}
 	// Backup current binary
 	_ = os.Remove(backupPath)
@@ -708,12 +720,12 @@ func (m *deviceRuntime) UpgradeMihomoCore(restartFn func() error) (string, error
 		latestTag, assetName,
 	))
 	mihomoPath, tmpPath, backupPath := m.coreUpgradePaths("mihomo")
-	if err := m.downloadAndDecompress(downloadURL, tmpPath); err != nil {
+	archiveSHA256, err := m.downloadAndDecompressWithArchiveHash(downloadURL, tmpPath)
+	if err != nil {
 		return "", fmt.Errorf("download failed: %w", err)
 	}
-	// Verify SHA-256 against official direct GitHub SHA256SUMS when available (never trust mirrors).
-	mihomoManifestURL := fmt.Sprintf("https://github.com/MetaCubeX/mihomo/releases/download/%s/SHA256SUMS", latestTag)
-	if err := verifyAssetSHA256FromDirectManifest(mihomoManifestURL, assetName, tmpPath); err != nil {
+	// Verify compressed .gz archive SHA-256 against official GitHub Releases API digest / checksums BEFORE execution.
+	if err := m.verifyUpstreamReleaseArchiveSHA256("MetaCubeX/mihomo", latestTag, assetName, archiveSHA256); err != nil {
 		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("mihomo binary checksum verification failed: %w", err)
 	}
@@ -796,19 +808,22 @@ func (m *deviceRuntime) UpgradeSingboxCore(restartFn func() error) (string, erro
 	downloadURL := m.optimizeURL(fmt.Sprintf("https://github.com/SagerNet/sing-box/releases/download/%s/%s", latestTag, assetMusl))
 	singboxPath, tmpPath, backupPath := m.coreUpgradePaths("sing-box")
 	var chosenSBAsset string
-	if err := m.downloadAndExtractTarGz(downloadURL, "sing-box", tmpPath); err != nil {
+	var archiveSHA256 string
+	if sum, err := m.downloadAndExtractTarGzWithArchiveHash(downloadURL, "sing-box", tmpPath); err != nil {
 		// Fallback to standard build
 		assetStd := fmt.Sprintf("sing-box-%s-linux-%s.tar.gz", verNum, targetArch)
 		downloadURL2 := m.optimizeURL(fmt.Sprintf("https://github.com/SagerNet/sing-box/releases/download/%s/%s", latestTag, assetStd))
-		if err2 := m.downloadAndExtractTarGz(downloadURL2, "sing-box", tmpPath); err2 != nil {
+		sum2, err2 := m.downloadAndExtractTarGzWithArchiveHash(downloadURL2, "sing-box", tmpPath)
+		if err2 != nil {
 			return "", fmt.Errorf("download sing-box failed: %w (fallback: %v)", err, err2)
 		}
 		chosenSBAsset = assetStd
+		archiveSHA256 = sum2
 	} else {
 		chosenSBAsset = assetMusl
+		archiveSHA256 = sum
 	}
-	sbManifestURL := fmt.Sprintf("https://github.com/SagerNet/sing-box/releases/download/%s/SHA256SUMS", latestTag)
-	if err := verifyAssetSHA256FromDirectManifest(sbManifestURL, chosenSBAsset, tmpPath); err != nil {
+	if err := m.verifyUpstreamReleaseArchiveSHA256("SagerNet/sing-box", latestTag, chosenSBAsset, archiveSHA256); err != nil {
 		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("sing-box binary checksum verification failed: %w", err)
 	}
@@ -2119,11 +2134,84 @@ func allowUnverifiedUpgradeFromEnv() bool {
 	return v == "1" || v == "true"
 }
 
+func isTrustedGitHubManifestHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "github.com" || h == "api.github.com" || strings.HasSuffix(h, ".githubusercontent.com")
+}
+
+func fetchVerifiedGitHubHTTPS(rawURL, mixedProxyURL string, maxBytes int64) ([]byte, int, error) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Scheme != "https" {
+		return nil, 0, fmt.Errorf("URL must use HTTPS")
+	}
+	if !isTrustedGitHubManifestHost(parsed.Hostname()) {
+		return nil, 0, fmt.Errorf("refusing non-GitHub host %q", parsed.Hostname())
+	}
+	tryFetch := func(proxyStr string) ([]byte, int, error) {
+		tr := &http.Transport{
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: false},
+			DisableKeepAlives: true,
+		}
+		if proxyStr != "" {
+			pURL, pErr := url.Parse(proxyStr)
+			if pErr != nil {
+				return nil, 0, pErr
+			}
+			tr.Proxy = http.ProxyURL(pURL)
+		}
+		defer tr.CloseIdleConnections()
+		client := &http.Client{
+			Timeout:   10 * time.Second,
+			Transport: tr,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 6 {
+					return fmt.Errorf("too many redirects")
+				}
+				if req.URL == nil || req.URL.Scheme != "https" || !isTrustedGitHubManifestHost(req.URL.Hostname()) {
+					return fmt.Errorf("refusing redirect to untrusted target")
+				}
+				return nil
+			},
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, 0, err
+		}
+		req.Header.Set("User-Agent", "CubeX-UpgradeVerifier/10.2")
+		req.Header.Set("Accept", "application/vnd.github+json, text/plain;q=0.9, */*;q=0.8")
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer resp.Body.Close()
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+		if readErr != nil {
+			return nil, resp.StatusCode, readErr
+		}
+		return body, resp.StatusCode, nil
+	}
+	// When local mixed proxy is reachable, prefer it first only on fallback after direct, or vice versa:
+	// try direct HTTPS first, then fall back to local mixed proxy (still strictly x509-verified to GitHub).
+	body, status, err := tryFetch("")
+	if err != nil && strings.TrimSpace(mixedProxyURL) != "" {
+		if pBody, pStatus, pErr := tryFetch(strings.TrimSpace(mixedProxyURL)); pErr == nil {
+			return pBody, pStatus, nil
+		}
+	}
+	return body, status, err
+}
+
 // verifyAssetSHA256FromDirectManifest fetches SHA256SUMS strictly from an official direct HTTPS GitHub URL
 // (never from third-party mirrors). Fails closed when the manifest is missing, unreachable, non-200,
 // non-GitHub, or omits assetName unless CUBEX_ALLOW_UNVERIFIED_UPGRADE=1 is explicitly set.
 // A SHA-256 mismatch ALWAYS fails closed regardless of CUBEX_ALLOW_UNVERIFIED_UPGRADE.
 func verifyAssetSHA256FromDirectManifest(manifestURL, assetName, filePath string) error {
+	return verifyAssetSHA256FromDirectManifestWithProxy(manifestURL, assetName, filePath, "")
+}
+
+func verifyAssetSHA256FromDirectManifestWithProxy(manifestURL, assetName, filePath, mixedProxyURL string) error {
 	failOrOptOut := func(reason string) error {
 		if allowUnverifiedUpgradeFromEnv() {
 			log.Printf("[Upgrade] WARNING: CUBEX_ALLOW_UNVERIFIED_UPGRADE=1 bypassing checksum gate for %s: %s", assetName, reason)
@@ -2139,29 +2227,12 @@ func verifyAssetSHA256FromDirectManifest(manifestURL, assetName, filePath string
 	if host != "github.com" && !strings.HasSuffix(host, ".githubusercontent.com") {
 		return failOrOptOut(fmt.Sprintf("refusing checksum manifest on non-GitHub host %q", host))
 	}
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: false},
-		},
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
-	if err != nil {
-		return failOrOptOut(fmt.Sprintf("cannot build manifest request: %v", err))
-	}
-	resp, err := client.Do(req)
+	body, status, err := fetchVerifiedGitHubHTTPS(manifestURL, mixedProxyURL, 256*1024)
 	if err != nil {
 		return failOrOptOut(fmt.Sprintf("direct GitHub SHA256SUMS unavailable: %v", err))
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return failOrOptOut(fmt.Sprintf("direct GitHub SHA256SUMS returned HTTP %d", resp.StatusCode))
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-	if err != nil {
-		return failOrOptOut(fmt.Sprintf("failed reading direct GitHub SHA256SUMS: %v", err))
+	if status != http.StatusOK {
+		return failOrOptOut(fmt.Sprintf("direct GitHub SHA256SUMS returned HTTP %d", status))
 	}
 	expected := lookupSHA256InManifest(string(body), assetName)
 	if expected == "" {
@@ -2175,6 +2246,126 @@ func verifyAssetSHA256FromDirectManifest(manifestURL, assetName, filePath string
 		return fmt.Errorf("SHA-256 mismatch for %s: got %s, want %s", assetName, actual, expected)
 	}
 	log.Printf("[Upgrade] Verified SHA-256 for %s against official GitHub SHA256SUMS", assetName)
+	return nil
+}
+
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+func (m *deviceRuntime) resolveExpectedGitHubAssetSHA256(ownerRepo, tag, assetName, mixedProxyURL string) (string, error) {
+	if m != nil && m.releaseSHA256Hook != nil {
+		return m.releaseSHA256Hook(ownerRepo, tag, assetName)
+	}
+	// 1. Official GitHub Releases REST API (provides GitHub-computed `assets[*].digest: "sha256:..."` for .gz/.tar.gz/.zip/binaries)
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/tags/%s", ownerRepo, url.PathEscape(tag))
+	if body, status, err := fetchVerifiedGitHubHTTPS(apiURL, mixedProxyURL, 1<<20); err == nil && status == http.StatusOK {
+		var rel struct {
+			Body   string `json:"body"`
+			Assets []struct {
+				Name               string `json:"name"`
+				Digest             string `json:"digest"`
+				BrowserDownloadURL string `json:"browser_download_url"`
+			} `json:"assets"`
+		}
+		if json.Unmarshal(body, &rel) == nil {
+			var checksumURLs []string
+			var singleAssetSHAURL string
+			for _, a := range rel.Assets {
+				if a.Name == assetName {
+					if strings.HasPrefix(strings.ToLower(a.Digest), "sha256:") {
+						cand := strings.ToLower(strings.TrimSpace(a.Digest[len("sha256:"):]))
+						if isValidSHA256Hex(cand) {
+							return cand, nil
+						}
+					}
+				}
+				lowName := strings.ToLower(a.Name)
+				if a.Name == assetName+".sha256" || a.Name == assetName+".sha256sum" {
+					singleAssetSHAURL = a.BrowserDownloadURL
+				} else if lowName == "sha256sums" || lowName == "sha256sums.txt" || lowName == "checksums.txt" || strings.HasSuffix(lowName, "sha256sums.txt") {
+					checksumURLs = append(checksumURLs, a.BrowserDownloadURL)
+				}
+			}
+			if singleAssetSHAURL != "" {
+				if cBody, cStatus, cErr := fetchVerifiedGitHubHTTPS(singleAssetSHAURL, mixedProxyURL, 64*1024); cErr == nil && cStatus == http.StatusOK {
+					if h := lookupSHA256InManifest(string(cBody), assetName); isValidSHA256Hex(h) {
+						return h, nil
+					}
+					fields := strings.Fields(strings.TrimSpace(string(cBody)))
+					if len(fields) >= 1 && isValidSHA256Hex(strings.ToLower(fields[0])) {
+						return strings.ToLower(fields[0]), nil
+					}
+				}
+			}
+			for _, cu := range checksumURLs {
+				if cBody, cStatus, cErr := fetchVerifiedGitHubHTTPS(cu, mixedProxyURL, 512*1024); cErr == nil && cStatus == http.StatusOK {
+					if h := lookupSHA256InManifest(string(cBody), assetName); isValidSHA256Hex(h) {
+						return h, nil
+					}
+				}
+			}
+			if h := lookupSHA256InManifest(rel.Body, assetName); isValidSHA256Hex(h) {
+				return h, nil
+			}
+		}
+	}
+	// 2. Fallback to direct release asset manifest filenames
+	for _, manifestName := range []string{"SHA256SUMS", "sha256sums.txt", "checksums.txt"} {
+		mURL := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", ownerRepo, tag, manifestName)
+		body, status, err := fetchVerifiedGitHubHTTPS(mURL, mixedProxyURL, 512*1024)
+		if err == nil && status == http.StatusOK {
+			if h := lookupSHA256InManifest(string(body), assetName); isValidSHA256Hex(h) {
+				return h, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("official GitHub SHA-256 digest/manifest unavailable for %s@%s/%s", ownerRepo, tag, assetName)
+}
+
+func (m *deviceRuntime) verifyReleaseFileSHA256(ownerRepo, tag, directManifestURL, assetName, filePath, mixedProxyURL string) error {
+	if m != nil && m.releaseSHA256Hook != nil {
+		actual, err := computeFileSHA256Hex(filePath)
+		if err != nil {
+			return fmt.Errorf("hash %s failed: %w", filePath, err)
+		}
+		return m.verifyArchiveHashAgainstExpected(ownerRepo, tag, assetName, actual, mixedProxyURL)
+	}
+	return verifyAssetSHA256FromDirectManifestWithProxy(directManifestURL, assetName, filePath, mixedProxyURL)
+}
+
+func (m *deviceRuntime) verifyUpstreamReleaseArchiveSHA256(ownerRepo, tag, assetName, actualArchiveSHA256 string) error {
+	mixedProxy := ""
+	if m != nil {
+		mixedProxy = m.resolveMixedProxyURL()
+	}
+	return m.verifyArchiveHashAgainstExpected(ownerRepo, tag, assetName, actualArchiveSHA256, mixedProxy)
+}
+
+func (m *deviceRuntime) verifyArchiveHashAgainstExpected(ownerRepo, tag, assetName, actualArchiveSHA256, mixedProxyURL string) error {
+	if !isValidSHA256Hex(actualArchiveSHA256) {
+		return fmt.Errorf("invalid computed archive SHA-256 for %s", assetName)
+	}
+	expected, err := m.resolveExpectedGitHubAssetSHA256(ownerRepo, tag, assetName, mixedProxyURL)
+	if err != nil || !isValidSHA256Hex(expected) {
+		reason := "missing SHA-256 digest"
+		if err != nil {
+			reason = err.Error()
+		}
+		if allowUnverifiedUpgradeFromEnv() {
+			log.Printf("[Upgrade] WARNING: CUBEX_ALLOW_UNVERIFIED_UPGRADE=1 bypassing checksum gate for %s: %s", assetName, reason)
+			return nil
+		}
+		return fmt.Errorf("checksum verification failed for %s: %s (set CUBEX_ALLOW_UNVERIFIED_UPGRADE=1 to override)", assetName, reason)
+	}
+	if !strings.EqualFold(actualArchiveSHA256, expected) {
+		return fmt.Errorf("SHA-256 mismatch for %s: got %s, want %s", assetName, actualArchiveSHA256, expected)
+	}
+	log.Printf("[Upgrade] Verified archive SHA-256 for %s (%s)", assetName, actualArchiveSHA256[:12])
 	return nil
 }
 
@@ -2208,7 +2399,14 @@ func computeFileSHA256Hex(filePath string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+const maxDecompressedBinaryBytes = 256 << 20
+
 func (m *deviceRuntime) downloadAndDecompress(rawURL, destPath string) error {
+	_, err := m.downloadAndDecompressWithArchiveHash(rawURL, destPath)
+	return err
+}
+
+func (m *deviceRuntime) downloadAndDecompressWithArchiveHash(rawURL, destPath string) (string, error) {
 	if runtime.GOOS == "linux" {
 		// 兼容 Make-Before-Break 双槽 TUN 命名 (cubex-tun / cubex-tun-a / cubex-tun-b)，不盲目写死 cubex-tun
 		tunDev := resolveActiveCubexTunIface()
@@ -2220,6 +2418,50 @@ func (m *deviceRuntime) downloadAndDecompress(rawURL, destPath string) error {
 	minBytes := int64(5000000)
 	if isLoopbackOrPrivate {
 		minBytes = 256
+	}
+	streamDecompressAndHash := func(body io.ReadCloser) (string, int64, error) {
+		defer body.Close()
+		archiveHasher := sha256.New()
+		tee := io.TeeReader(body, archiveHasher)
+		gzReader, err := gzip.NewReader(tee)
+		if err != nil {
+			return "", 0, fmt.Errorf("gzip header error: %w", err)
+		}
+		tmpFile := destPath + ".dl_tmp"
+		outFile, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+		if err != nil {
+			gzReader.Close()
+			return "", 0, fmt.Errorf("create tmp file %s failed: %w", tmpFile, err)
+		}
+		written, copyErr := io.Copy(outFile, io.LimitReader(gzReader, maxDecompressedBinaryBytes+1))
+		closeErr := outFile.Close()
+		gzCloseErr := gzReader.Close()
+		// Drain any trailing gzip footer bytes on tee so archiveHasher reflects the complete .gz stream.
+		_, drainErr := io.Copy(io.Discard, io.LimitReader(tee, 1<<20))
+		if copyErr != nil || closeErr != nil || gzCloseErr != nil || drainErr != nil || written > maxDecompressedBinaryBytes || written < minBytes {
+			_ = os.Remove(tmpFile)
+			if copyErr != nil {
+				return "", 0, copyErr
+			}
+			if gzCloseErr != nil {
+				return "", 0, gzCloseErr
+			}
+			if written > maxDecompressedBinaryBytes {
+				return "", 0, fmt.Errorf("decompressed binary exceeds %d MiB safety limit", maxDecompressedBinaryBytes>>20)
+			}
+			if written < minBytes {
+				return "", 0, fmt.Errorf("decompressed size too small (%d bytes)", written)
+			}
+			if closeErr != nil {
+				return "", 0, closeErr
+			}
+			return "", 0, drainErr
+		}
+		if err := os.Rename(tmpFile, destPath); err != nil {
+			_ = os.Remove(tmpFile)
+			return "", 0, fmt.Errorf("atomic rename to %s failed: %w", destPath, err)
+		}
+		return hex.EncodeToString(archiveHasher.Sum(nil)), written, nil
 	}
 	// 1. Try high-speed download through local mixed proxy if active (0-downtime hot download)
 	if !isLoopbackOrPrivate {
@@ -2240,28 +2482,9 @@ func (m *deviceRuntime) downloadAndDecompress(rawURL, destPath string) error {
 				if pResp, err := pClient.Do(pReq); err == nil {
 					if pResp.StatusCode != http.StatusOK {
 						_ = pResp.Body.Close()
-					} else if gzReader, err := gzip.NewReader(pResp.Body); err == nil {
-						tmpFile := destPath + ".dl_tmp"
-						outFile, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-						if err == nil {
-							written, copyErr := io.Copy(outFile, gzReader)
-							outFile.Close()
-							gzReader.Close()
-							pResp.Body.Close()
-							if copyErr == nil && written >= minBytes {
-								if renErr := os.Rename(tmpFile, destPath); renErr == nil {
-									_ = os.Chmod(destPath, 0755)
-									log.Printf("[ROS] Successfully downloaded Mihomo core via local proxy (%d bytes)", written)
-									return nil
-								}
-							}
-							_ = os.Remove(tmpFile)
-						} else {
-							gzReader.Close()
-							pResp.Body.Close()
-						}
-					} else {
-						pResp.Body.Close()
+					} else if sumHex, written, dErr := streamDecompressAndHash(pResp.Body); dErr == nil {
+						log.Printf("[ROS] Successfully downloaded Mihomo core via local proxy (%d bytes)", written)
+						return sumHex, nil
 					}
 				} else if pResp != nil {
 					pResp.Body.Close()
@@ -2297,49 +2520,81 @@ func (m *deviceRuntime) downloadAndDecompress(rawURL, destPath string) error {
 			log.Printf("[ROS] %v", lastErr)
 			continue
 		}
-		gzReader, err := gzip.NewReader(resp.Body)
-		if err != nil {
-			resp.Body.Close()
-			lastErr = fmt.Errorf("gzip header error: %w", err)
-			log.Printf("[ROS] %v", lastErr)
+		sumHex, written, dErr := streamDecompressAndHash(resp.Body)
+		if dErr != nil {
+			lastErr = dErr
+			log.Printf("[ROS] Decompress failed for %s: %v", targetURL, dErr)
 			continue
 		}
-		tmpFile := destPath + ".dl_tmp"
-		outFile, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-		if err != nil {
-			gzReader.Close()
-			resp.Body.Close()
-			return fmt.Errorf("create tmp file %s failed: %w", tmpFile, err)
-		}
-		written, copyErr := io.Copy(outFile, gzReader)
-		outFile.Close()
-		gzReader.Close()
-		resp.Body.Close()
-		if copyErr != nil {
-			lastErr = copyErr
-			_ = os.Remove(tmpFile)
-			log.Printf("[ROS] Decompress write failed: %v", copyErr)
-			continue
-		}
-		if written < minBytes { // Mihomo core is >10MB in production
-			_ = os.Remove(tmpFile)
-			lastErr = fmt.Errorf("decompressed size too small (%d bytes)", written)
-			log.Printf("[ROS] %v", lastErr)
-			continue
-		}
-		if err := os.Rename(tmpFile, destPath); err != nil {
-			_ = os.Remove(tmpFile)
-			return fmt.Errorf("atomic rename to %s failed: %w", destPath, err)
-		}
-		_ = os.Chmod(destPath, 0755)
 		log.Printf("[ROS] Successfully downloaded and decompressed %d bytes to %s", written, destPath)
-		return nil
+		return sumHex, nil
 	}
-	return fmt.Errorf("all download mirrors failed: %w", lastErr)
+	return "", fmt.Errorf("all download mirrors failed: %w", lastErr)
 }
 
 func (m *deviceRuntime) downloadAndExtractTarGz(rawURL, targetBinaryName, destPath string) error {
+	_, err := m.downloadAndExtractTarGzWithArchiveHash(rawURL, targetBinaryName, destPath)
+	return err
+}
+
+func (m *deviceRuntime) downloadAndExtractTarGzWithArchiveHash(rawURL, targetBinaryName, destPath string) (string, error) {
 	cleanGitHubURL, isGitHubHost, isLoopbackOrPrivate := classifyArchiveDownloadTarget(rawURL)
+	extractTarAndHash := func(body io.ReadCloser) (string, error) {
+		defer body.Close()
+		archiveHasher := sha256.New()
+		tee := io.TeeReader(body, archiveHasher)
+		gzReader, err := gzip.NewReader(tee)
+		if err != nil {
+			return "", fmt.Errorf("gzip reader error: %w", err)
+		}
+		defer gzReader.Close()
+		tarReader := tar.NewReader(gzReader)
+		found := false
+		for {
+			header, err := tarReader.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return "", fmt.Errorf("tar read error: %w", err)
+			}
+			base := path.Base(strings.ReplaceAll(header.Name, "\\", "/"))
+			if (base == targetBinaryName || base == targetBinaryName+".exe") && (header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA) {
+				tmpFile := destPath + ".dl_tmp"
+				outFile, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+				if err != nil {
+					return "", fmt.Errorf("cannot create temp destination: %w", err)
+				}
+				written, copyErr := io.Copy(outFile, io.LimitReader(tarReader, maxDecompressedBinaryBytes+1))
+				closeErr := outFile.Close()
+				if copyErr != nil || closeErr != nil || written > maxDecompressedBinaryBytes {
+					_ = os.Remove(tmpFile)
+					if copyErr != nil {
+						return "", fmt.Errorf("copy failed: %w", copyErr)
+					}
+					if written > maxDecompressedBinaryBytes {
+						return "", fmt.Errorf("extracted binary exceeds %d MiB safety limit", maxDecompressedBinaryBytes>>20)
+					}
+					return "", closeErr
+				}
+				if renErr := os.Rename(tmpFile, destPath); renErr != nil {
+					_ = os.Remove(tmpFile)
+					return "", fmt.Errorf("atomic rename failed: %w", renErr)
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "", fmt.Errorf("target binary %s not found in tar.gz", targetBinaryName)
+		}
+		// Drain remaining compressed stream through tee so archiveHasher matches full .tar.gz SHA-256.
+		if _, drainErr := io.Copy(io.Discard, io.LimitReader(tee, maxDecompressedBinaryBytes)); drainErr != nil {
+			_ = os.Remove(destPath)
+			return "", fmt.Errorf("drain archive tail failed: %w", drainErr)
+		}
+		return hex.EncodeToString(archiveHasher.Sum(nil)), nil
+	}
 	// 1. Try high-speed download through local mixed proxy if active (0-downtime hot download)
 	if !isLoopbackOrPrivate {
 		if proxyURL, pErr := url.Parse(m.resolveMixedProxyURL()); pErr == nil {
@@ -2359,46 +2614,9 @@ func (m *deviceRuntime) downloadAndExtractTarGz(rawURL, targetBinaryName, destPa
 				if pResp, err := pClient.Do(pReq); err == nil {
 					if pResp.StatusCode != http.StatusOK {
 						_ = pResp.Body.Close()
-					} else if gzReader, err := gzip.NewReader(pResp.Body); err == nil {
-						tarReader := tar.NewReader(gzReader)
-						found := false
-						for {
-							header, err := tarReader.Next()
-							if err == io.EOF {
-								break
-							}
-							if err != nil {
-								break
-							}
-							cleanName := path.Base(strings.ReplaceAll(header.Name, "\\", "/"))
-							if (cleanName == targetBinaryName || cleanName == targetBinaryName+".exe") && (header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA) {
-								tmpFile := destPath + ".dl_tmp"
-								out, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-								if err == nil {
-									_, err = io.Copy(out, tarReader)
-									out.Close()
-									if err == nil {
-										if renErr := os.Rename(tmpFile, destPath); renErr == nil {
-											_ = os.Chmod(destPath, 0755)
-											found = true
-										} else {
-											_ = os.Remove(tmpFile)
-										}
-									} else {
-										_ = os.Remove(tmpFile)
-									}
-								}
-								break
-							}
-						}
-						gzReader.Close()
-						pResp.Body.Close()
-						if found {
-							log.Printf("[ROS] Core %s successfully downloaded via active proxy!", targetBinaryName)
-							return nil
-						}
-					} else {
-						pResp.Body.Close()
+					} else if sumHex, exErr := extractTarAndHash(pResp.Body); exErr == nil {
+						log.Printf("[ROS] Core %s successfully downloaded via active proxy!", targetBinaryName)
+						return sumHex, nil
 					}
 				}
 			}
@@ -2430,64 +2648,36 @@ func (m *deviceRuntime) downloadAndExtractTarGz(rawURL, targetBinaryName, destPa
 			lastErr = fmt.Errorf("HTTP %d from %s", resp.StatusCode, targetURL)
 			continue
 		}
-		gzReader, err := gzip.NewReader(resp.Body)
-		if err != nil {
-			resp.Body.Close()
-			lastErr = fmt.Errorf("gzip reader error: %w", err)
+		sumHex, exErr := extractTarAndHash(resp.Body)
+		if exErr != nil {
+			lastErr = exErr
 			continue
 		}
-		tarReader := tar.NewReader(gzReader)
-		found := false
-		for {
-			header, err := tarReader.Next()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				lastErr = fmt.Errorf("tar read error: %w", err)
-				break
-			}
-			base := path.Base(strings.ReplaceAll(header.Name, "\\", "/"))
-			if (base == targetBinaryName || base == targetBinaryName+".exe") && (header.Typeflag == tar.TypeReg || header.Typeflag == tar.TypeRegA) {
-				tmpFile := destPath + ".dl_tmp"
-				outFile, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-				if err != nil {
-					lastErr = fmt.Errorf("cannot create temp destination: %w", err)
-					break
-				}
-				_, copyErr := io.Copy(outFile, tarReader)
-				outFile.Close()
-				if copyErr != nil {
-					lastErr = fmt.Errorf("copy failed: %w", copyErr)
-					_ = os.Remove(tmpFile)
-					break
-				}
-				if renErr := os.Rename(tmpFile, destPath); renErr != nil {
-					lastErr = fmt.Errorf("atomic rename failed: %w", renErr)
-					_ = os.Remove(tmpFile)
-					break
-				}
-				_ = os.Chmod(destPath, 0755)
-				found = true
-				break
-			}
-		}
-		gzReader.Close()
-		resp.Body.Close()
-		if found {
-			log.Printf("[ROS] Successfully extracted %s to %s", targetBinaryName, destPath)
-			return nil
-		}
+		log.Printf("[ROS] Successfully extracted %s to %s", targetBinaryName, destPath)
+		return sumHex, nil
 	}
-	return fmt.Errorf("all download mirrors failed: %w", lastErr)
+	return "", fmt.Errorf("all download mirrors failed: %w", lastErr)
 }
 
-func (m *deviceRuntime) downloadAndExtractZip(rawURL, targetBinaryName, destPath string) error {
+func (m *deviceRuntime) downloadVerifyAndExtractZip(rawURL, directManifestURL, zipAssetName, mixedProxyURL, targetBinaryName, destPath string) error {
 	tmpZip := destPath + ".dl.zip"
 	defer os.Remove(tmpZip)
 	if err := m.downloadFile(rawURL, tmpZip); err != nil {
 		return err
 	}
+	if directManifestURL != "" && zipAssetName != "" {
+		if err := m.verifyReleaseFileSHA256("zyeyefyass/CubeX", "", directManifestURL, zipAssetName, tmpZip, mixedProxyURL); err != nil {
+			return fmt.Errorf("panel zip checksum verification failed: %w", err)
+		}
+	}
+	return extractBinaryFromVerifiedZip(tmpZip, targetBinaryName, destPath)
+}
+
+func (m *deviceRuntime) downloadAndExtractZip(rawURL, targetBinaryName, destPath string) error {
+	return m.downloadVerifyAndExtractZip(rawURL, "", "", "", targetBinaryName, destPath)
+}
+
+func extractBinaryFromVerifiedZip(tmpZip, targetBinaryName, destPath string) error {
 	zr, err := zip.OpenReader(tmpZip)
 	if err != nil {
 		return fmt.Errorf("open zip failed: %w", err)
@@ -2501,17 +2691,28 @@ func (m *deviceRuntime) downloadAndExtractZip(rawURL, targetBinaryName, destPath
 			if err != nil {
 				return err
 			}
-			outFile, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+			tmpDest := destPath + ".dl_tmp"
+			outFile, err := os.OpenFile(tmpDest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 			if err != nil {
 				rc.Close()
 				return err
 			}
-			_, copyErr := io.Copy(outFile, rc)
-			outFile.Close()
+			written, copyErr := io.Copy(outFile, io.LimitReader(rc, maxDecompressedBinaryBytes+1))
+			closeErr := outFile.Close()
 			rc.Close()
-			if copyErr != nil {
-				_ = os.Remove(destPath)
-				return copyErr
+			if copyErr != nil || closeErr != nil || written > maxDecompressedBinaryBytes {
+				_ = os.Remove(tmpDest)
+				if copyErr != nil {
+					return copyErr
+				}
+				if written > maxDecompressedBinaryBytes {
+					return fmt.Errorf("zip entry exceeds %d MiB safety limit", maxDecompressedBinaryBytes>>20)
+				}
+				return closeErr
+			}
+			if err := os.Rename(tmpDest, destPath); err != nil {
+				_ = os.Remove(tmpDest)
+				return err
 			}
 			log.Printf("[Upgrade] Successfully extracted %s from zip to %s", base, destPath)
 			return nil
@@ -2612,8 +2813,15 @@ func (m *deviceRuntime) loadConfig() {
 	if err != nil {
 		return
 	}
-	_ = json.Unmarshal(data, &m.config)
-	m.config = NormalizeROSConfigDefaults(m.config)
+	var loaded ROSConfig
+	if json.Unmarshal(data, &loaded) != nil {
+		return
+	}
+	normalized := NormalizeROSConfigDefaults(loaded)
+	m.mu.Lock()
+	m.config = normalized
+	m.mu.Unlock()
+	m.invalidateReadProbeCaches()
 }
 
 // NormalizeROSConfigDefaults ensures persisted ros-config.json fields stay normalized and rejects invalid/SSH ports.

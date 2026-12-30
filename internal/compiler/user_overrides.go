@@ -77,6 +77,20 @@ func (m *UserOverrideManager) UpdateSpec(spec UserOverrideSpec) error {
 	return err
 }
 
+// ReloadFromDisk reloads user_overrides.json from disk, clearing in-memory overrides if the file does not exist.
+func (m *UserOverrideManager) ReloadFromDisk() error {
+	if err := m.loadFromDisk(); err != nil {
+		if os.IsNotExist(err) {
+			m.mu.Lock()
+			m.current = UserOverrideSpec{}
+			m.mu.Unlock()
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
 // CompilePatch 生成双擎置顶规则与 Fake-IP 免劫持联动列表
 // primaryProxyGroup 为默认代理策略组名称（如 "Proxy" 或 "节点选择"）
 func (m *UserOverrideManager) CompilePatch(primaryProxyGroup string) *CompiledOverridePatch {

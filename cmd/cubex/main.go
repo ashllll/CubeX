@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -66,6 +68,8 @@ func main() {
 		handleBypass()
 	case "status":
 		handleStatus()
+	case "auth":
+		handleAuth(os.Args[2:])
 	case "help", "-h", "--help":
 		printBanner()
 		printHelp()
@@ -97,6 +101,7 @@ func printMenu() {
 	fmt.Println("  \033[36mcubex host <status|sync|ikuai|ros>\033[0m - 宿主共生联动巡检与自愈")
 	fmt.Println("  \033[36mcubex bypass\033[0m            - 紧急直连逃生模式")
 	fmt.Println("  \033[36mcubex status\033[0m            - 实时查看网关运行指标与内存开销")
+	fmt.Println("  \033[36mcubex auth <status|set-password|disable>\033[0m - 本机初始化或管理控制台访问密码")
 	fmt.Println()
 }
 
@@ -104,12 +109,65 @@ func printHelp() {
 	printMenu()
 }
 
-func doJSONPost(path string, body []byte) ([]byte, int, error) {
+func resolveCLIToken() string {
+	for _, k := range []string{"CUBEX_TOKEN", "CUBEX_CONSOLE_TOKEN", "CUBEX_API_TOKEN"} {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	candidates := []string{}
+	if sd := strings.TrimSpace(os.Getenv("CUBEX_STORE_DIR")); sd != "" {
+		candidates = append(candidates, filepath.Join(sd, "data", "console-sessions.json"))
+	}
+	candidates = append(candidates,
+		"/opt/cubex/store/data/console-sessions.json",
+		"/opt/cubex/data/console-sessions.json",
+		filepath.Join("store", "data", "console-sessions.json"),
+		filepath.Join("data", "console-sessions.json"),
+	)
+	now := time.Now()
+	for _, p := range candidates {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var store struct {
+			Sessions map[string]time.Time `json:"sessions"`
+		}
+		if json.Unmarshal(raw, &store) != nil {
+			continue
+		}
+		var bestTok string
+		var bestExp time.Time
+		for tok, exp := range store.Sessions {
+			if tok != "" && exp.After(now) && exp.After(bestExp) {
+				bestTok = tok
+				bestExp = exp
+			}
+		}
+		if bestTok != "" {
+			return bestTok
+		}
+	}
+	return ""
+}
+
+func doJSONRequest(method, path string, body []byte) ([]byte, int, error) {
 	var reader io.Reader
 	if len(body) > 0 {
 		reader = bytes.NewReader(body)
 	}
-	resp, err := cliHTTPClient.Post(resolveAPIBase()+path, "application/json", reader)
+	req, err := http.NewRequest(method, resolveAPIBase()+path, reader)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if tok := resolveCLIToken(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := cliHTTPClient.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -118,14 +176,120 @@ func doJSONPost(path string, body []byte) ([]byte, int, error) {
 	return raw, resp.StatusCode, nil
 }
 
+func doJSONPost(path string, body []byte) ([]byte, int, error) {
+	return doJSONRequest(http.MethodPost, path, body)
+}
+
 func doJSONGet(path string) ([]byte, int, error) {
-	resp, err := cliHTTPClient.Get(resolveAPIBase() + path)
+	return doJSONRequest(http.MethodGet, path, nil)
+}
+
+func readStdinLines() []string {
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
 	if err != nil {
-		return nil, 0, err
+		return nil
 	}
-	defer netutil.DrainAndCloseBody(resp)
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	return raw, resp.StatusCode, nil
+	normalized := strings.TrimRight(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	if normalized == "" {
+		return nil
+	}
+	return strings.Split(normalized, "\n")
+}
+
+func handleAuth(args []string) {
+	sub := "status"
+	if len(args) > 0 {
+		sub = strings.ToLower(strings.TrimSpace(args[0]))
+	}
+	useStdin := false
+	posArgs := make([]string, 0, len(args))
+	for i := 1; i < len(args); i++ {
+		if args[i] == "--password-stdin" {
+			useStdin = true
+			continue
+		}
+		posArgs = append(posArgs, args[i])
+	}
+	switch sub {
+	case "status":
+		raw, code, err := doJSONGet("/auth/status")
+		if err != nil {
+			dieDaemonError(err)
+		}
+		if code >= 400 {
+			fmt.Fprintf(os.Stderr, "❌ 查询控制台锁定状态失败 (HTTP %d): %s\n", code, strings.TrimSpace(string(raw)))
+			os.Exit(1)
+		}
+		fmt.Println(strings.TrimSpace(string(raw)))
+	case "set-password":
+		newPass := os.Getenv("CUBEX_NEW_PASSWORD")
+		cur := os.Getenv("CUBEX_CURRENT_PASSWORD")
+		if useStdin {
+			lines := readStdinLines()
+			if len(lines) >= 1 && newPass == "" {
+				newPass = lines[0]
+			}
+			if len(lines) >= 2 && cur == "" {
+				cur = lines[1]
+			}
+		}
+		if len(posArgs) >= 1 && newPass == "" {
+			fmt.Fprintln(os.Stderr, "⚠️ 提示: 命令行参数可能被进程列表记录，生产环境推荐使用 CUBEX_NEW_PASSWORD 环境变量或 --password-stdin。")
+			newPass = posArgs[0]
+		}
+		if len(posArgs) >= 2 && cur == "" {
+			cur = posArgs[1]
+		}
+		if len(newPass) < 4 || strings.TrimSpace(newPass) == "" {
+			fmt.Fprintln(os.Stderr, "用法: CUBEX_NEW_PASSWORD=<新密码> cubex auth set-password  或  cubex auth set-password --password-stdin")
+			os.Exit(2)
+		}
+		payload, _ := json.Marshal(map[string]string{
+			"current_password": cur,
+			"new_password":     newPass,
+		})
+		raw, code, err := doJSONPost("/auth/password", payload)
+		if err != nil {
+			dieDaemonError(err)
+		}
+		if code >= 400 {
+			fmt.Fprintf(os.Stderr, "❌ 设置控制台密码失败 (HTTP %d): %s\n", code, strings.TrimSpace(string(raw)))
+			os.Exit(1)
+		}
+		fmt.Println("✅ 控制台访问密码已在本机安全设置并持久化。")
+	case "disable":
+		cur := os.Getenv("CUBEX_CURRENT_PASSWORD")
+		if useStdin && cur == "" {
+			lines := readStdinLines()
+			if len(lines) >= 1 {
+				cur = lines[0]
+			}
+		}
+		if len(posArgs) >= 1 && cur == "" {
+			fmt.Fprintln(os.Stderr, "⚠️ 提示: 命令行参数可能被进程列表记录，生产环境推荐使用 CUBEX_CURRENT_PASSWORD 环境变量或 --password-stdin。")
+			cur = posArgs[0]
+		}
+		if cur == "" {
+			fmt.Fprintln(os.Stderr, "用法: CUBEX_CURRENT_PASSWORD=<当前密码> cubex auth disable  或  cubex auth disable --password-stdin")
+			os.Exit(2)
+		}
+		payload, _ := json.Marshal(map[string]string{
+			"current_password": cur,
+			"new_password":     "",
+		})
+		raw, code, err := doJSONPost("/auth/password", payload)
+		if err != nil {
+			dieDaemonError(err)
+		}
+		if code >= 400 {
+			fmt.Fprintf(os.Stderr, "❌ 关闭控制台密码锁失败 (HTTP %d): %s\n", code, strings.TrimSpace(string(raw)))
+			os.Exit(1)
+		}
+		fmt.Println("✅ 控制台访问密码锁已关闭。")
+	default:
+		fmt.Fprintln(os.Stderr, "用法: cubex auth <status|set-password|disable> [--password-stdin]")
+		os.Exit(2)
+	}
 }
 
 func handleSwitch(target string) {

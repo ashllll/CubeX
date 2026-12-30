@@ -751,6 +751,7 @@ def main() -> int:
     parser.add_argument("--ir", required=True, help="Path to candidate config.ir.json")
     parser.add_argument("--policy", default=os.environ.get("CUBEX_RELOAD_POLICY", ""), help="Optional JSON policy file overriding guardrails")
     parser.add_argument("--api-base", default=os.environ.get("CUBEX_API_BASE", "http://127.0.0.1:2026"), help="CubeX API base URL on target host")
+    parser.add_argument("--api-token", default=os.environ.get("CUBEX_API_TOKEN", os.environ.get("CUBEX_TOKEN", "")), help="Optional CubeX console bearer token")
     parser.add_argument("--mihomo-ctrl", default=os.environ.get("CUBEX_MIHOMO_CTRL", "http://127.0.0.1:9090"), help="Mihomo controller URL on target host")
     parser.add_argument("--live-proxy", default=os.environ.get("CUBEX_LIVE_PROXY", "http://127.0.0.1:7890"), help="Mihomo mixed proxy URL on target host")
     parser.add_argument("--store-dir", default=os.environ.get("CUBEX_STORE_DIR", "/opt/cubex/store"), help="CubeX store directory on target host")
@@ -858,17 +859,42 @@ def main() -> int:
     api_base = args.api_base.rstrip("/")
 
     apply_script = f"""
-import json, shutil, sys, urllib.request
+import json, os, re, shutil, sys, urllib.request
+from datetime import datetime
 
-ir_bytes = sys.stdin.buffer.read()
+def _parse_iso_ts(val):
+    s = re.sub(r"Z$", "+00:00", str(val).strip())
+    s = re.sub(r"\\.(\\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), s)
+    return datetime.fromisoformat(s).timestamp()
+
+req_env = json.loads(sys.stdin.read())
+ir_bytes = req_env["ir_raw"].encode("utf-8")
 shutil.copy2({live_ir_path!r}, {bak_ir!r})
 shutil.copy2({live_yaml_path!r}, {bak_yaml!r})
+
+tok = (req_env.get("api_token") or "").strip()
+if not tok:
+    sess_file = os.path.join({data_dir!r}, "console-sessions.json")
+    if os.path.isfile(sess_file):
+        try:
+            with open(sess_file, "r", encoding="utf-8") as sf:
+                sessions = (json.load(sf).get("sessions") or {{}})
+            now_ts = datetime.now().astimezone().timestamp()
+            for k, v in sessions.items():
+                if k and _parse_iso_ts(v) > now_ts:
+                    tok = k
+                    break
+        except (OSError, ValueError, TypeError):
+            pass
+hdrs = {{"Content-Type": "application/json"}}
+if tok:
+    hdrs["Authorization"] = "Bearer " + tok
 
 req = urllib.request.Request(
     {f"{api_base}/api/v1/config/ir"!r},
     data=ir_bytes,
     method="PUT",
-    headers={{"Content-Type": "application/json"}},
+    headers=hdrs,
 )
 with urllib.request.urlopen(req, timeout=15) as r:
     put_resp = r.read().decode()
@@ -877,7 +903,7 @@ req2 = urllib.request.Request(
     {f"{api_base}/api/v1/system/reload-config"!r},
     data=b"{{}}",
     method="POST",
-    headers={{"Content-Type": "application/json"}},
+    headers=hdrs,
 )
 with urllib.request.urlopen(req2, timeout=30) as r:
     reload_resp = r.read().decode()
@@ -885,7 +911,8 @@ with urllib.request.urlopen(req2, timeout=30) as r:
 print(json.dumps({{"backup_ir": {bak_ir!r}, "backup_yaml": {bak_yaml!r}, "put": put_resp, "reload": reload_resp}}, ensure_ascii=False))
 """
     print(f"[INFO] Backing up & applying hot reload on {args.host}...")
-    apply_out = run_ssh_python(args.host, apply_script, json.dumps(ir, ensure_ascii=False))
+    apply_stdin = json.dumps({"ir_raw": json.dumps(ir, ensure_ascii=False), "api_token": args.api_token}, ensure_ascii=False)
+    apply_out = run_ssh_python(args.host, apply_script, apply_stdin)
     print(apply_out.strip())
 
     time.sleep(3.5)
@@ -925,25 +952,50 @@ print(json.dumps({{"backup_ir": {bak_ir!r}, "backup_yaml": {bak_yaml!r}, "put": 
 
     print("[CRITICAL] Post-reload verification FAILED! Triggering automatic rollback...", file=sys.stderr)
     rollback_script = f"""
-import urllib.request
+import json, os, re, sys, urllib.request
+from datetime import datetime
+
+def _parse_iso_ts(val):
+    s = re.sub(r"Z$", "+00:00", str(val).strip())
+    s = re.sub(r"\\.(\\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), s)
+    return datetime.fromisoformat(s).timestamp()
+
+rb_env = json.loads(sys.stdin.read() or "{{}}")
 with open({bak_ir!r}, "rb") as f:
     old_ir = f.read()
+tok = (rb_env.get("api_token") or "").strip()
+if not tok:
+    sess_file = os.path.join({data_dir!r}, "console-sessions.json")
+    if os.path.isfile(sess_file):
+        try:
+            with open(sess_file, "r", encoding="utf-8") as sf:
+                sessions = (json.load(sf).get("sessions") or {{}})
+            now_ts = datetime.now().astimezone().timestamp()
+            for k, v in sessions.items():
+                if k and _parse_iso_ts(v) > now_ts:
+                    tok = k
+                    break
+        except (OSError, ValueError, TypeError):
+            pass
+hdrs = {{"Content-Type": "application/json"}}
+if tok:
+    hdrs["Authorization"] = "Bearer " + tok
 req = urllib.request.Request(
     {f"{api_base}/api/v1/config/ir"!r},
     data=old_ir,
     method="PUT",
-    headers={{"Content-Type": "application/json"}},
+    headers=hdrs,
 )
 urllib.request.urlopen(req, timeout=15).read()
 req2 = urllib.request.Request(
     {f"{api_base}/api/v1/system/reload-config"!r},
     data=b"{{}}",
     method="POST",
-    headers={{"Content-Type": "application/json"}},
+    headers=hdrs,
 )
 print(urllib.request.urlopen(req2, timeout=30).read().decode())
 """
-    rb_out = run_ssh_python(args.host, rollback_script)
+    rb_out = run_ssh_python(args.host, rollback_script, json.dumps({"api_token": args.api_token}, ensure_ascii=False))
     print(f"[ROLLBACK DONE] Restored {bak_ir}: {rb_out.strip()}", file=sys.stderr)
     return 5
 

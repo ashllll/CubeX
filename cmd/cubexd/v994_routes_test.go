@@ -468,6 +468,19 @@ func TestV1008_ThreeLightCheck_TotalDurationWithinBudget(t *testing.T) {
 
 func TestAPI3_SystemBackupExportAndImport(t *testing.T) {
 	srv := newTestServerWithDir(t)
+	// Seed real subscriptions, proxy credentials, and clash_secret so round-trip export->import exercises non-empty gateways.
+	seededIR := srv.engMgr.GetIR()
+	seededIR.Network.ClashSecret = "mig-secret-01"
+	seededIR.Subscriptions = []schema.Subscription{
+		{ID: "sub-mig", Name: "ProviderA", URL: "https://example.com/sub?token=secret123456", Enabled: true},
+	}
+	seededIR.Proxies = append(seededIR.Proxies, schema.ProxyNode{
+		Name: "JP-Mig-01", Type: "hysteria2", Server: "jp.example.com", Port: 443, Password: "node-secret-pw",
+		RawConfig: map[string]any{"obfs": "salamander", "obfs-password": "obfs-pw"},
+	})
+	if err := srv.applyConfigIR(seededIR); err != nil {
+		t.Fatal(err)
+	}
 	dataDir := filepath.Join(srv.workDir, "data")
 	if err := schema.WriteFileAtomicSecure(filepath.Join(dataDir, "ui_state.json"), []byte(`{"minimal":true}`)); err != nil {
 		t.Fatal(err)

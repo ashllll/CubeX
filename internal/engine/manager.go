@@ -247,6 +247,7 @@ type Manager struct {
 	lifecycleHistory       []CoreLifecycleState
 	// v10.0.9 Make-Before-Break 双槽零断流与前置分派状态
 	mbbMu          sync.Mutex
+	drainOpMu      sync.Mutex
 	frontDisp      *FrontDispatcher
 	activeSlot     string
 	activeTunIface string
@@ -1222,6 +1223,16 @@ func (m *Manager) startEngineProcess(eng schema.EngineType, cmd *exec.Cmd) (*syn
 }
 
 func (m *Manager) startEngineProcessWithDiag(eng schema.EngineType, cmd *exec.Cmd, procDiag *coreProcDiag) (*sync.WaitGroup, error) {
+	pipeWG, pipes, err := m.startEngineProcessWithPipes(eng, cmd, procDiag)
+	if err != nil {
+		return nil, err
+	}
+	m.logPipes = pipes
+	return pipeWG, nil
+}
+
+func (m *Manager) startEngineProcessWithPipes(eng schema.EngineType, cmd *exec.Cmd, procDiag *coreProcDiag) (*sync.WaitGroup, [2]*os.File, error) {
+	var pipes [2]*os.File
 	// Best-effort non-blocking IPv4 forwarding self-heal before launching any proxy core.
 	m.ensureIPv4ForwardBeforeStart()
 	stdoutPipe, err := cmd.StdoutPipe()
@@ -1233,10 +1244,10 @@ func (m *Manager) startEngineProcessWithDiag(eng schema.EngineType, cmd *exec.Cm
 		cmd.Stderr = os.Stderr
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, pipes, err
 	}
-	m.logPipes[0], _ = stdoutPipe.(*os.File)
-	m.logPipes[1], _ = stderrPipe.(*os.File)
+	pipes[0], _ = stdoutPipe.(*os.File)
+	pipes[1], _ = stderrPipe.(*os.File)
 	ownerPID := 0
 	if cmd.Process != nil {
 		ownerPID = cmd.Process.Pid
@@ -1256,10 +1267,13 @@ func (m *Manager) startEngineProcessWithDiag(eng schema.EngineType, cmd *exec.Cm
 			m.streamLogPipeWithDiag(eng, "stderr", stderrPipe, procDiag, ownerPID)
 		})
 	}
-	return &pipeWG, nil
+	return &pipeWG, pipes, nil
 }
 
 func (m *Manager) waitEngineProcess(eng schema.EngineType, cmd *exec.Cmd, pipeWG *sync.WaitGroup, done chan struct{}) {
+	if done != nil {
+		defer close(done)
+	}
 	pid := 0
 	if cmd != nil && cmd.Process != nil {
 		pid = cmd.Process.Pid
@@ -1278,7 +1292,7 @@ func (m *Manager) waitEngineProcess(eng schema.EngineType, cmd *exec.Cmd, pipeWG
 		}
 	}
 	state := cmd.ProcessState
-	isCurrentLive := m.currentProc != nil && cmd.Process != nil && m.currentProc.Pid == cmd.Process.Pid
+	isCurrentLive := cmd != nil && cmd.Process != nil && int64(cmd.Process.Pid) == m.corePID.Load()
 	if isCurrentLive && (err != nil || (state != nil && !state.Success())) {
 		detail := m.summarizeRecentStderr()
 		if detail != "" {
@@ -1292,7 +1306,6 @@ func (m *Manager) waitEngineProcess(eng schema.EngineType, cmd *exec.Cmd, pipeWG
 		}
 	}
 	log.Printf("⚠️ [Engine] Core process %s (PID %d) exited: %v (state: %v)", eng, pid, err, state)
-	close(done)
 }
 
 func (m *Manager) dryRunCheck(eng schema.EngineType, binPath, etcDir, configPath string) error {
@@ -1385,12 +1398,28 @@ func (m *Manager) Stop() {
 	active := m.activeEngine
 	waitPorts := collectCorePorts(m.ir, m.lastKnownGoodIR)
 	m.reapDrainingSlot("")
+	if m.currentProc != nil {
+		stopClashURL := m.clashAPI
+		m.mbbMu.Lock()
+		curSlot := m.activeSlot
+		m.mbbMu.Unlock()
+		if curSlot != "" {
+			stopClashURL = fmt.Sprintf("http://127.0.0.1:%d", compiler.DefaultSlotOptions(curSlot).ClashAPIPort)
+		}
+		stopSecret := ""
+		if m.ir != nil {
+			stopSecret = m.ir.Network.ClashSecret
+		}
+		m.flushConnectionsDirect(stopClashURL, stopSecret, 200*time.Millisecond)
+	}
 	m.stopCurrentCoreWithGrace(active, ShutdownGracePeriod)
 	m.mbbMu.Lock()
 	if m.frontDisp != nil {
 		m.frontDisp.Close()
 		m.frontDisp = nil
 	}
+	m.activeSlot = ""
+	m.activeTunIface = ""
 	m.mbbMu.Unlock()
 	if len(waitPorts) > 0 && !m.waitForPortsRelease(waitPorts, 2*time.Second) {
 		log.Printf("⚠️ [Engine] Timeout waiting for ports %v release during Stop()", waitPorts)
@@ -1520,11 +1549,12 @@ func (m *Manager) probeCoreHealthForWithPorts(proc *os.Process, procDone <-chan 
 			}
 			resp, err := probeClient.Do(req)
 			if err == nil && resp != nil {
+				statusOK := resp.StatusCode == http.StatusOK
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
 				// Also verify MixedPort dataplane listener when configured
 				mixedReady := true
-				if mixedPort > 0 && mixedPort <= 65535 {
+				if statusOK && mixedPort > 0 && mixedPort <= 65535 {
 					mc, mErr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", mixedPort), 30*time.Millisecond)
 					if mErr != nil {
 						mixedReady = false
@@ -1532,7 +1562,7 @@ func (m *Manager) probeCoreHealthForWithPorts(proc *os.Process, procDone <-chan 
 						_ = mc.Close()
 					}
 				}
-				if mixedReady {
+				if statusOK && mixedReady {
 					if procDone != nil {
 						select {
 						case <-procDone:
@@ -1802,7 +1832,7 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 	}
 	// v10.0.9 Make-Before-Break 双槽零断流快车道（Linux 下前置分派器成功接管 :53/:7890/:9090 时自动启用）
 	if m.ensureFrontDispatcher(m.ir) {
-		return m.switchEngineMBBLocked(target, fromEngine, switchEpoch, startTime, layout, etcDir, snapshot, dSnapshot, res)
+		return m.switchEngineMBBLocked(target, fromEngine, switchEpoch, startTime, layout, etcDir, snapshot, dSnapshot, res, &notifyFailure)
 	}
 	// Step 2: Compile target config (checking pre-compiled standby cache first)
 	m.setLifecycleState(LifecycleRendering, fmt.Sprintf("编译渲染 %s 配置与规则集", target))
@@ -2223,6 +2253,12 @@ func (m *Manager) StartSupervisor() {
 				proc := m.currentProc
 				procDone := m.procDone
 				clashAPI := m.clashAPI
+				clashSecret := ""
+				mixedPort := 0
+				if m.ir != nil {
+					clashSecret = m.ir.Network.ClashSecret
+					mixedPort = m.ir.Network.MixedPort
+				}
 				probeEpoch := m.switchSeq.Load()
 				m.mu.RUnlock()
 				if stopping || m.stoppingFlag.Load() {
@@ -2244,9 +2280,9 @@ func (m *Manager) StartSupervisor() {
 						isAlive = false
 					}
 				}
-				// 2. Health API Probe
+				// 2. Health API Probe (with authenticated Bearer secret & mixedPort verification)
 				if isAlive {
-					isAlive = m.probeCoreHealthFor(proc, procDone, active, clashAPI, 1200*time.Millisecond)
+					isAlive = m.probeCoreHealthForWithPorts(proc, procDone, active, clashAPI, clashSecret, mixedPort, 1200*time.Millisecond)
 				}
 				if !isAlive {
 					// Re-check epoch & switch state under lock: if an intentional SwitchEngine/reload/Stop occurred

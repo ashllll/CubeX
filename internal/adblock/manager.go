@@ -2,12 +2,16 @@ package adblock
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/zyeyefyass/CubeX/internal/netutil"
+	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,6 +21,7 @@ import (
 	"time"
 
 	"github.com/zyeyefyass/CubeX/internal/config"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
 
@@ -124,8 +129,10 @@ type Manager struct {
 	filterConfig  FilterConfig
 	stopCh        chan struct{}
 	stopOnce      sync.Once
-	lastStatsSave time.Time
-	statsDirty    bool
+	lastStatsSave       time.Time
+	statsDirty          bool
+	allowPrivateTargets bool
+	lookupIP            func(ctx context.Context, host string) ([]net.IP, error)
 	// 🛡️ 战场三：极轻量无锁原子计数器 (0 内存开销、0 锁竞争；atomic.Uint64 保证 32 位 ARMv7 8 字节对齐)
 	catAds       atomic.Uint64
 	catPrivacy   atomic.Uint64
@@ -314,6 +321,135 @@ func (m *Manager) saveFilterConfigLocked() error {
 	return schema.WriteFileAtomicSecure(cfgPath, b)
 }
 
+const maxRuleSourceResponseBytes = 16 << 20
+
+var errBlockedRuleSourceTarget = errors.New("blocked loopback/link-local rule source target")
+
+func isBlockedRuleSourceIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+}
+
+func allowPrivateRuleSourceTargets(flag bool) bool {
+	return flag || strings.TrimSpace(os.Getenv("CUBEX_ALLOW_PRIVATE_RULE_SOURCES")) == "1"
+}
+
+func validateRuleSourceURL(rawURL string, allowPrivate bool) error {
+	allowPrivate = allowPrivateRuleSourceTargets(allowPrivate)
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return errors.New("empty rule source URL")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("unsupported rule source URL scheme %q (only http/https allowed)", scheme)
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return errors.New("rule source URL missing host")
+	}
+	if !allowPrivate {
+		if host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "metadata.google.internal" {
+			return fmt.Errorf("%w: 出于防 SSRF 安全保护默认禁止回环/元数据规则源地址 %q（如需本地镜像源可设置 CUBEX_ALLOW_PRIVATE_RULE_SOURCES=1）", errBlockedRuleSourceTarget, host)
+		}
+		if ip := net.ParseIP(host); ip != nil && isBlockedRuleSourceIP(ip) {
+			return fmt.Errorf("%w: 出于防 SSRF 安全保护默认禁止回环/链路本地规则源地址 %q（如需本地镜像源可设置 CUBEX_ALLOW_PRIVATE_RULE_SOURCES=1）", errBlockedRuleSourceTarget, ip.String())
+		}
+	}
+	return nil
+}
+
+func normalizeProxyDialAddr(u *url.URL) string {
+	if u == nil || u.Hostname() == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return strings.ToLower(net.JoinHostPort(u.Hostname(), port))
+}
+
+func createSafeRuleSourceDialer(allowPrivate bool, isAllowedProxy func(string) bool, customLookup func(ctx context.Context, host string) ([]net.IP, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 15 * time.Second}
+	lookup := customLookup
+	if lookup == nil {
+		lookup = func(ctx context.Context, host string) ([]net.IP, error) {
+			return net.DefaultResolver.LookupIP(ctx, "ip", host)
+		}
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		normTarget := strings.ToLower(net.JoinHostPort(host, port))
+		effectiveAllowPrivate := allowPrivate || (isAllowedProxy != nil && isAllowedProxy(normTarget))
+		if ip := net.ParseIP(host); ip != nil {
+			if !effectiveAllowPrivate && isBlockedRuleSourceIP(ip) {
+				return nil, fmt.Errorf("%w: %s", errBlockedRuleSourceTarget, ip.String())
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		}
+		ips, err := lookup(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+		}
+		if !effectiveAllowPrivate {
+			for _, ip := range ips {
+				if isBlockedRuleSourceIP(ip) {
+					return nil, fmt.Errorf("%w: host %q resolved to %s", errBlockedRuleSourceTarget, host, ip.String())
+				}
+			}
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if dErr == nil {
+				return conn, nil
+			}
+			lastErr = dErr
+		}
+		return nil, lastErr
+	}
+}
+
+// SetAllowPrivateTargetsForTest allows loopback/private rule source URLs in unit tests.
+func (m *Manager) SetAllowPrivateTargetsForTest(allow bool) {
+	m.mu.Lock()
+	m.allowPrivateTargets = allow
+	m.mu.Unlock()
+}
+
+// ReloadFromDisk reloads domain_filter.json from disk into memory if storage is initialized.
+func (m *Manager) ReloadFromDisk() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.dataDir == "" {
+		return
+	}
+	cfgPath := filepath.Join(m.dataDir, "domain_filter.json")
+	if data, err := os.ReadFile(cfgPath); err == nil {
+		var cfg FilterConfig
+		if json.Unmarshal(data, &cfg) == nil {
+			m.filterConfig = cfg
+		}
+	}
+}
+
 // GetFilterConfig returns current domain filter configuration.
 func (m *Manager) GetFilterConfig() FilterConfig {
 	m.mu.RLock()
@@ -341,6 +477,9 @@ func (m *Manager) SetFilterEnabled(enabled bool) error {
 func (m *Manager) AddRuleSource(src RuleSource) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := validateRuleSourceURL(src.URL, m.allowPrivateTargets); err != nil {
+		return err
+	}
 	if src.ID == "" {
 		src.ID = fmt.Sprintf("src-%d", time.Now().Unix())
 	}
@@ -358,6 +497,9 @@ func (m *Manager) AddRuleSource(src RuleSource) error {
 func (m *Manager) UpdateRuleSource(src RuleSource) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := validateRuleSourceURL(src.URL, m.allowPrivateTargets); err != nil {
+		return err
+	}
 	for i, s := range m.filterConfig.RuleSources {
 		if s.ID == src.ID {
 			m.filterConfig.RuleSources[i] = src
@@ -449,11 +591,57 @@ func (m *Manager) RefreshRuleSource(id string) (int, error) {
 		m.mu.Unlock()
 		return 0, fmt.Errorf("rule source not found: %s", id)
 	}
-	url := target.URL
+	rawURL := target.URL
 	oldRules := target.RulesCount
+	allowPrivate := allowPrivateRuleSourceTargets(m.allowPrivateTargets)
+	customLookup := m.lookupIP
 	m.mu.Unlock()
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Get(url)
+	if err := validateRuleSourceURL(rawURL, allowPrivate); err != nil {
+		return oldRules, fmt.Errorf("规则源地址安全校验拒绝: %w", err)
+	}
+	var proxyMu sync.RWMutex
+	allowedProxyAddrs := make(map[string]bool, 4)
+	recordEnvProxyForURL := func(targetURL string) {
+		if probeReq, reqErr := http.NewRequest(http.MethodGet, targetURL, nil); reqErr == nil {
+			if proxyURL, pErr := http.ProxyFromEnvironment(probeReq); pErr == nil && proxyURL != nil {
+				if addr := normalizeProxyDialAddr(proxyURL); addr != "" {
+					proxyMu.Lock()
+					allowedProxyAddrs[addr] = true
+					proxyMu.Unlock()
+				}
+			}
+		}
+	}
+	recordEnvProxyForURL(rawURL)
+	isAllowedProxy := func(normAddr string) bool {
+		proxyMu.RLock()
+		ok := allowedProxyAddrs[normAddr]
+		proxyMu.RUnlock()
+		return ok
+	}
+	tr := &http.Transport{
+		Proxy:       http.ProxyFromEnvironment,
+		DialContext: createSafeRuleSourceDialer(allowPrivate, isAllowedProxy, customLookup),
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   15 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if req.URL == nil {
+				return errors.New("invalid redirect URL")
+			}
+			if err := validateRuleSourceURL(req.URL.String(), allowPrivate); err != nil {
+				return err
+			}
+			recordEnvProxyForURL(req.URL.String())
+			return nil
+		},
+	}
+	resp, err := client.Get(rawURL)
 	if err != nil {
 		return oldRules, fmt.Errorf("网络下载失败，沿用上次有效名单: %w", err)
 	}
@@ -461,13 +649,21 @@ func (m *Manager) RefreshRuleSource(id string) (int, error) {
 	if resp.StatusCode != http.StatusOK {
 		return oldRules, fmt.Errorf("服务器响应异常 HTTP %d，沿用上次有效名单", resp.StatusCode)
 	}
-	scanner := bufio.NewScanner(resp.Body)
+	limitedBody := &io.LimitedReader{R: resp.Body, N: maxRuleSourceResponseBytes + 1}
+	scanner := bufio.NewScanner(limitedBody)
+	scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
 	count := 0
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line != "" && !strings.HasPrefix(line, "!") && !strings.HasPrefix(line, "#") {
 			count++
 		}
+	}
+	if limitedBody.N <= 0 {
+		return oldRules, fmt.Errorf("规则源体积超过 16MB 安全上限，沿用上次有效名单")
+	}
+	if sErr := scanner.Err(); sErr != nil {
+		return oldRules, fmt.Errorf("解析规则源失败，沿用上次有效名单: %w", sErr)
 	}
 	if count == 0 {
 		count = oldRules

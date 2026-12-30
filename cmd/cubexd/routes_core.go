@@ -442,14 +442,29 @@ func gzipMiddleware(next http.Handler) http.Handler {
 
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		if origin != "" && isTrustedOrigin(origin, r.Host) {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Credentials", "true")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			if isTrustedOrigin(origin, r.Host) {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-Deployer-Token, Last-Event-ID")
+			} else if isSameOriginRequest(origin, r) {
+				w.Header().Set("Vary", "Origin")
+			} else if r.Method == http.MethodOptions || strings.HasPrefix(r.URL.Path, "/api/") || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok":    false,
+					"error": "cross-origin request blocked (if accessing console via plain-HTTP custom FQDN or MagicDNS, configure CUBEX_ALLOWED_ORIGINS)",
+				})
+				return
+			}
+		} else {
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-Deployer-Token, Last-Event-ID")
 		}
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-Deployer-Token, Last-Event-ID")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)
 			return
@@ -1013,8 +1028,22 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 		// Inspect raw JSON keys to detect omitted vs explicit fields on legacy PUT clients.
 		var rawTop map[string]json.RawMessage
 		_ = json.Unmarshal(rawBody, &rawTop)
+		hasExplicitAllowLAN := false
+		if rawNet, ok := rawTop["network"]; ok {
+			var netMap map[string]json.RawMessage
+			if json.Unmarshal(rawNet, &netMap) == nil {
+				_, hasExplicitAllowLAN = netMap["allow_lan"]
+			}
+		}
 		newIR.UpdatedAt = time.Now()
 		s.subSyncMu.Lock()
+		if !hasExplicitAllowLAN {
+			if curIR := s.engMgr.GetIR(); curIR != nil {
+				newIR.Network.AllowLAN = curIR.Network.AllowLAN
+			} else {
+				newIR.Network.AllowLAN = true
+			}
+		}
 		if s.userOverrideMgr != nil {
 			curSpec := s.userOverrideMgr.GetSpec()
 			if newIR.UserOverrides != nil {
@@ -1206,6 +1235,16 @@ func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	restoredIR.NormalizeDefaults()
+	s.syncManagersFromIR(restoredIR)
+	if s.hostMgr != nil {
+		s.hostMgr.ReloadConfig()
+	}
+	if s.rosMgr != nil {
+		s.rosMgr.ReloadConfig()
+	}
+	if s.devMgr != nil {
+		s.devMgr.Reload()
+	}
 	if _, err := s.applyConfigIRReload(restoredIR); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		if reloadErr := configApplyReloadCause(err); reloadErr != nil {
@@ -1214,9 +1253,6 @@ func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
 		}
 		sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
 		return
-	}
-	if s.devMgr != nil {
-		s.devMgr.Reload()
 	}
 	sendJSON(w, map[string]any{
 		"status":      "restored",

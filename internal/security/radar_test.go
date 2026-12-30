@@ -91,6 +91,11 @@ func TestIsEncryptedDNSEndpoint(t *testing.T) {
 		{"udp://8.8.8.8", false},
 		{"8.8.8.8", false},
 		{"https://", false},
+		{"https:///dns-query", false},
+		{"tls://:853", false},
+		{"https://#Proxy", false},
+		{"https://dns.example.com/dns-query#Proxy", true},
+		{"sdns://AQ", false},
 		{"tls://", false},
 		{"   ", false},
 		{"", false},
@@ -137,6 +142,9 @@ func TestSecurityRadar_RejectsPlaintextTCPAndUDP(t *testing.T) {
 		t.Fatalf("expected score < 100 when RemoteDNS still has tcp://8.8.8.8, got %d", res.NewTotalScore)
 	}
 	post := RunSecurityAudit(ir)
+	if post.CanAutoRemediate {
+		t.Fatalf("expected CanAutoRemediate=false after all auto-remediable items are fixed and only user RemoteDNS remains plaintext")
+	}
 	for _, item := range post.Items {
 		if item.ID == "dns_fallback" && item.Status != StatusPass {
 			t.Fatalf("expected dns_fallback pass after stripping tcp:// fallback with trimmed HTTPS and h3, got %+v", item)

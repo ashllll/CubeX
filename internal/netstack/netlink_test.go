@@ -196,3 +196,64 @@ func TestIPv6PrefixTracker_DualPrefixAlternatingRTMNewAddr(t *testing.T) {
 		t.Fatalf("expected callback count = 3 after prefix A deletion, got %d", got)
 	}
 }
+
+func TestIPv6PrefixTracker_SolePrefixDeleteReconnectAndDualShrink(t *testing.T) {
+	var fired atomic.Int32
+	tracker := newIPv6PrefixTracker(20*time.Millisecond, func(event IPv6AddressEvent) {
+		fired.Add(1)
+	})
+	defer tracker.Close()
+
+	waitForFired := func(want int32) {
+		t.Helper()
+		deadline := time.Now().Add(250 * time.Millisecond)
+		for fired.Load() != want && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if got := fired.Load(); got != want {
+			t.Fatalf("expected callback count %d, got %d", want, got)
+		}
+	}
+
+	evtA := IPv6AddressEvent{
+		IP:        net.ParseIP("2409:8a70:2a9:1640::1"),
+		PrefixLen: 64,
+		Interface: "wan0",
+	}
+	// 1. {} -> {A} fires 1
+	if !tracker.HandleEvent(evtA) {
+		t.Fatal("expected initial prefix A accepted")
+	}
+	waitForFired(1)
+
+	// 2. Permanent delete {A} -> {} must fire 2 (previously dropped because prefixKey == lastNotifiedPrefixKey!)
+	delA := evtA
+	delA.IsDeleted = true
+	if !tracker.HandleEvent(delA) {
+		t.Fatal("expected sole prefix A deletion accepted")
+	}
+	waitForFired(2)
+
+	// 3. Reconnect with same prefix {} -> {A} must fire 3!
+	if !tracker.HandleEvent(evtA) {
+		t.Fatal("expected reconnect prefix A accepted")
+	}
+	waitForFired(3)
+
+	// 4. Add second prefix {A} -> {A,B} fires 4, then delete B {A,B} -> {A} must fire 5!
+	evtB := IPv6AddressEvent{
+		IP:        net.ParseIP("2409:8a70:2a9:1641::1"),
+		PrefixLen: 64,
+		Interface: "wan0",
+	}
+	if !tracker.HandleEvent(evtB) {
+		t.Fatal("expected prefix B accepted")
+	}
+	waitForFired(4)
+	delB := evtB
+	delB.IsDeleted = true
+	if !tracker.HandleEvent(delB) {
+		t.Fatal("expected prefix B deletion accepted")
+	}
+	waitForFired(5)
+}

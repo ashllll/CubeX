@@ -161,28 +161,43 @@ zip_extract_pkg() {
     _zep_zf="$1"
     _zep_dst="$2"
     _zep_preserve="$3"
-    if command -v unzip >/dev/null 2>&1; then
-        if [ "$_zep_preserve" = "1" ]; then
-            unzip -q -o "$_zep_zf" -x "data/*" "etc/config.*" -d "$_zep_dst" 2>/dev/null || true
-        else
-            unzip -q -o "$_zep_zf" -d "$_zep_dst" 2>/dev/null || true
-        fi
-    elif command -v python3 >/dev/null 2>&1; then
+    if command -v python3 >/dev/null 2>&1; then
         python3 -c '
 import sys, os, zipfile, fnmatch
+from pathlib import PurePosixPath
 zf, dst, preserve = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+root = os.path.abspath(dst)
+os.makedirs(root, exist_ok=True)
 with zipfile.ZipFile(zf, "r") as z:
     for m in z.infolist():
-        name = m.filename.replace("\\", "/").strip("/")
+        if ((m.external_attr >> 16) & 0o170000) == 0o120000:
+            raise ValueError(f"symlink entry refused: {m.filename}")
+        raw_norm = m.filename.replace("\\", "/")
+        if raw_norm.startswith("/") or any(p == ".." for p in PurePosixPath(raw_norm).parts):
+            raise ValueError(f"unsafe zip path refused: {m.filename}")
+        name = raw_norm.strip("/")
         if not name: continue
         if preserve and (fnmatch.fnmatch(name, "data/*") or fnmatch.fnmatch(name, "etc/config.*")): continue
-        t = os.path.join(dst, name)
-        if m.is_dir() or name.endswith("/"): os.makedirs(t, exist_ok=True)
+        t = os.path.normpath(os.path.join(root, name))
+        if os.path.commonpath([root, t]) != root or t == root:
+            raise ValueError(f"unsafe zip path refused: {m.filename}")
+        if m.is_dir() or raw_norm.endswith("/"): os.makedirs(t, exist_ok=True)
         else:
             os.makedirs(os.path.dirname(t), exist_ok=True)
             with z.open(m) as s, open(t, "wb") as d: d.write(s.read())
             if m.external_attr > 0: os.chmod(t, (m.external_attr >> 16) & 0o777)
-' "$_zep_zf" "$_zep_dst" "$_zep_preserve" 2>/dev/null || true
+' "$_zep_zf" "$_zep_dst" "$_zep_preserve" 2>/dev/null || return 1
+    elif command -v unzip >/dev/null 2>&1; then
+        if unzip -Z1 "$_zep_zf" 2>/dev/null | grep -Eq '(^/|\\|(^|/)\.\.(/|$))'; then
+            return 1
+        fi
+        if [ "$_zep_preserve" = "1" ]; then
+            unzip -q -o "$_zep_zf" -x "data/*" "etc/config.*" -d "$_zep_dst" 2>/dev/null || return 1
+        else
+            unzip -q -o "$_zep_zf" -d "$_zep_dst" 2>/dev/null || return 1
+        fi
+    else
+        return 1
     fi
 }
 
@@ -3795,13 +3810,23 @@ MIGRATE_EOF
         if command -v python3 >/dev/null 2>&1; then
             if python3 -c '
 import sys, zipfile, os
+from pathlib import PurePosixPath
 zpath, outdir = sys.argv[1], sys.argv[2]
+root = os.path.abspath(outdir)
+os.makedirs(root, exist_ok=True)
 with zipfile.ZipFile(zpath, "r") as z:
     for m in z.infolist():
-        clean_name = m.filename.replace(chr(92), "/").strip("/")
+        if ((m.external_attr >> 16) & 0o170000) == 0o120000:
+            raise ValueError(f"symlink entry refused: {m.filename}")
+        raw_norm = m.filename.replace(chr(92), "/")
+        if raw_norm.startswith("/") or any(p == ".." for p in PurePosixPath(raw_norm).parts):
+            raise ValueError(f"unsafe zip path refused: {m.filename}")
+        clean_name = raw_norm.strip("/")
         if not clean_name: continue
-        target = os.path.join(outdir, clean_name)
-        if m.is_dir() or clean_name.endswith("/"):
+        target = os.path.normpath(os.path.join(root, clean_name))
+        if os.path.commonpath([root, target]) != root or target == root:
+            raise ValueError(f"unsafe zip path refused: {m.filename}")
+        if m.is_dir() or raw_norm.endswith("/"):
             os.makedirs(target, exist_ok=True)
         else:
             os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -3812,10 +3837,11 @@ with zipfile.ZipFile(zpath, "r") as z:
 ' "$CHOSEN_ZIP" "$UNPACK_TMP" 2>/dev/null; then
                 UNPACKED=1
             fi
-        fi
-        if [ "$UNPACKED" -eq 0 ] && command -v unzip >/dev/null 2>&1; then
-            if unzip -q -o "$CHOSEN_ZIP" -d "$UNPACK_TMP/"; then
-                UNPACKED=1
+        elif command -v unzip >/dev/null 2>&1; then
+            if ! unzip -Z1 "$CHOSEN_ZIP" 2>/dev/null | grep -Eq '(^/|\\|(^|/)\.\.(/|$))'; then
+                if unzip -q -o "$CHOSEN_ZIP" -d "$UNPACK_TMP/"; then
+                    UNPACKED=1
+                fi
             fi
         fi
 
@@ -3843,7 +3869,9 @@ with zipfile.ZipFile(zpath, "r") as z:
             elif [ -d "$UNPACK_ROOT/rules" ]; then
                 tar -C "$UNPACK_ROOT/rules" -cf - . | pct exec "$CT_ID" -- tar -xf - -C /opt/cubex/etc/rules/ 2>/dev/null || true
             fi
+            [ -f "$UNPACK_ROOT/etc/geoip.dat" ] && pct push "$CT_ID" "$UNPACK_ROOT/etc/geoip.dat" /opt/cubex/etc/geoip.dat -perms 644
             [ -f "$UNPACK_ROOT/etc/GeoIP.dat" ] && pct push "$CT_ID" "$UNPACK_ROOT/etc/GeoIP.dat" /opt/cubex/etc/GeoIP.dat -perms 644
+            [ -f "$UNPACK_ROOT/etc/geoip.metadb" ] && pct push "$CT_ID" "$UNPACK_ROOT/etc/geoip.metadb" /opt/cubex/etc/geoip.metadb -perms 644
             [ -f "$UNPACK_ROOT/etc/geosite.dat" ] && pct push "$CT_ID" "$UNPACK_ROOT/etc/geosite.dat" /opt/cubex/etc/geosite.dat -perms 644
             [ -f "$UNPACK_ROOT/meta.json" ] && pct push "$CT_ID" "$UNPACK_ROOT/meta.json" /opt/cubex/meta.json -perms 644
             if [ -f "$UNPACK_ROOT/data/config.ir.json" ]; then

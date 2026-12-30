@@ -107,6 +107,10 @@ func (m *Manager) SaveConfig(v any) error {
 	return m.device.SaveConfig(v)
 }
 
+func (m *Manager) ReloadConfig() {
+	m.device.loadConfig()
+}
+
 func (m *Manager) ClearConfig() error {
 	return m.device.ClearConfig()
 }

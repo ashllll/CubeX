@@ -46,16 +46,49 @@ def fetch(host, path, timeout=4, body=None, key=None):
         conn.close()
 
 
+_LAST_CUBEX_AUTH_LOCKED = False
+
+
+def _resolve_cubex_token():
+    for env_key in ("NETDOCTOR_CUBEX_TOKEN", "CUBEX_API_TOKEN", "CUBEX_TOKEN"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return val
+    now = time.time()
+    for cand in ("/opt/cubex/store/data/console-sessions.json", "/opt/cubex/data/console-sessions.json"):
+        try:
+            data = json.loads(Path(cand).read_text(encoding="utf-8"))
+            sessions = data.get("sessions") or {}
+            best_tok, best_exp = "", 0.0
+            for tok, exp_raw in sessions.items():
+                exp_ts = timestamp(exp_raw)
+                if tok and exp_ts > now and exp_ts > best_exp:
+                    best_tok, best_exp = tok, exp_ts
+            if best_tok:
+                return best_tok
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return None
+
+
 def cubex(path):
+    global _LAST_CUBEX_AUTH_LOCKED
+    _LAST_CUBEX_AUTH_LOCKED = False
     try:
-        return fetch("127.0.0.1:2026", path)
-    except (OSError, ValueError, http.client.HTTPException):
+        return fetch("127.0.0.1:2026", path, key=_resolve_cubex_token())
+    except ValueError as exc:
+        if str(exc) == "HTTP 401":
+            _LAST_CUBEX_AUTH_LOCKED = True
+        return {}
+    except (OSError, http.client.HTTPException):
         return {}
 
 
 def timestamp(value):
     try:
-        return datetime.fromisoformat(value).timestamp()
+        s = re.sub(r"Z$", "+00:00", str(value).strip())
+        s = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), s)
+        return datetime.fromisoformat(s).timestamp()
     except (TypeError, ValueError, OverflowError):
         return 0
 
@@ -257,7 +290,10 @@ def check_intervals(state, now, obs, faults):
                 add("数据面健康检查异常", stamp / 1000, "CubeX 哨兵记录了连续失败", max(1, count - prior_count))
         state["plane_events"] = current
     elif obs.get("dataplane_fresh"):
-        faults.add("无法读取 CubeX 健康事件")
+        if _LAST_CUBEX_AUTH_LOCKED:
+            faults.add("CubeX 控制台已锁定且未配置监控令牌 (NETDOCTOR_CUBEX_TOKEN)")
+        else:
+            faults.add("无法读取 CubeX 健康事件")
 
     if not found:
         return

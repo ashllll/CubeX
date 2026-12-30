@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/zyeyefyass/CubeX/internal/config"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
 
@@ -427,41 +427,14 @@ func isHTTPSRequest(r *http.Request) bool {
 	return false
 }
 
-// isTrustedOrigin checks whether an Origin header belongs to localhost, a private RFC1918 LAN IP,
-// .lan/.local, or an explicitly configured allowlist (CUBEX_ALLOWED_ORIGINS). It does NOT blindly
-// trust an arbitrary Origin that merely echoes an attacker-controlled Host header.
+// isTrustedOrigin delegates to netutil.IsTrustedOrigin (single source of truth shared with MCP).
 func isTrustedOrigin(origin, reqHost string) bool {
-	if origin == "" {
-		return true
-	}
-	u, err := url.Parse(origin)
-	if err != nil || u.Hostname() == "" {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	originNorm := strings.ToLower(u.Scheme + "://" + u.Host)
-	if raw := strings.TrimSpace(os.Getenv("CUBEX_ALLOWED_ORIGINS")); raw != "" {
-		for _, item := range strings.Split(raw, ",") {
-			cand := strings.ToLower(strings.TrimRight(strings.TrimSpace(item), "/"))
-			if cand == "" {
-				continue
-			}
-			if cand == originNorm || cand == host {
-				return true
-			}
-		}
-	}
-	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
-		return true
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
-	}
-	if strings.HasSuffix(host, ".lan") || strings.HasSuffix(host, ".local") {
-		return true
-	}
 	_ = reqHost
-	return false
+	return netutil.IsTrustedOrigin(origin)
+}
+
+func isSameOriginRequest(origin string, r *http.Request) bool {
+	return netutil.IsSameOriginRequest(origin, r)
 }
 
 func authMiddleware(authMgr *ConsoleAuthManager, next http.Handler) http.Handler {
@@ -586,13 +559,13 @@ func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "auth manager unavailable", http.StatusInternalServerError)
 		return
 	}
-	// Disallow unauthenticated remote LAN password bootstrap when auth is disabled.
-	if !s.authMgr.IsEnabled() && !isLoopbackRemoteAddr(r.RemoteAddr) {
+	// Disallow unauthenticated remote LAN password bootstrap when auth is disabled unless explicitly opted in.
+	if !s.authMgr.IsEnabled() && !isLoopbackRemoteAddr(r.RemoteAddr) && strings.TrimSpace(os.Getenv("CUBEX_ALLOW_LAN_AUTH_BOOTSTRAP")) != "1" {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":    false,
-			"error": "首次设置控制台密码仅允许本机回环地址 (127.0.0.1 / ::1) 操作",
+			"error": "首次设置控制台密码仅允许本机回环地址 (127.0.0.1 / ::1) 或服务端执行 'cubex auth set-password' 操作",
 		})
 		return
 	}
@@ -610,8 +583,13 @@ func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	resp := map[string]any{
+		"ok":      true,
+		"enabled": s.authMgr.IsEnabled(),
+	}
 	if s.authMgr.IsEnabled() {
 		if token, err := s.authMgr.CreateSession(); err == nil {
+			resp["token"] = token
 			http.SetCookie(w, &http.Cookie{
 				Name:     consoleAuthCookieName,
 				Value:    token,
@@ -623,8 +601,5 @@ func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	sendJSON(w, map[string]any{
-		"ok":      true,
-		"enabled": s.authMgr.IsEnabled(),
-	})
+	sendJSON(w, resp)
 }

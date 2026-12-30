@@ -606,8 +606,24 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 			appendFakeIP("+." + p.Server)
 		}
 	}
+	mergedOverrides := MergeOverrideDomainRules(policy.ForceProxyDomains, policy.ForceDirectDomains)
+	hasLaterProxyInMerged := make([]bool, len(mergedOverrides))
+	seenLaterProxy := false
+	for i := len(mergedOverrides) - 1; i >= 0; i-- {
+		hasLaterProxyInMerged[i] = seenLaterProxy
+		if mergedOverrides[i].IsProxy {
+			seenLaterProxy = true
+		}
+	}
 	for _, d := range policy.ForceDirectDomains {
-		appendFakeIP("+." + d)
+		if isParentOfAnyInDomainSet(d, proxySet) {
+			continue
+		}
+		lower := "+." + strings.ToLower(strings.TrimSpace(d))
+		if _, dup := seenFakeIP[lower]; !dup {
+			seenFakeIP[lower] = struct{}{}
+			policy.MihomoFakeIPFilter = append(policy.MihomoFakeIPFilter, "+."+d)
+		}
 	}
 	for _, fg := range fgDirectRules {
 		if fg.Type == "DOMAIN" {
@@ -653,8 +669,13 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 			appendFilterRule(fg.Type + "," + fg.Pattern + ",fake-ip")
 		}
 	}
-	for _, d := range policy.ForceProxyDomains {
-		appendFilterRule("DOMAIN-SUFFIX," + d + ",fake-ip")
+	for i, entry := range mergedOverrides {
+		if entry.IsProxy {
+			appendFilterRule("DOMAIN-SUFFIX," + entry.Domain + ",fake-ip")
+		} else if hasLaterProxyInMerged[i] && !isParentOfAnyInDomainSet(entry.Domain, proxySet) {
+			// Emit promoted direct subdomain ahead of its broader proxy ancestor so real-ip wins first-match.
+			appendFilterRule("DOMAIN-SUFFIX," + entry.Domain + ",real-ip")
+		}
 	}
 	policy.MihomoUserFakeIPPrefixLen = len(policy.MihomoFakeIPFilterRules)
 	for _, gs := range policy.GameProxySuffixes {
@@ -692,7 +713,11 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 		}
 	}
 	for _, d := range policy.ForceDirectDomains {
-		appendNSDirect(d)
+		key := "+." + d
+		if _, dup := seenNSDirect[key]; !dup {
+			seenNSDirect[key] = struct{}{}
+			policy.MihomoDirectNSPolicyDomains = append(policy.MihomoDirectNSPolicyDomains, key)
+		}
 	}
 	if ir.DNS.IsFakeIPBuiltinEnabled() {
 		for _, pt := range BuiltinPTDirectDomains {
@@ -764,7 +789,13 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 		addPattern(f)
 	}
 	for _, d := range policy.ForceDirectDomains {
-		addPattern(d)
+		if d == "" {
+			continue
+		}
+		if _, dup := seenSuffix[d]; !dup {
+			seenSuffix[d] = struct{}{}
+			policy.SingboxDirectSuffixes = append(policy.SingboxDirectSuffixes, d)
+		}
 	}
 	return policy
 }

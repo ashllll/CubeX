@@ -5,8 +5,21 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
+
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 )
+
+const maxMCPRequestBytes = 1 << 20
+
+func isTrustedMCPOrigin(origin string) bool {
+	return netutil.IsTrustedOrigin(origin)
+}
+
+func isSameMCPOrigin(origin string, r *http.Request) bool {
+	return netutil.IsSameOriginRequest(origin, r)
+}
 
 // GatewayProvider defines the contract that CubeX Server must fulfill for the MCP server.
 type GatewayProvider interface {
@@ -66,7 +79,24 @@ type ToolDefinition struct {
 
 // ServeHTTP handles both POST (JSON-RPC) and GET (MCP SSE / metadata discovery).
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		if isTrustedMCPOrigin(origin) {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+		} else if isSameMCPOrigin(origin, r) {
+			w.Header().Set("Vary", "Origin")
+		} else {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(RPCResponse{
+				JSONRPC: "2.0",
+				Error:   &RPCError{Code: -32600, Message: "Forbidden: untrusted cross-origin request (configure CUBEX_ALLOWED_ORIGINS for custom plain-HTTP FQDN)"},
+			})
+			return
+		}
+	}
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 	if r.Method == http.MethodOptions {
@@ -93,9 +123,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		s.writeRPCError(w, nil, -32700, "Parse error: unable to read body")
+	r.Body = http.MaxBytesReader(w, r.Body, maxMCPRequestBytes)
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxMCPRequestBytes+1))
+	if err != nil || int64(len(body)) > maxMCPRequestBytes {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_ = json.NewEncoder(w).Encode(RPCResponse{
+			JSONRPC: "2.0",
+			Error:   &RPCError{Code: -32600, Message: "Invalid Request: body exceeds 1 MiB limit"},
+		})
 		return
 	}
 	var req RPCRequest

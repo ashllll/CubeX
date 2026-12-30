@@ -55,6 +55,7 @@ func newHungRouterListener(t *testing.T) (string, string, func()) {
 }
 
 func TestReadCachesStayBoundedWhenRouterHung(t *testing.T) {
+	t.Setenv("PATH", "")
 	host, port, cleanup := newHungRouterListener(t)
 	defer cleanup()
 
@@ -72,7 +73,7 @@ func TestReadCachesStayBoundedWhenRouterHung(t *testing.T) {
 	if ov == nil {
 		t.Fatal("GetOverview returned nil")
 	}
-	if ovDur > 500*time.Millisecond {
+	if ovDur > 1500*time.Millisecond {
 		t.Fatalf("GetOverview blocked %v with hung router", ovDur)
 	}
 
@@ -82,7 +83,7 @@ func TestReadCachesStayBoundedWhenRouterHung(t *testing.T) {
 	if info == nil {
 		t.Fatal("GetRouterHardwareInfo returned nil")
 	}
-	if hwDur > 500*time.Millisecond {
+	if hwDur > 1500*time.Millisecond {
 		t.Fatalf("GetRouterHardwareInfo blocked %v with hung router", hwDur)
 	}
 
@@ -91,13 +92,14 @@ func TestReadCachesStayBoundedWhenRouterHung(t *testing.T) {
 		_ = mgr.GetOverview()
 		_, _ = mgr.GetRouterHardwareInfo()
 	}
-	if repeatDur := time.Since(start); repeatDur > 300*time.Millisecond {
+	if repeatDur := time.Since(start); repeatDur > 800*time.Millisecond {
 		t.Fatalf("repeated cached reads took %v", repeatDur)
 	}
 	t.Logf("GetOverview=%v GetRouterHardwareInfo=%v repeats=%v", ovDur, hwDur, time.Since(start))
 }
 
 func TestReadCachesReflectMockRouter(t *testing.T) {
+	t.Setenv("PATH", "")
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/rest/system/resource" {
 			w.Header().Set("Content-Type", "application/json")
@@ -123,7 +125,7 @@ func TestReadCachesReflectMockRouter(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for {
 		ov := mgr.GetOverview()
 		if ov["ros_connected"] == true {

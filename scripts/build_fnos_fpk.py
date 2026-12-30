@@ -13,7 +13,10 @@ import shutil
 import tarfile
 import hashlib
 import subprocess
-from PIL import Image
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
@@ -169,18 +172,27 @@ services:
     with open(os.path.join(pkg_dir, "app", "ui", "config"), "w", encoding="utf-8") as f:
         json.dump(ui_config, f, indent=4)
 
-    # 5. 图标资源生成 (从 assets/logo.png 转换)
+    # 5. 图标资源生成 (从 assets/logo.png 转换；无 Pillow 环境自动降级拷贝原始 PNG)
     src_logo = "assets/logo.png"
     if os.path.exists(src_logo):
-        img = Image.open(src_logo).convert("RGBA")
-        img_64 = img.resize((64, 64), Image.Resampling.LANCZOS)
-        img_256 = img.resize((256, 256), Image.Resampling.LANCZOS)
+        if Image is not None:
+            img = Image.open(src_logo).convert("RGBA")
+            img_64 = img.resize((64, 64), Image.Resampling.LANCZOS)
+            img_256 = img.resize((256, 256), Image.Resampling.LANCZOS)
 
-        img_64.save(os.path.join(pkg_dir, "ICON.PNG"))
-        img_256.save(os.path.join(pkg_dir, "ICON_256.PNG"))
+            img_64.save(os.path.join(pkg_dir, "ICON.PNG"))
+            img_256.save(os.path.join(pkg_dir, "ICON_256.PNG"))
 
-        img_64.save(os.path.join(pkg_dir, "app", "ui", "images", "icon_64.png"))
-        img_256.save(os.path.join(pkg_dir, "app", "ui", "images", "icon_256.png"))
+            img_64.save(os.path.join(pkg_dir, "app", "ui", "images", "icon_64.png"))
+            img_256.save(os.path.join(pkg_dir, "app", "ui", "images", "icon_256.png"))
+        else:
+            for dst in (
+                os.path.join(pkg_dir, "ICON.PNG"),
+                os.path.join(pkg_dir, "ICON_256.PNG"),
+                os.path.join(pkg_dir, "app", "ui", "images", "icon_64.png"),
+                os.path.join(pkg_dir, "app", "ui", "images", "icon_256.png"),
+            ):
+                shutil.copy2(src_logo, dst)
 
     # 6. config/privilege 权限声明 (Docker 容器需 root 权能激活网络与 TUN)
     privilege_json = {

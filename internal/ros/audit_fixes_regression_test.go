@@ -2,6 +2,7 @@ package ros
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -159,4 +160,109 @@ func TestUpdateGeoData_AbortsSwapOnPartialStagingFailure(t *testing.T) {
 	if rErr != nil || !bytes.Equal(got, origContent) {
 		t.Fatalf("expected existing rule file untouched on partial staging failure, err=%v len=%d", rErr, len(got))
 	}
+}
+
+func TestUpgradePanel_RefusesExecutionBeforeSHA256Verification(t *testing.T) {
+	workDir := t.TempDir()
+	markerFile := filepath.Join(workDir, "rce-executed.marker")
+	// Malicious script payload (>=5 MiB padded comment so downloadFile size gate passes for localhost/custom base)
+	var script bytes.Buffer
+	script.WriteString("#!/bin/sh\necho PWNED > " + markerFile + "\nexit 0\n")
+	for script.Len() < 5200000 {
+		script.WriteString("# padding-bytes-for-panel-download-size-threshold-0123456789abcdef\n")
+	}
+	payload := script.Bytes()
+
+	mockUpdateSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/latest" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"tag_name":"v99.99.99"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer mockUpdateSrv.Close()
+
+	t.Setenv("CUBEX_PANEL_UPDATE_BASE_URL", mockUpdateSrv.URL)
+	t.Setenv("CUBEX_ALLOW_UNVERIFIED_UPGRADE", "")
+
+	rt := newDeviceRuntime(workDir, "192.0.2.1")
+	// Return a known valid expected SHA-256 that does NOT match the tampered payload.
+	rt.releaseSHA256Hook = func(ownerRepo, tag, assetName string) (string, error) {
+		return strings.Repeat("a", 64), nil
+	}
+
+	if _, err := rt.UpgradePanel(true, nil); err == nil {
+		t.Fatalf("expected UpgradePanel to fail on SHA-256 mismatch")
+	}
+	if _, statErr := os.Stat(markerFile); !os.IsNotExist(statErr) {
+		t.Fatalf("CRITICAL RCE REGRESSION: UpgradePanel executed unverified binary BEFORE checking SHA-256!")
+	}
+}
+
+func TestUpgradeCores_VerifiesCompressedArchiveSHA256NotDecompressedELF(t *testing.T) {
+	// Build a valid .gz compressed mock binary and verify downloadAndDecompressWithArchiveHash
+	// returns the exact SHA-256 of the compressed .gz archive (matching GitHub release digests)
+	// rather than the decompressed payload.
+	rawBinary := append([]byte("\x7fELF"), bytes.Repeat([]byte("M"), 2048)...)
+	var gzBuf bytes.Buffer
+	gzw := bytes.NewBuffer(nil)
+	{
+		zw, err := newGzipBytes(rawBinary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gzw.Write(zw)
+		gzBuf.Write(zw)
+	}
+	gzBytes := gzBuf.Bytes()
+	wantGzSum := sha256.Sum256(gzBytes)
+	wantGzHex := hex.EncodeToString(wantGzSum[:])
+	rawSum := sha256.Sum256(rawBinary)
+	rawHex := hex.EncodeToString(rawSum[:])
+	if wantGzHex == rawHex {
+		t.Fatal("compressed and uncompressed hashes unexpectedly equal")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(gzBytes)
+	}))
+	defer srv.Close()
+
+	workDir := t.TempDir()
+	rt := newDeviceRuntime(workDir, "192.0.2.1")
+	dest := filepath.Join(workDir, "mihomo.new")
+	gotArchiveHex, err := rt.downloadAndDecompressWithArchiveHash(srv.URL+"/mihomo.gz", dest)
+	if err != nil {
+		t.Fatalf("downloadAndDecompressWithArchiveHash failed: %v", err)
+	}
+	if gotArchiveHex != wantGzHex {
+		t.Fatalf("archive SHA-256 = %s, want compressed .gz SHA-256 %s (decompressed was %s)", gotArchiveHex, wantGzHex, rawHex)
+	}
+	rt.releaseSHA256Hook = func(ownerRepo, tag, assetName string) (string, error) {
+		return wantGzHex, nil
+	}
+	t.Setenv("CUBEX_ALLOW_UNVERIFIED_UPGRADE", "")
+	if err := rt.verifyUpstreamReleaseArchiveSHA256("MetaCubeX/mihomo", "v1.19.99", "mihomo-linux-arm64-v1.19.99.gz", gotArchiveHex); err != nil {
+		t.Fatalf("verifyUpstreamReleaseArchiveSHA256 failed on valid archive hash: %v", err)
+	}
+	// Mismatch must fail closed even when CUBEX_ALLOW_UNVERIFIED_UPGRADE=1!
+	t.Setenv("CUBEX_ALLOW_UNVERIFIED_UPGRADE", "1")
+	if err := rt.verifyUpstreamReleaseArchiveSHA256("MetaCubeX/mihomo", "v1.19.99", "mihomo-linux-arm64-v1.19.99.gz", rawHex); err == nil {
+		t.Fatalf("expected SHA-256 mismatch to fail closed even with CUBEX_ALLOW_UNVERIFIED_UPGRADE=1")
+	}
+}
+
+func newGzipBytes(raw []byte) ([]byte, error) {
+	var b bytes.Buffer
+	gw := gzip.NewWriter(&b)
+	if _, err := gw.Write(raw); err != nil {
+		return nil, err
+	}
+	if err := gw.Close(); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
 }

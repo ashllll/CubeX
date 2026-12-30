@@ -290,13 +290,7 @@ func NewServer(dir string, corePID int) (*Server, error) {
 	srv.failOpenCtrl = failoverRuntime.FailOpenCtrl
 	srv.userOverrideMgr = compiler.NewUserOverrideManager(dir)
 	if !inherited && cfgIR != nil {
-		uSpec := srv.userOverrideMgr.GetSpec()
-		cfgIR.UserOverrides = &schema.UserOverrideRules{
-			ForceDirectDomains: uSpec.ForceDirectDomains,
-			ForceProxyDomains:  uSpec.ForceProxyDomains,
-			ForceRejectDomains: uSpec.ForceRejectDomains,
-			ForceGroupRules:    uSpec.ForceGroupRules,
-		}
+		syncUserOverridesOnBoot(cfgIR, srv.userOverrideMgr)
 		engMgr.UpdateIR(cfgIR)
 	}
 	srv.stallDetector = probe.NewPassiveStallDetector()
@@ -1254,6 +1248,73 @@ func syncDNSRewritesOnBoot(cfgIR *schema.ConfigIR, rwMgr *dnsrewrite.Manager) {
 	}
 	cfgIR.DNSRewriteEnabled = rwCfg.Enabled
 	cfgIR.DNSRewrites = rwCfg.Rules
+}
+
+// syncUserOverridesOnBoot reconciles config.ir.json user_overrides with user_overrides.json without
+// letting a missing/empty user_overrides.json wipe rules persisted in config.ir.json on cold boot.
+func syncUserOverridesOnBoot(cfgIR *schema.ConfigIR, uoMgr *compiler.UserOverrideManager) {
+	if cfgIR == nil || uoMgr == nil {
+		return
+	}
+	uSpec := uoMgr.GetSpec()
+	mgrHasAny := len(uSpec.ForceDirectDomains) > 0 || len(uSpec.ForceProxyDomains) > 0 ||
+		len(uSpec.ForceRejectDomains) > 0 || len(uSpec.ForceGroupRules) > 0
+	if !mgrHasAny && cfgIR.UserOverrides != nil {
+		irHasAny := len(cfgIR.UserOverrides.ForceDirectDomains) > 0 ||
+			len(cfgIR.UserOverrides.ForceProxyDomains) > 0 ||
+			len(cfgIR.UserOverrides.ForceRejectDomains) > 0 ||
+			len(cfgIR.UserOverrides.ForceGroupRules) > 0
+		if irHasAny {
+			if err := uoMgr.UpdateSpec(compiler.UserOverrideSpec{
+				ForceDirectDomains: cfgIR.UserOverrides.ForceDirectDomains,
+				ForceProxyDomains:  cfgIR.UserOverrides.ForceProxyDomains,
+				ForceRejectDomains: cfgIR.UserOverrides.ForceRejectDomains,
+				ForceGroupRules:    cfgIR.UserOverrides.ForceGroupRules,
+			}); err != nil {
+				log.Printf("[UserOverrides] failed to migrate config.ir.json overrides into user_overrides.json: %v", err)
+				return
+			}
+			uSpec = uoMgr.GetSpec()
+		}
+	}
+	cfgIR.UserOverrides = &schema.UserOverrideRules{
+		ForceDirectDomains: uSpec.ForceDirectDomains,
+		ForceProxyDomains:  uSpec.ForceProxyDomains,
+		ForceRejectDomains: uSpec.ForceRejectDomains,
+		ForceGroupRules:    uSpec.ForceGroupRules,
+	}
+}
+
+// syncManagersFromIR synchronizes authoritative sidecar managers (user_overrides.json, dns_rewrite.json)
+// from an explicitly restored or rolled-back ConfigIR snapshot before applying the IR.
+func (s *Server) syncManagersFromIR(ir *schema.ConfigIR) {
+	if s == nil || ir == nil {
+		return
+	}
+	if s.userOverrideMgr != nil {
+		var spec compiler.UserOverrideSpec
+		if ir.UserOverrides != nil {
+			spec = compiler.UserOverrideSpec{
+				ForceDirectDomains: ir.UserOverrides.ForceDirectDomains,
+				ForceProxyDomains:  ir.UserOverrides.ForceProxyDomains,
+				ForceRejectDomains: ir.UserOverrides.ForceRejectDomains,
+				ForceGroupRules:    ir.UserOverrides.ForceGroupRules,
+			}
+		}
+		if err := s.userOverrideMgr.UpdateSpec(spec); err != nil {
+			log.Printf("[UserOverrides] failed to sync restored IR overrides: %v", err)
+		}
+	}
+	if s.dnsRewriteMgr != nil {
+		rules := make([]schema.DNSRewriteRule, len(ir.DNSRewrites))
+		copy(rules, ir.DNSRewrites)
+		if err := s.dnsRewriteMgr.SaveConfig(dnsrewrite.Config{
+			Enabled: ir.DNSRewriteEnabled,
+			Rules:   rules,
+		}); err != nil {
+			log.Printf("[DNSRewrite] failed to sync restored IR rewrites: %v", err)
+		}
+	}
 }
 
 // ──────────────────────────────────────────────

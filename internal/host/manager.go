@@ -256,11 +256,24 @@ func NormalizeHostConfigDefaults(cfg HostConfig) HostConfig {
 
 func (m *Manager) loadConfig() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if data, err := os.ReadFile(m.configFile); err == nil {
-		_ = json.Unmarshal(data, &m.config)
-		m.config = NormalizeHostConfigDefaults(m.config)
+		var loaded HostConfig
+		if json.Unmarshal(data, &loaded) == nil {
+			m.config = NormalizeHostConfigDefaults(loaded)
+		}
 	}
+	m.cachedInfo = nil
+	m.mu.Unlock()
+	m.probeCacheMu.Lock()
+	m.probeCacheInfo = nil
+	m.probeCacheErr = nil
+	m.probeCacheAt = time.Time{}
+	m.probeCacheMu.Unlock()
+}
+
+// ReloadConfig reloads host-config.json from disk and invalidates cached probe results.
+func (m *Manager) ReloadConfig() {
+	m.loadConfig()
 }
 
 // IsGenericRouterPlatform reports whether platformType represents a generic/Xiaomi Linux router managed solely via SSH static route push.

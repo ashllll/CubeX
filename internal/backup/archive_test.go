@@ -71,6 +71,7 @@ func TestExportAndImportConfigTarGz_DesensitizedAndFiltered(t *testing.T) {
 			"uuid": "11111111-2222-3333-4444-555555555555",
 			"password": "pw123",
 			"raw_config": {
+				"obfs": "salamander",
 				"obfs-password": "hy2-obfs-secret",
 				"auth-str": "hy2-auth-secret",
 				"reality-opts": {
@@ -129,6 +130,19 @@ func TestExportAndImportConfigTarGz_DesensitizedAndFiltered(t *testing.T) {
 		if strings.Contains(irExported, leaked) {
 			t.Fatalf("exported config.ir.json leaked unmasked secret %q: %s", leaked, irExported)
 		}
+	}
+	if !strings.Contains(irExported, `"salamander"`) {
+		t.Fatalf("expected protocol enum obfs:\"salamander\" preserved without false masking, got: %s", irExported)
+	}
+
+	// Full migration export (desensitize=false) round-trips cleanly through ImportConfigTarGz!
+	var fullArchive bytes.Buffer
+	if err := ExportConfigTarGzWithOptions(srcRoot, &fullArchive, false); err != nil {
+		t.Fatalf("ExportConfigTarGzWithOptions(false) failed: %v", err)
+	}
+	migDst := t.TempDir()
+	if _, err := ImportConfigTarGz(migDst, bytes.NewReader(fullArchive.Bytes()), MaxBackupUploadBytes); err != nil {
+		t.Fatalf("expected full migration archive to import cleanly, got %v", err)
 	}
 
 	// Attempting to import a desensitized/masked archive MUST be refused (P1-2)

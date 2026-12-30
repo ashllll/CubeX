@@ -3,6 +3,8 @@ package netstack
 import (
 	"fmt"
 	"net"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,14 +32,15 @@ func IsIPv6GUA(ip net.IP) bool {
 }
 
 type ipv6PrefixTracker struct {
-	mu             sync.Mutex
-	debounceDelay  time.Duration
-	debounceTimer  *time.Timer
-	pendingEvent          IPv6AddressEvent
-	activePrefixes        map[string]map[string]struct{}
-	lastNotifiedPrefixKey string
-	isClosed              atomic.Bool
-	onChanged             func(event IPv6AddressEvent)
+	mu                 sync.Mutex
+	debounceDelay      time.Duration
+	debounceTimer      *time.Timer
+	pendingEvent       IPv6AddressEvent
+	activePrefixes     map[string]map[string]struct{}
+	lastNotifiedSetSig string
+	hasNotified        bool
+	isClosed           atomic.Bool
+	onChanged          func(event IPv6AddressEvent)
 }
 
 func newIPv6PrefixTracker(debounceDelay time.Duration, onChanged func(event IPv6AddressEvent)) *ipv6PrefixTracker {
@@ -117,6 +120,20 @@ func (t *ipv6PrefixTracker) scheduleLocked() {
 	t.debounceTimer.Reset(t.debounceDelay)
 }
 
+func (t *ipv6PrefixTracker) activePrefixSetSignatureLocked() string {
+	if len(t.activePrefixes) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(t.activePrefixes))
+	for k, addrs := range t.activePrefixes {
+		if len(addrs) > 0 {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, ",")
+}
+
 func (t *ipv6PrefixTracker) fireDebouncedEvent() {
 	t.mu.Lock()
 	if t.isClosed.Load() {
@@ -124,13 +141,14 @@ func (t *ipv6PrefixTracker) fireDebouncedEvent() {
 		return
 	}
 	event := t.pendingEvent
-	prefixKey := ipv6PrefixKey(event.Interface, event.IP.To16(), event.PrefixLen)
-	if prefixKey == t.lastNotifiedPrefixKey {
-		// Same prefix re-added after a transient delete/RA renewal: not a real PD shift.
+	sig := t.activePrefixSetSignatureLocked()
+	if t.hasNotified && sig == t.lastNotifiedSetSig {
+		// Active prefix set settled back to the previously notified set after transient delete/RA renewal.
 		t.mu.Unlock()
 		return
 	}
-	t.lastNotifiedPrefixKey = prefixKey
+	t.hasNotified = true
+	t.lastNotifiedSetSig = sig
 	t.mu.Unlock()
 	if t.onChanged != nil {
 		t.onChanged(event)

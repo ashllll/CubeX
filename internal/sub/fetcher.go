@@ -25,7 +25,23 @@ const (
 	proxyReadyDialWindow = 80 * time.Millisecond
 )
 
-var urlSanitizeRegexp = regexp.MustCompile(`https?://[^\s"'<>()]+`)
+var (
+	urlSanitizeRegexp               = regexp.MustCompile(`https?://[^\s"'<>()]+`)
+	errBlockedSSRFTarget            = errors.New("blocked loopback/link-local subscription address")
+	errBlockedLinkLocalSSRF         = errors.New("blocked link-local metadata subscription address")
+	errBlockedLoopbackOrSinkholeDNS = errors.New("host resolved to local loopback or sinkholed address")
+)
+
+func isBlockedSSRFIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+}
+
+func isLinkLocalSSRFIP(ip net.IP) bool {
+	return ip != nil && (ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast())
+}
 
 // FetchError 为订阅拉取提供结构化失败归因，严格只保留域名（脱敏隐藏路径与 token）。
 type FetchError struct {
@@ -189,45 +205,76 @@ func classifyRawErrorString(err error) string {
 }
 
 // CreateFastDualStackDialer returns a dial function that prioritizes IPv4 addresses,
-// preventing hanging on unreachable IPv6 routes when DNS returns AAAA records (Happy Eyeballs fast fallback).
+// preventing hanging on unreachable IPv6 routes when DNS returns AAAA records (Happy Eyeballs fast fallback)
+// while rejecting resolved loopback/link-local/unspecified SSRF addresses by default.
 func CreateFastDualStackDialer() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return createDualStackDialerWithLookup(false, nil)
+}
+
+func createDualStackDialerWithLookup(allowPrivate bool, customLookup func(ctx context.Context, host string) ([]net.IP, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	dialer := &net.Dialer{
 		Timeout:       8 * time.Second,
 		KeepAlive:     30 * time.Second,
 		FallbackDelay: 150 * time.Millisecond,
 	}
+	lookup := customLookup
+	if lookup == nil {
+		lookup = func(ctx context.Context, host string) ([]net.IP, error) {
+			return net.DefaultResolver.LookupIP(ctx, "ip", host)
+		}
+	}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
+			if !allowPrivate {
+				return nil, err
+			}
 			return dialer.DialContext(ctx, network, addr)
 		}
-		// Resolve IPs and prioritize IPv4 to eliminate timeout delays on unreachable IPv6 routes
-		ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
-		if err == nil && len(ips) > 0 {
-			var v4s []net.IP
-			var v6s []net.IP
+		if ip := net.ParseIP(host); ip != nil {
+			if !allowPrivate && isBlockedSSRFIP(ip) {
+				return nil, fmt.Errorf("%w: %q", errBlockedSSRFTarget, ip.String())
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		}
+		// Resolve IPs and prioritize IPv4 to eliminate timeout delays on unreachable IPv6 routes.
+		ips, err := lookup(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+		}
+		if !allowPrivate {
 			for _, ip := range ips {
-				if ip.To4() != nil {
-					v4s = append(v4s, ip)
-				} else {
-					v6s = append(v6s, ip)
+				if isLinkLocalSSRFIP(ip) {
+					return nil, fmt.Errorf("%w: host %q resolved to %s", errBlockedLinkLocalSSRF, host, ip.String())
 				}
-			}
-			sortedIPs := append(v4s, v6s...)
-			var lastErr error
-			for _, ip := range sortedIPs {
-				targetAddr := net.JoinHostPort(ip.String(), port)
-				conn, err := dialer.DialContext(ctx, network, targetAddr)
-				if err == nil {
-					return conn, nil
+				if isBlockedSSRFIP(ip) {
+					return nil, fmt.Errorf("%w: host %q resolved to %s", errBlockedLoopbackOrSinkholeDNS, host, ip.String())
 				}
-				lastErr = err
-			}
-			if lastErr != nil {
-				return nil, lastErr
 			}
 		}
-		return dialer.DialContext(ctx, network, addr)
+		var v4s []net.IP
+		var v6s []net.IP
+		for _, ip := range ips {
+			if ip.To4() != nil {
+				v4s = append(v4s, ip)
+			} else {
+				v6s = append(v6s, ip)
+			}
+		}
+		sortedIPs := append(v4s, v6s...)
+		var lastErr error
+		for _, ip := range sortedIPs {
+			targetAddr := net.JoinHostPort(ip.String(), port)
+			conn, dErr := dialer.DialContext(ctx, network, targetAddr)
+			if dErr == nil {
+				return conn, nil
+			}
+			lastErr = dErr
+		}
+		return nil, lastErr
 	}
 }
 
@@ -242,6 +289,8 @@ type FetchOptions struct {
 	AllowInsecureTLS bool
 	// AllowPrivateTargets 允许访问 loopback/link-local 目标（默认 false，防止 SSRF；仅测试或显式受信任内网使用）。
 	AllowPrivateTargets bool
+	// LookupIP allows deterministic DNS resolution injection in unit tests.
+	LookupIP func(ctx context.Context, host string) ([]net.IP, error)
 }
 
 // Fetcher downloads and synchronizes subscription nodes.
@@ -251,6 +300,7 @@ type Fetcher struct {
 	uaBackoff           time.Duration
 	allowInsecureTLS    bool
 	allowPrivateTargets bool
+	lookupIP            func(ctx context.Context, host string) ([]net.IP, error)
 }
 
 // NewFetcher creates a subscription fetcher with high-speed timeout, IPv4-first dialing and verified TLS configuration.
@@ -261,7 +311,7 @@ func NewFetcher() *Fetcher {
 // NewFetcherWithOptions creates a subscription fetcher configured with custom proxy readiness probe, security options and backoff.
 func NewFetcherWithOptions(opts FetchOptions) *Fetcher {
 	tr := &http.Transport{
-		DialContext:     CreateFastDualStackDialer(),
+		DialContext:     createDualStackDialerWithLookup(opts.AllowPrivateTargets, opts.LookupIP),
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: opts.AllowInsecureTLS},
 	}
 	backoff := opts.UABackoff
@@ -291,6 +341,7 @@ func NewFetcherWithOptions(opts FetchOptions) *Fetcher {
 		uaBackoff:           backoff,
 		allowInsecureTLS:    opts.AllowInsecureTLS,
 		allowPrivateTargets: opts.AllowPrivateTargets,
+		lookupIP:            opts.LookupIP,
 	}
 }
 
@@ -316,10 +367,8 @@ func validateSubscriptionURL(rawURL string, allowPrivate bool) error {
 		if host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "metadata.google.internal" {
 			return fmt.Errorf("blocked loopback/metadata subscription host %q", host)
 		}
-		if ip := net.ParseIP(host); ip != nil {
-			if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-				return fmt.Errorf("blocked loopback/link-local subscription address %q", ip.String())
-			}
+		if ip := net.ParseIP(host); ip != nil && isBlockedSSRFIP(ip) {
+			return fmt.Errorf("%w: %q", errBlockedSSRFTarget, ip.String())
 		}
 	}
 	return nil
@@ -420,9 +469,11 @@ func (f *Fetcher) FetchWithContext(ctx context.Context, urlStr string) (*FetchRe
 	}
 	proxyURL, pErr := url.Parse(mixedAddr)
 	if pErr == nil {
+		// Remote proxy resolves target hostnames on the outbound node, bypassing poisoned/sinkholed local DNS;
+		// validateSubscriptionURL still guards literal loopback/link-local hosts on initial request and redirects.
 		proxyTr := &http.Transport{
 			Proxy:           http.ProxyURL(proxyURL),
-			DialContext:     CreateFastDualStackDialer(),
+			DialContext:     createDualStackDialerWithLookup(true, f.lookupIP),
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: f.allowInsecureTLS},
 		}
 		defer proxyTr.CloseIdleConnections()
@@ -571,6 +622,27 @@ func (f *Fetcher) doFetchSingleUA(ctx context.Context, urlStr string, client *ht
 	req.Header.Set("User-Agent", userAgent)
 	resp, err := client.Do(req)
 	if err != nil {
+		if errors.Is(err, errBlockedSSRFTarget) || errors.Is(err, errBlockedLinkLocalSSRF) {
+			msg := fmt.Sprintf("invalid subscription url: %s", sanitizeNetworkErrDetail(err, urlStr, domain))
+			return nil, false, &FetchError{
+				Category:        "invalid_url",
+				Domain:          domain,
+				ExplicitRefusal: true,
+				Hint:            SuggestFetchHint("invalid_url", 0, msg),
+				Message:         msg,
+				Err:             err,
+			}
+		}
+		if errors.Is(err, errBlockedLoopbackOrSinkholeDNS) {
+			msg := fmt.Sprintf("network request failed (dns_failed) for host %s: %s", domain, sanitizeNetworkErrDetail(err, urlStr, domain))
+			return nil, false, &FetchError{
+				Category: "dns_failed",
+				Domain:   domain,
+				Hint:     SuggestFetchHint("dns_failed", 0, msg),
+				Message:  msg,
+				Err:      err,
+			}
+		}
 		cat := classifyRawErrorString(err)
 		msg := fmt.Sprintf("network request failed (%s) for host %s: %s", cat, domain, sanitizeNetworkErrDetail(err, urlStr, domain))
 		return nil, false, &FetchError{

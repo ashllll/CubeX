@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/zyeyefyass/CubeX/internal/schema"
+	"gopkg.in/yaml.v3"
 )
 
 func TestMain(m *testing.M) {
@@ -61,13 +62,105 @@ func runEngineTestHelper() {
 		os.Exit(1)
 	}
 
-	clashAddr := os.Getenv("CUBEX_FAKE_CLASH_ADDR")
+	clashAddr := ""
+	mixedPort := 0
+	dnsListenAddr := ""
+	var cfgPath string
+	for i := 1; i < len(os.Args)-1; i++ {
+		if os.Args[i] == "-f" || os.Args[i] == "-c" {
+			cfgPath = os.Args[i+1]
+			break
+		}
+	}
+	if cfgPath != "" {
+		if raw, rErr := os.ReadFile(cfgPath); rErr == nil {
+			if isMihomo {
+				var ym struct {
+					ExternalController string `yaml:"external-controller"`
+					MixedPort          int    `yaml:"mixed-port"`
+					DNS                struct {
+						Listen string `yaml:"listen"`
+					} `yaml:"dns"`
+				}
+				if yaml.Unmarshal(raw, &ym) == nil {
+					clashAddr = strings.TrimSpace(ym.ExternalController)
+					mixedPort = ym.MixedPort
+					dnsListenAddr = strings.TrimSpace(ym.DNS.Listen)
+				}
+			} else {
+				var sb struct {
+					Experimental struct {
+						ClashAPI struct {
+							ExternalController string `json:"external_controller"`
+						} `json:"clash_api"`
+					} `json:"experimental"`
+					Inbounds []struct {
+						Type       string `json:"type"`
+						Tag        string `json:"tag"`
+						ListenPort int    `json:"listen_port"`
+					} `json:"inbounds"`
+				}
+				if json.Unmarshal(raw, &sb) == nil {
+					clashAddr = strings.TrimSpace(sb.Experimental.ClashAPI.ExternalController)
+					for _, inb := range sb.Inbounds {
+						if inb.Type == "mixed" && inb.ListenPort > 0 {
+							mixedPort = inb.ListenPort
+						}
+						if (inb.Tag == "dns-in" || inb.Type == "direct") && inb.ListenPort > 0 && dnsListenAddr == "" {
+							dnsListenAddr = "127.0.0.1:" + strconv.Itoa(inb.ListenPort)
+						}
+					}
+				}
+			}
+		}
+	}
+	if clashAddr == "" {
+		clashAddr = os.Getenv("CUBEX_FAKE_CLASH_ADDR")
+	}
+	if mixedPort > 0 {
+		if mln, mErr := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(mixedPort)); mErr == nil {
+			go func() {
+				for {
+					c, aErr := mln.Accept()
+					if aErr != nil {
+						return
+					}
+					_ = c.Close()
+				}
+			}()
+		}
+	}
+	if dnsListenAddr != "" {
+		if _, dPort, sErr := net.SplitHostPort(dnsListenAddr); sErr == nil && dPort != "" {
+			if pc, uErr := net.ListenPacket("udp", "127.0.0.1:"+dPort); uErr == nil {
+				go func() {
+					buf := make([]byte, 512)
+					for {
+						n, peer, rErr := pc.ReadFrom(buf)
+						if rErr != nil {
+							return
+						}
+						if n >= 12 {
+							resp := make([]byte, n)
+							copy(resp, buf[:n])
+							resp[2] = 0x81
+							resp[3] = 0x80
+							_, _ = pc.WriteTo(resp, peer)
+						}
+					}
+				}()
+			}
+		}
+	}
 	if clashAddr != "" {
 		ln, err := net.Listen("tcp", clashAddr)
 		if err != nil {
 			os.Exit(2)
 		}
 		mux := http.NewServeMux()
+		mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"version": "v1.19.0"})
+		})
 		mux.HandleFunc("/proxies", func(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"proxies": map[string]any{}})
 		})
@@ -255,6 +348,7 @@ func TestSwitchEngine_BlockedWhenTunUnavailable(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	mgr := NewManager(tmpDir, schema.NewDefaultIR())
+	defer mgr.Stop()
 	res, err := mgr.SwitchEngine(schema.EngineSingbox)
 	if err == nil || res == nil || res.Success {
 		t.Fatalf("expected SwitchEngine to block when /dev/net/tun is unavailable, got res=%+v err=%v", res, err)

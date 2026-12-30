@@ -55,6 +55,14 @@ var allowlistedConfigSet = func() map[string]bool {
 
 // ExportConfigTarGz packs desensitized core configuration files from the active data directory into a .tar.gz stream.
 func ExportConfigTarGz(rootDir string, w io.Writer) error {
+	return ExportConfigTarGzWithOptions(rootDir, w, true)
+}
+
+// ExportConfigTarGzWithOptions packs allowlisted core configuration files from the active data directory
+// into a .tar.gz stream. When desensitize is false, full migration credentials are preserved so the
+// resulting archive can be losslessly restored by ImportConfigTarGz; when desensitize is true, credentials
+// are masked for safe diagnostic sharing and blocked from overwriting live state on import.
+func ExportConfigTarGzWithOptions(rootDir string, w io.Writer, desensitize bool) error {
 	if w == nil {
 		return fmt.Errorf("output writer is nil")
 	}
@@ -79,7 +87,10 @@ func ExportConfigTarGz(rootDir string, w io.Writer) error {
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
-		payload := desensitizeConfigFile(name, raw)
+		payload := raw
+		if desensitize {
+			payload = desensitizeConfigFile(name, raw)
+		}
 		hdr := &tar.Header{
 			Name:     name,
 			Mode:     0600,
@@ -184,6 +195,15 @@ func desensitizeConfigFile(name string, raw []byte) []byte {
 	return raw
 }
 
+func isKnownObfsProtocolType(val string) bool {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "none", "salamander", "tls", "http", "websocket", "quic":
+		return true
+	default:
+		return false
+	}
+}
+
 func maskSensitiveRecursive(v any) {
 	switch node := v.(type) {
 	case map[string]any:
@@ -191,6 +211,9 @@ func maskSensitiveRecursive(v any) {
 			lowKey := strings.ToLower(strings.TrimSpace(k))
 			if sensitiveMaskKeys[lowKey] {
 				if s, ok := val.(string); ok && s != "" {
+					if lowKey == "obfs" && isKnownObfsProtocolType(s) {
+						continue
+					}
 					node[k] = "******"
 					continue
 				}

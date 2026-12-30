@@ -3,6 +3,7 @@ package security
 import (
 	"encoding/base64"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -12,22 +13,29 @@ import (
 
 // isEncryptedDNSEndpoint reports whether raw specifies an encrypted DNS upstream
 // (DoH, DoT, DoQ, HTTP/3 DoH, or a valid encrypted DNSCrypt/DoH/DoT/DoQ/ODoH sdns:// stamp).
-// Plaintext schemes such as tcp://, udp://, bare IP addresses, and plain sdns:// stamps return false.
+// Plaintext schemes such as tcp://, udp://, bare IP addresses, hostless URLs, and plain sdns:// stamps return false.
 func isEncryptedDNSEndpoint(raw string) bool {
 	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	if idx := strings.IndexByte(trimmed, '#'); idx != -1 {
+		trimmed = strings.TrimSpace(trimmed[:idx])
+	}
 	if trimmed == "" {
 		return false
 	}
 	lower := strings.ToLower(trimmed)
 	for _, prefix := range []string{"https://", "tls://", "quic://", "h3://"} {
 		if strings.HasPrefix(lower, prefix) {
-			return len(trimmed) > len(prefix)
+			u, err := url.Parse(trimmed)
+			return err == nil && u != nil && strings.TrimSpace(u.Hostname()) != ""
 		}
 	}
 	if strings.HasPrefix(lower, "sdns://") {
 		payload := strings.TrimRight(trimmed[len("sdns://"):], "=")
 		decoded, err := base64.RawURLEncoding.DecodeString(payload)
-		if err != nil || len(decoded) == 0 {
+		if err != nil || len(decoded) < 9 {
 			return false
 		}
 		// DNSCrypt stamp byte 0: 0x00 is plain DNS; 0x01 DNSCrypt, 0x02 DoH, 0x03 DoT, 0x04 DoQ, 0x05 ODoH.
@@ -104,10 +112,14 @@ func RunSecurityAudit(ir *schema.ConfigIR) *SecurityAuditReport {
 	totalScore := totalScoreAccum / 6
 	rating := "配置加固完成 (100 分)"
 	summary := "6 项安全配置校验全部通过：DNS 无明文回退、IPv6/Type65 阻断与 QUIC 策略已配置；WebRTC 实测覆盖度见审计日志。"
+	autoRemediablePending := !ipv6Item.Remediated || !fallbackItem.Remediated || !quicItem.Remediated || !ir.DNS.EnableFakeIP
 	canAutoRemediate := false
 	if totalScore < 100 {
-		canAutoRemediate = true
-		if totalScore >= 85 {
+		canAutoRemediate = autoRemediablePending
+		if !autoRemediablePending {
+			rating = "存在手动待修项"
+			summary = fmt.Sprintf("安全体检得分 %d 分。自动加固项均已就绪，但自定义 RemoteDNS 仍包含明文或无效上游，请在 DNS 设置中手动替换为加密 DoH/DoT/DoQ 端点。", totalScore)
+		} else if totalScore >= 85 {
 			rating = "良好防护 (建议一键自愈)"
 			summary = fmt.Sprintf("安全体检得分 %d 分。系统整体安全，但存在部分可优化防御项（如 IPv6 侧漏风险或 QUIC 丢包降级），推荐执行一键自愈加固。", totalScore)
 		} else {

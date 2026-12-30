@@ -327,7 +327,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	cleanFakeIPFilterRules := insertLayer4FakeIPRealIPRules(dnsPolicy.MihomoFakeIPFilterRules, availableLayer4DirectTags, dnsPolicy.MihomoUserFakeIPPrefixLen)
 	dnsListenHost := "0.0.0.0"
 	effectiveDNSPort := dnsPort
-	if slotActive {
+	if slotActive || !net.AllowLAN {
 		dnsListenHost = "127.0.0.1"
 	} else if portableActive {
 		dnsListenHost = "127.0.0.1"
@@ -366,15 +366,10 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		dnsMap["fake-ip-ttl"] = 1
 		dnsMap["fake-ip-filter-mode"] = "rule"
 		dnsMap["fake-ip-filter"] = cleanFakeIPFilterRules
-		enabledGroupSet := make(map[string]struct{}, len(ir.Groups))
-		for _, g := range ir.Groups {
-			if !g.Disabled && g.Name != "" {
-				enabledGroupSet[g.Name] = struct{}{}
-			}
-		}
+		enabledTargets := collectEnabledRoutingTargets(ir)
 		// Ordered insertion guarantees Mihomo's first-match-wins nameserver-policy matches:
 		//   (a) LAN / localhost / internal static keys -> directDNSList
-		//   (b) User override keys (ForceGroupRules, ForceProxyDomains, ForceDirectDomains + PT/DDNS) -> strictly above all rule-set: keys
+		//   (b) User override keys (ForceGroupRules, specificity-ordered ForceProxyDomains/ForceDirectDomains, PT/DDNS) -> strictly above all rule-set: keys
 		//   (c) Layer 4 download/CN rule-set: keys -> directDNSList
 		//   (d) rule-set:cn_domain -> directDNSList (plus GameProxySuffixes after Layer 4)
 		//   (e) Catch-all rule-set:cn_not_domain_mrs & rule-set:gfw_mrs -> fallbackDNSList (strictly last)
@@ -389,8 +384,15 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 				}
 				if fg.Group == "DIRECT" {
 					nsPolicy.SetIfAbsent(key, directDNSList)
-				} else if _, ok := enabledGroupSet[fg.Group]; ok {
+				} else if _, ok := enabledTargets[fg.Group]; ok {
 					nsPolicy.SetIfAbsent(key, fallbackDNSList)
+				}
+			}
+			for _, entry := range MergeOverrideDomainRules(dnsPolicy.ForceProxyDomains, dnsPolicy.ForceDirectDomains) {
+				if entry.IsProxy {
+					nsPolicy.SetIfAbsent("+."+entry.Domain, fallbackDNSList)
+				} else {
+					nsPolicy.SetIfAbsent("+."+entry.Domain, directDNSList)
 				}
 			}
 			for _, pat := range dnsPolicy.MihomoProxyNSPolicyDomains {

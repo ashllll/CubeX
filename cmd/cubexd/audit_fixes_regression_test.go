@@ -372,3 +372,220 @@ func TestConfigIRPUT_RejectsInvalidPayloadBeforeMutatingManagers(t *testing.T) {
 		t.Fatalf("dns_rewrite.json was mutated on rejected 400 PUT: %+v", got)
 	}
 }
+
+func TestSyncUserOverridesOnBoot_RollbackAndAllowLANPreservation(t *testing.T) {
+	dir := t.TempDir()
+	uoMgr := compiler.NewUserOverrideManager(dir)
+	ir := schema.NewDefaultIR()
+	ir.Network.AllowLAN = false
+	ir.UserOverrides = &schema.UserOverrideRules{
+		ForceDirectDomains: []string{"boot-direct.example.com"},
+		ForceGroupRules: []schema.ForceGroupRule{
+			{Type: "DOMAIN-SUFFIX", Pattern: "ai.example.com", Group: "AI"},
+		},
+	}
+	syncUserOverridesOnBoot(ir, uoMgr)
+	if len(uoMgr.GetSpec().ForceDirectDomains) != 1 || uoMgr.GetSpec().ForceDirectDomains[0] != "boot-direct.example.com" {
+		t.Fatalf("expected cold boot to migrate config.ir.json overrides into empty user_overrides.json, got %+v", uoMgr.GetSpec())
+	}
+
+	rwMgr := dnsrewrite.NewManager(dir)
+	origRules := []schema.DNSRewriteRule{
+		{ID: "rw-orig", Domain: "orig.lan", Type: schema.DNSRewriteTypeA, Target: "192.0.2.11", Enabled: true},
+	}
+	ir.DNSRewriteEnabled = true
+	ir.DNSRewrites = origRules
+	if err := rwMgr.SaveConfig(dnsrewrite.Config{Enabled: true, Rules: origRules}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{
+		workDir:         dir,
+		engMgr:          engine.NewManager(dir, ir),
+		userOverrideMgr: uoMgr,
+		dnsRewriteMgr:   rwMgr,
+		logBuffer:       NewRingLogBuffer(16),
+	}
+
+	// Snapshot IR before mutating managers, then verify commit-confirm rollback restores managers too.
+	snapJSON, err := json.Marshal(srv.engMgr.GetIR())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := uoMgr.UpdateSpec(compiler.UserOverrideSpec{ForceRejectDomains: []string{"mutated.example.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rwMgr.SaveConfig(dnsrewrite.Config{Enabled: false, Rules: nil}); err != nil {
+		t.Fatal(err)
+	}
+	_ = srv.executeCommitConfirmRollback(CommitConfirmTx{
+		TxID:           "tx-test",
+		Action:         "test-rollback",
+		IRSnapshotJSON: snapJSON,
+	})
+	if got := uoMgr.GetSpec().ForceDirectDomains; len(got) != 1 || got[0] != "boot-direct.example.com" {
+		t.Fatalf("rollback failed to restore userOverrideMgr: %+v", uoMgr.GetSpec())
+	}
+	if got := rwMgr.GetConfig(); !got.Enabled || len(got.Rules) != 1 || got.Rules[0].Domain != "orig.lan" {
+		t.Fatalf("rollback failed to restore dnsRewriteMgr: %+v", got)
+	}
+
+	// PUT /api/v1/config/ir omitting network.allow_lan must preserve current false value.
+	omitAllowLAN := `{"meta":{"active_engine":"mihomo"},"network":{"mixed_port":7890,"dns_port":53,"clash_api_port":9090}}`
+	rec := httptest.NewRecorder()
+	srv.handleConfigIR(rec, httptest.NewRequest(http.MethodPut, "/api/v1/config/ir", bytes.NewBufferString(omitAllowLAN)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT omitting allow_lan failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if srv.engMgr.GetIR().Network.AllowLAN {
+		t.Fatalf("PUT omitting allow_lan unexpectedly reset AllowLAN=false back to true")
+	}
+}
+
+func TestCORSMiddleware_BlocksUntrustedCrossOriginCSRF(t *testing.T) {
+	called := 0
+	inner := corsMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called++
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for _, badOrigin := range []string{"https://evil.example.com", "https://attacker.tailnet.ts.net", "null"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/config/ir", bytes.NewBufferString(`{}`))
+		req.Host = "router.lan:2026"
+		req.Header.Set("Origin", badOrigin)
+		rec := httptest.NewRecorder()
+		inner.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("origin %q: expected 403, got %d", badOrigin, rec.Code)
+		}
+	}
+	// Plain-HTTP DNS rebinding (matching untrusted Origin+Host from non-loopback LAN client) must also be 403.
+	dnsRebind := httptest.NewRequest(http.MethodPost, "/api/v1/config/ir", bytes.NewBufferString(`{}`))
+	dnsRebind.RemoteAddr = "192.0.2.50:54321"
+	dnsRebind.Host = "attacker.example.com:2026"
+	dnsRebind.Header.Set("Origin", "http://attacker.example.com:2026")
+	dnsRebindRec := httptest.NewRecorder()
+	inner.ServeHTTP(dnsRebindRec, dnsRebind)
+	if dnsRebindRec.Code != http.StatusForbidden {
+		t.Fatalf("plain-HTTP DNS rebinding: expected 403, got %d", dnsRebindRec.Code)
+	}
+	// Cross-origin against custom reverse-proxy FQDN must also be 403.
+	crossFQDN := httptest.NewRequest(http.MethodPost, "/api/v1/config/ir", bytes.NewBufferString(`{}`))
+	crossFQDN.Host = "router.example.com"
+	crossFQDN.Header.Set("Origin", "https://evil.example.com")
+	crossRec := httptest.NewRecorder()
+	inner.ServeHTTP(crossRec, crossFQDN)
+	if crossRec.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin against custom FQDN: expected 403, got %d", crossRec.Code)
+	}
+	// Sec-Fetch-Site: cross-site must be rejected even if Host matches Origin.
+	crossSite := httptest.NewRequest(http.MethodPost, "/api/v1/config/ir", bytes.NewBufferString(`{}`))
+	crossSite.Host = "router.example.com"
+	crossSite.Header.Set("Origin", "https://router.example.com")
+	crossSite.Header.Set("Sec-Fetch-Site", "cross-site")
+	crossSiteRec := httptest.NewRecorder()
+	inner.ServeHTTP(crossSiteRec, crossSite)
+	if crossSiteRec.Code != http.StatusForbidden {
+		t.Fatalf("Sec-Fetch-Site cross-site: expected 403, got %d", crossSiteRec.Code)
+	}
+	if called != 0 {
+		t.Fatalf("untrusted cross-origin request executed inner handler %d times", called)
+	}
+
+	// Trusted loopback origin, bare LAN hostname (http://nas:2026), and same-origin custom FQDN must pass through.
+	for _, tc := range []struct {
+		host     string
+		origin   string
+		wantACAO string
+	}{
+		{"127.0.0.1:2026", "http://127.0.0.1:2026", "http://127.0.0.1:2026"},
+		{"nas:2026", "http://nas:2026", "http://nas:2026"},
+		{"router.example.com", "https://router.example.com", ""},
+	} {
+		okReq := httptest.NewRequest(http.MethodPost, "/api/v1/config/ir", bytes.NewBufferString(`{}`))
+		okReq.Host = tc.host
+		okReq.Header.Set("Origin", tc.origin)
+		okRec := httptest.NewRecorder()
+		prevCalled := called
+		inner.ServeHTTP(okRec, okReq)
+		if okRec.Code != http.StatusOK || called != prevCalled+1 {
+			t.Fatalf("same/trusted origin (%s / %s) blocked: code=%d", tc.origin, tc.host, okRec.Code)
+		}
+		if gotACAO := okRec.Header().Get("Access-Control-Allow-Origin"); gotACAO != tc.wantACAO {
+			t.Fatalf("for %s got ACAO=%q, want %q", tc.origin, gotACAO, tc.wantACAO)
+		}
+	}
+}
+
+func TestBatchSpeedTest_DoesNotClobberConcurrentIRMutations(t *testing.T) {
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	var once sync.Once
+	mockClash := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(probeStarted) })
+		<-releaseProbe
+		_ = json.NewEncoder(w).Encode(map[string]any{"delay": 42})
+	}))
+	defer mockClash.Close()
+
+	port := 0
+	if _, portStr, ok := strings.Cut(strings.TrimPrefix(mockClash.URL, "http://"), ":"); ok {
+		for _, ch := range portStr {
+			port = port*10 + int(ch-'0')
+		}
+	}
+	dir := t.TempDir()
+	ir := schema.NewDefaultIR()
+	ir.Network.ClashAPIPort = port
+	ir.Proxies = []schema.ProxyNode{
+		{Name: "NodeA", Type: "ss", Server: "198.51.100.10", Port: 443, SubID: "sub1"},
+	}
+	srv := &Server{
+		workDir:         dir,
+		engMgr:          engine.NewManager(dir, ir),
+		userOverrideMgr: compiler.NewUserOverrideManager(dir),
+		dnsRewriteMgr:   dnsrewrite.NewManager(dir),
+		logBuffer:       NewRingLogBuffer(16),
+	}
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/proxies/speedtest", bytes.NewBufferString(`{"names":["NodeA"]}`))
+		srv.handleProxiesSpeedTest(rec, req)
+		done <- rec
+	}()
+
+	<-probeStarted
+	// Simulate concurrent IR update while speedtest probe is in flight.
+	concurrentIR := srv.engMgr.GetIR()
+	concurrentIR.Proxies = append(concurrentIR.Proxies, schema.ProxyNode{
+		Name: "ConcurrentNodeB", Type: "ss", Server: "198.51.100.11", Port: 443, SubID: "sub2",
+	})
+	if err := srv.applyConfigIR(concurrentIR); err != nil {
+		t.Fatal(err)
+	}
+	close(releaseProbe)
+
+	rec := <-done
+	if rec.Code != http.StatusOK {
+		t.Fatalf("speedtest failed: %d %s", rec.Code, rec.Body.String())
+	}
+	finalIR := srv.engMgr.GetIR()
+	if len(finalIR.Proxies) != 2 {
+		t.Fatalf("concurrent proxy addition was clobbered by batch speedtest: %+v", finalIR.Proxies)
+	}
+	foundA, foundB := false, false
+	for _, p := range finalIR.Proxies {
+		if p.Name == "NodeA" && p.Delay == 42 {
+			foundA = true
+		}
+		if p.Name == "ConcurrentNodeB" {
+			foundB = true
+		}
+	}
+	if !foundA || !foundB {
+		t.Fatalf("expected NodeA delay=42 and ConcurrentNodeB preserved, got %+v", finalIR.Proxies)
+	}
+	time.Sleep(200 * time.Millisecond)
+}

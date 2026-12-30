@@ -635,13 +635,23 @@ MIGRATE_EOF
         if command -v python3 >/dev/null 2>&1; then
             if python3 -c '
 import sys, zipfile, os
+from pathlib import PurePosixPath
 zpath, outdir = sys.argv[1], sys.argv[2]
+root = os.path.abspath(outdir)
+os.makedirs(root, exist_ok=True)
 with zipfile.ZipFile(zpath, "r") as z:
     for m in z.infolist():
-        clean_name = m.filename.replace(chr(92), "/").strip("/")
+        if ((m.external_attr >> 16) & 0o170000) == 0o120000:
+            raise ValueError(f"symlink entry refused: {m.filename}")
+        raw_norm = m.filename.replace(chr(92), "/")
+        if raw_norm.startswith("/") or any(p == ".." for p in PurePosixPath(raw_norm).parts):
+            raise ValueError(f"unsafe zip path refused: {m.filename}")
+        clean_name = raw_norm.strip("/")
         if not clean_name: continue
-        target = os.path.join(outdir, clean_name)
-        if m.is_dir() or clean_name.endswith("/"):
+        target = os.path.normpath(os.path.join(root, clean_name))
+        if os.path.commonpath([root, target]) != root or target == root:
+            raise ValueError(f"unsafe zip path refused: {m.filename}")
+        if m.is_dir() or raw_norm.endswith("/"):
             os.makedirs(target, exist_ok=True)
         else:
             os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -652,10 +662,11 @@ with zipfile.ZipFile(zpath, "r") as z:
 ' "$CHOSEN_ZIP" "$UNPACK_TMP" 2>/dev/null; then
                 UNPACKED=1
             fi
-        fi
-        if [ "$UNPACKED" -eq 0 ] && command -v unzip >/dev/null 2>&1; then
-            if unzip -q -o "$CHOSEN_ZIP" -d "$UNPACK_TMP/"; then
-                UNPACKED=1
+        elif command -v unzip >/dev/null 2>&1; then
+            if ! unzip -Z1 "$CHOSEN_ZIP" 2>/dev/null | grep -Eq '(^/|\\|(^|/)\.\.(/|$))'; then
+                if unzip -q -o "$CHOSEN_ZIP" -d "$UNPACK_TMP/"; then
+                    UNPACKED=1
+                fi
             fi
         fi
 
@@ -683,7 +694,9 @@ with zipfile.ZipFile(zpath, "r") as z:
             elif [ -d "$UNPACK_ROOT/rules" ]; then
                 tar -C "$UNPACK_ROOT/rules" -cf - . | pct exec "$CT_ID" -- tar -xf - -C /opt/cubex/etc/rules/ 2>/dev/null || true
             fi
+            [ -f "$UNPACK_ROOT/etc/geoip.dat" ] && pct push "$CT_ID" "$UNPACK_ROOT/etc/geoip.dat" /opt/cubex/etc/geoip.dat -perms 644
             [ -f "$UNPACK_ROOT/etc/GeoIP.dat" ] && pct push "$CT_ID" "$UNPACK_ROOT/etc/GeoIP.dat" /opt/cubex/etc/GeoIP.dat -perms 644
+            [ -f "$UNPACK_ROOT/etc/geoip.metadb" ] && pct push "$CT_ID" "$UNPACK_ROOT/etc/geoip.metadb" /opt/cubex/etc/geoip.metadb -perms 644
             [ -f "$UNPACK_ROOT/etc/geosite.dat" ] && pct push "$CT_ID" "$UNPACK_ROOT/etc/geosite.dat" /opt/cubex/etc/geosite.dat -perms 644
             [ -f "$UNPACK_ROOT/meta.json" ] && pct push "$CT_ID" "$UNPACK_ROOT/meta.json" /opt/cubex/meta.json -perms 644
             if [ -f "$UNPACK_ROOT/data/config.ir.json" ]; then

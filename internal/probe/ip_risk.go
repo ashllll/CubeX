@@ -5,12 +5,18 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
+
+	"github.com/zyeyefyass/CubeX/internal/netutil"
 )
+
+func probeInsecureSkipVerify() bool {
+	return strings.TrimSpace(os.Getenv("CUBEX_INSECURE_TLS")) == "1"
+}
 
 // IPQualityResult contains intelligence on the outbound node's IP address.
 type IPQualityResult struct {
@@ -37,7 +43,7 @@ func NewIPQualityProber() *IPQualityProber {
 		client: &http.Client{
 			Timeout: 5 * time.Second,
 			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: probeInsecureSkipVerify()},
 			},
 		},
 	}
@@ -46,7 +52,7 @@ func NewIPQualityProber() *IPQualityProber {
 // Inspect queries outbound IP intelligence through the specified proxy.
 func (p *IPQualityProber) Inspect(ctx context.Context, proxyURL string) (*IPQualityResult, error) {
 	transport := &http.Transport{
-		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: probeInsecureSkipVerify()},
 		DisableKeepAlives: true,
 	}
 	defer transport.CloseIdleConnections()

@@ -25,7 +25,10 @@ func TestPropertySamePrefixChurnFiresAtMostOnce(t *testing.T) {
 		if !tracker.HandleEvent(evt) {
 			return false
 		}
-		time.Sleep(30 * time.Millisecond)
+		deadline := time.Now().Add(250 * time.Millisecond)
+		for fired.Load() == 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
 		if fired.Load() != 1 {
 			return false
 		}

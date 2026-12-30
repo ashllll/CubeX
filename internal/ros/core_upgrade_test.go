@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -150,8 +152,29 @@ func writeMockCoreBinary(t *testing.T, binDir, baseName, version string, extraPa
 	}
 	fullPath := filepath.Join(binDir, fileName)
 	payload := buildMockBinaryPayload(t, version, extraPad)
-	if err := os.WriteFile(fullPath, payload, 0755); err != nil {
-		t.Fatalf("write mock binary %s: %v", fullPath, err)
+	// Atomic write via closed temp file + os.Rename prevents Linux kernel ETXTBSY ("text file busy")
+	// when replacing an executable or racing against concurrent fork/exec calls in the test binary.
+	tmpFile, err := os.CreateTemp(binDir, ".mock-core-*")
+	if err != nil {
+		t.Fatalf("create temp mock binary in %s: %v", binDir, err)
+	}
+	tmpName := tmpFile.Name()
+	if _, wErr := tmpFile.Write(payload); wErr != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpName)
+		t.Fatalf("write temp mock binary %s: %v", tmpName, wErr)
+	}
+	if cErr := tmpFile.Close(); cErr != nil {
+		_ = os.Remove(tmpName)
+		t.Fatalf("close temp mock binary %s: %v", tmpName, cErr)
+	}
+	if mErr := os.Chmod(tmpName, 0755); mErr != nil {
+		_ = os.Remove(tmpName)
+		t.Fatalf("chmod temp mock binary %s: %v", tmpName, mErr)
+	}
+	if rErr := os.Rename(tmpName, fullPath); rErr != nil {
+		_ = os.Remove(tmpName)
+		t.Fatalf("rename temp mock binary to %s: %v", fullPath, rErr)
 	}
 	return fullPath
 }
@@ -292,7 +315,10 @@ func TestUpgradeSingboxCore_PrecheckAndRestartRollback(t *testing.T) {
 
 	mgr.device.latestSingboxVerFn = func() (string, error) { return "v1.14.7", nil }
 	mgr.SetURLOptimizer(func(_ string) string { return srv.URL + "/sing-box.tar.gz" })
-	t.Setenv("CUBEX_ALLOW_UNVERIFIED_UPGRADE", "1")
+	sbArchiveSum := sha256.Sum256(tarGzBytes)
+	mgr.device.releaseSHA256Hook = func(_, _, _ string) (string, error) {
+		return hex.EncodeToString(sbArchiveSum[:]), nil
+	}
 
 	// Case A: Existing etc/config.json fails new binary `check -c <cfg> -D <etcDir>` -> must block BEFORE replacing old binary!
 	if err := os.WriteFile(cfgPath, []byte(`{"note":"INVALID_FOR_v1.14.7"}`), 0644); err != nil {
@@ -373,7 +399,10 @@ func TestUpgradeMihomoCore_PrecheckAndRestartRollback(t *testing.T) {
 
 	mgr.device.latestMihomoVerFn = func() (string, error) { return "v1.19.35", nil }
 	mgr.SetURLOptimizer(func(_ string) string { return srv.URL + "/mihomo.gz" })
-	t.Setenv("CUBEX_ALLOW_UNVERIFIED_UPGRADE", "1")
+	mhArchiveSum := sha256.Sum256(gzBytes)
+	mgr.device.releaseSHA256Hook = func(_, _, _ string) (string, error) {
+		return hex.EncodeToString(mhArchiveSum[:]), nil
+	}
 
 	// Case A: Invalid config.yaml rejected by `<tmpPath> -t -d <etcDir> -f <cfg>` before touching old binary
 	if err := os.WriteFile(cfgPath, []byte("mixed-port: 7890 # INVALID_FOR_v1.19.35\n"), 0644); err != nil {

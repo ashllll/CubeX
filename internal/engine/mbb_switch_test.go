@@ -401,6 +401,43 @@ func TestFrontDispatcher_IdleAndHalfCloseDeadlines(t *testing.T) {
 	if elapsed := time.Since(startHS); elapsed > 600*time.Millisecond {
 		t.Fatalf("silent client was not closed at handshakeTimeout (elapsed=%v)", elapsed)
 	}
+
+	// 4. Legitimate half-closed download (client sends request + FIN while upstream streams past halfCloseTimeout)
+	// MUST NOT be truncated mid-stream as long as bytes continue flowing.
+	streamLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen stream server: %v", err)
+	}
+	defer streamLn.Close()
+	go func() {
+		c, err := streamLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.Copy(io.Discard, c) // waits for client FIN!
+		for i := 0; i < 6; i++ {
+			time.Sleep(30 * time.Millisecond)
+			if _, wErr := c.Write([]byte("S")); wErr != nil {
+				return
+			}
+		}
+	}()
+	disp.SetUpstreams("", streamLn.Addr().String(), "")
+	hcStreamConn, err := net.DialTimeout("tcp", mixedAddr, time.Second)
+	if err != nil {
+		t.Fatalf("dial hcStreamConn: %v", err)
+	}
+	defer hcStreamConn.Close()
+	_, _ = hcStreamConn.Write([]byte("GET\n"))
+	if tc, ok := hcStreamConn.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
+	_ = hcStreamConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	gotStream, err := io.ReadAll(hcStreamConn)
+	if err != nil || string(gotStream) != "SSSSSS" {
+		t.Fatalf("active half-closed stream was truncated at halfCloseTimeout (80ms over 180ms transfer): got %q err=%v", string(gotStream), err)
+	}
 }
 
 type transientErrListener struct {

@@ -46,24 +46,30 @@ type udpPacketJob struct {
 	clientAddr *net.UDPAddr
 }
 
-// idleDeadlineConn refreshes read/write deadlines while active (throttled to avoid per-packet syscalls)
-// and stops extending them once either side has half-closed so stalled peers time out cleanly.
+// idleDeadlineConn refreshes read/write deadlines while active (throttled to avoid per-packet syscalls).
+// Once either side half-closes, active transfers switch to the shorter halfCloseTimeout window (guarded by
+// deadlineMu so in-flight refreshes cannot overwrite halfCloseTimeout with idleTimeout), allowing legitimate
+// half-closed responses to finish while stalled peers time out promptly on both reads and writes.
 // When waitForFirstRead is true, the caller's initial handshake deadline is preserved until the
 // first non-empty Read completes so silent clients cannot extend themselves to idleTimeout.
 type idleDeadlineConn struct {
 	net.Conn
 	idleTimeout      time.Duration
+	halfCloseTimeout time.Duration
 	halfClosed       *atomic.Bool
+	deadlineMu       *sync.Mutex
 	waitForFirstRead bool
 	firstReadDone    atomic.Bool
 	lastRefresh      atomic.Int64
 }
 
-func newIdleDeadlineConn(c net.Conn, idleTimeout time.Duration, halfClosed *atomic.Bool, waitForFirstRead bool) *idleDeadlineConn {
+func newIdleDeadlineConn(c net.Conn, idleTimeout, halfCloseTimeout time.Duration, halfClosed *atomic.Bool, deadlineMu *sync.Mutex, waitForFirstRead bool) *idleDeadlineConn {
 	ic := &idleDeadlineConn{
 		Conn:             c,
 		idleTimeout:      idleTimeout,
+		halfCloseTimeout: halfCloseTimeout,
 		halfClosed:       halfClosed,
+		deadlineMu:       deadlineMu,
 		waitForFirstRead: waitForFirstRead,
 	}
 	if !waitForFirstRead {
@@ -73,8 +79,16 @@ func newIdleDeadlineConn(c net.Conn, idleTimeout time.Duration, halfClosed *atom
 	return ic
 }
 
+func (c *idleDeadlineConn) activeTimeout() time.Duration {
+	if c.halfClosed.Load() {
+		return c.halfCloseTimeout
+	}
+	return c.idleTimeout
+}
+
 func (c *idleDeadlineConn) refreshDeadline(force bool) {
-	if c.idleTimeout <= 0 || c.halfClosed.Load() {
+	timeout := c.activeTimeout()
+	if timeout <= 0 {
 		return
 	}
 	if c.waitForFirstRead && !c.firstReadDone.Load() {
@@ -82,7 +96,7 @@ func (c *idleDeadlineConn) refreshDeadline(force bool) {
 	}
 	now := time.Now()
 	nowNano := now.UnixNano()
-	interval := c.idleTimeout / 4
+	interval := timeout / 4
 	if interval > 30*time.Second {
 		interval = 30 * time.Second
 	}
@@ -92,8 +106,14 @@ func (c *idleDeadlineConn) refreshDeadline(force bool) {
 			return
 		}
 	}
-	c.lastRefresh.Store(nowNano)
-	_ = c.Conn.SetDeadline(now.Add(c.idleTimeout))
+	c.deadlineMu.Lock()
+	timeout = c.activeTimeout()
+	now = time.Now()
+	c.lastRefresh.Store(now.UnixNano())
+	if timeout > 0 {
+		_ = c.Conn.SetDeadline(now.Add(timeout))
+	}
+	c.deadlineMu.Unlock()
 }
 
 func (c *idleDeadlineConn) Read(p []byte) (int, error) {
@@ -119,6 +139,9 @@ type FrontDispatcher struct {
 	mu            sync.Mutex
 	started       bool
 	closed        bool
+	cfgDNSAddr    string
+	cfgMixedAddr  string
+	cfgClashAddr  string
 	dnsUDPConn    *net.UDPConn
 	dnsTCPList    net.Listener
 	mixedList     net.Listener
@@ -244,6 +267,9 @@ func (d *FrontDispatcher) StartWithAddrs(dnsAddr, mixedAddr, clashAddr string) e
 			return err
 		}
 	}
+	d.cfgDNSAddr = dnsAddr
+	d.cfgMixedAddr = mixedAddr
+	d.cfgClashAddr = clashAddr
 	d.dnsUDPConn = udpConn
 	d.dnsTCPList = dnsTCP
 	d.mixedList = mixedLn
@@ -286,6 +312,36 @@ func (d *FrontDispatcher) IsStarted() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.started && !d.closed
+}
+
+// MatchesConfiguredAddrs reports whether the running dispatcher was started with the exact target listen addresses.
+func (d *FrontDispatcher) MatchesConfiguredAddrs(dnsAddr, mixedAddr, clashAddr string) bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.started && !d.closed &&
+		d.cfgDNSAddr == dnsAddr &&
+		d.cfgMixedAddr == mixedAddr &&
+		d.cfgClashAddr == clashAddr
+}
+
+// CurrentUpstreams returns the currently configured atomic upstream slot addresses.
+func (d *FrontDispatcher) CurrentUpstreams() (dnsAddr, mixedAddr, clashAddr string) {
+	if d == nil {
+		return
+	}
+	if p := d.dnsUpstream.Load(); p != nil {
+		dnsAddr = *p
+	}
+	if p := d.mixedUpstream.Load(); p != nil {
+		mixedAddr = *p
+	}
+	if p := d.clashUpstream.Load(); p != nil {
+		clashAddr = *p
+	}
+	return
 }
 
 // SetUpstreams 原子切换 DNS / Mixed / ClashAPI 内部槽位上游目标（纳秒级无锁生效）
@@ -434,6 +490,9 @@ func waitErrorBackoff(stopCh <-chan struct{}, current time.Duration) (next time.
 
 func (d *FrontDispatcher) serveDNSUDP(udpConn *net.UDPConn, stopCh <-chan struct{}, jobCh chan<- udpPacketJob) {
 	buf := make([]byte, 4096)
+	// Dedicated fast lane for local loopback DNS queries (e.g. health.cubex.local sentinel)
+	// so LAN DNS saturation can never starve local dataplane health probes.
+	loopbackSem := make(chan struct{}, 8)
 	var backoff time.Duration
 	for {
 		n, clientAddr, err := udpConn.ReadFromUDP(buf)
@@ -464,7 +523,18 @@ func (d *FrontDispatcher) serveDNSUDP(udpConn *net.UDPConn, stopCh <-chan struct
 		case <-stopCh:
 			return
 		default:
-			// Drop packet when UDP worker queue is saturated to prevent unbounded goroutine/memory growth.
+			if clientAddr != nil && clientAddr.IP.IsLoopback() {
+				select {
+				case loopbackSem <- struct{}{}:
+					ca := clientAddr
+					netutil.SafeGo("FrontDNSUDPLoopback", func() {
+						defer func() { <-loopbackSem }()
+						d.forwardDNSUDPPacket(udpConn, stopCh, pkt, ca)
+					})
+				default:
+				}
+			}
+			// Drop non-loopback packet when UDP worker queue is saturated to prevent unbounded goroutine/memory growth.
 		}
 	}
 }
@@ -619,17 +689,23 @@ func (d *FrontDispatcher) proxyTCPConn(clientConn net.Conn, stopCh <-chan struct
 
 	configureTCPKeepAlive(upstreamConn)
 	var halfClosed atomic.Bool
-	wrappedClient := newIdleDeadlineConn(clientConn, idleTimeout, &halfClosed, true)
-	wrappedUpstream := newIdleDeadlineConn(upstreamConn, idleTimeout, &halfClosed, false)
+	var deadlineMu sync.Mutex
+	wrappedClient := newIdleDeadlineConn(clientConn, idleTimeout, halfCloseTimeout, &halfClosed, &deadlineMu, true)
+	wrappedUpstream := newIdleDeadlineConn(upstreamConn, idleTimeout, halfCloseTimeout, &halfClosed, &deadlineMu, false)
 
 	markHalfClosed := func(dst, src net.Conn) {
-		halfClosed.Store(true)
 		if tc, ok := dst.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
-		cut := time.Now().Add(halfCloseTimeout)
-		_ = dst.SetReadDeadline(cut)
-		_ = src.SetReadDeadline(cut)
+		deadlineMu.Lock()
+		halfClosed.Store(true)
+		now := time.Now()
+		cut := now.Add(halfCloseTimeout)
+		_ = dst.SetDeadline(cut)
+		_ = src.SetDeadline(cut)
+		wrappedClient.lastRefresh.Store(now.UnixNano())
+		wrappedUpstream.lastRefresh.Store(now.UnixNano())
+		deadlineMu.Unlock()
 	}
 
 	done := make(chan struct{}, 2)

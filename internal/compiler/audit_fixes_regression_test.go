@@ -230,6 +230,23 @@ func TestDualEngine_NeverExposeUnauthenticatedControllerAndHonorAllowLAN(t *test
 	}
 
 	ir.Network.AllowLAN = false
+	mRawNoLAN, err := BuildMihomo(ir)
+	if err != nil {
+		t.Fatalf("BuildMihomo(AllowLAN=false) failed: %v", err)
+	}
+	var mCfgNoLAN struct {
+		AllowLAN bool `yaml:"allow-lan"`
+		DNS      struct {
+			Listen string `yaml:"listen"`
+		} `yaml:"dns"`
+	}
+	if err := yaml.Unmarshal(mRawNoLAN, &mCfgNoLAN); err != nil {
+		t.Fatalf("unmarshal mihomo AllowLAN=false yaml: %v", err)
+	}
+	if mCfgNoLAN.AllowLAN || !strings.HasPrefix(mCfgNoLAN.DNS.Listen, "127.0.0.1:") {
+		t.Fatalf("expected Mihomo allow-lan=false and dns.listen on 127.0.0.1 when AllowLAN=false, got allow-lan=%v listen=%q", mCfgNoLAN.AllowLAN, mCfgNoLAN.DNS.Listen)
+	}
+
 	sRaw, err := BuildSingBox(ir)
 	if err != nil {
 		t.Fatalf("BuildSingBox failed: %v", err)
@@ -351,5 +368,72 @@ func TestDualEngineRoutingSpecificityAndDisabledNodeExclusions(t *testing.T) {
 	}
 	if sDNet < 0 || sNet < 0 || sDNet >= sNet {
 		t.Fatalf("sing-box specificity broken: direct.example.net(%d) must precede example.net(%d)", sDNet, sNet)
+	}
+
+	// Verify 5-way DNS & Fake-IP specificity parity: direct.example.net (real-ip / directDNS / dns-direct)
+	// MUST precede example.net (fake-ip / fallbackDNS / dns-fakeip) in BOTH Mihomo and sing-box!
+	var mDNSCheck struct {
+		DNS struct {
+			FakeIPFilter []string  `yaml:"fake-ip-filter"`
+			NSPolicy     yaml.Node `yaml:"nameserver-policy"`
+		} `yaml:"dns"`
+	}
+	if err := yaml.Unmarshal(mihomoRaw, &mDNSCheck); err != nil {
+		t.Fatal(err)
+	}
+	fIdx := func(rule string) int {
+		for i, r := range mDNSCheck.DNS.FakeIPFilter {
+			if strings.EqualFold(r, rule) {
+				return i
+			}
+		}
+		return -1
+	}
+	fDirect := fIdx("DOMAIN-SUFFIX,direct.example.net,real-ip")
+	fProxy := fIdx("DOMAIN-SUFFIX,example.net,fake-ip")
+	if fDirect < 0 || fProxy < 0 || fDirect >= fProxy {
+		t.Fatalf("Mihomo fake-ip-filter specificity broken: direct.example.net(%d) must precede example.net(%d) in %v", fDirect, fProxy, mDNSCheck.DNS.FakeIPFilter[:min(10, len(mDNSCheck.DNS.FakeIPFilter))])
+	}
+	nsKeyIdx := func(wantKey string) int {
+		for i := 0; i+1 < len(mDNSCheck.DNS.NSPolicy.Content); i += 2 {
+			if mDNSCheck.DNS.NSPolicy.Content[i].Value == wantKey {
+				return i / 2
+			}
+		}
+		return -1
+	}
+	nsDirect := nsKeyIdx("+.direct.example.net")
+	nsProxy := nsKeyIdx("+.example.net")
+	if nsDirect < 0 || nsProxy < 0 || nsDirect >= nsProxy {
+		t.Fatalf("Mihomo nameserver-policy specificity broken: +.direct.example.net(%d) must precede +.example.net(%d)", nsDirect, nsProxy)
+	}
+
+	var sbDNSCheck struct {
+		DNS struct {
+			Rules []map[string]any `json:"rules"`
+		} `json:"dns"`
+	}
+	if err := json.Unmarshal(sbRaw, &sbDNSCheck); err != nil {
+		t.Fatal(err)
+	}
+	sbDNSIdx := func(dom, wantServer string) int {
+		for i, r := range sbDNSCheck.DNS.Rules {
+			if r["server"] != wantServer {
+				continue
+			}
+			if ds, ok := r["domain_suffix"].([]any); ok {
+				for _, v := range ds {
+					if v == dom {
+						return i
+					}
+				}
+			}
+		}
+		return -1
+	}
+	sdDirect := sbDNSIdx("direct.example.net", "dns-direct")
+	sdProxy := sbDNSIdx("example.net", "dns-fakeip")
+	if sdDirect < 0 || sdProxy < 0 || sdDirect >= sdProxy {
+		t.Fatalf("sing-box dns.rules specificity broken: direct.example.net@dns-direct(%d) must precede example.net@dns-fakeip(%d)", sdDirect, sdProxy)
 	}
 }

@@ -1832,15 +1832,10 @@ subSpeedLoop:
 			}
 			res := s.testNodeRealDelayFresh(item.node, clashPort, clashSecret)
 			mu.Lock()
-			if item.index >= 0 && item.index < len(ir.Proxies) {
-				ir.Proxies[item.index].Delay = res.Delay
-				ir.Proxies[item.index].DelayStatus = res.Status
-				ir.Proxies[item.index].DelayText = res.StatusText
-				diagnostics[item.node.Name] = res
-				if res.Delay > 0 {
-					onlineCount++
-					totalDelay += int64(res.Delay)
-				}
+			diagnostics[item.node.Name] = res
+			if res.Delay > 0 {
+				onlineCount++
+				totalDelay += int64(res.Delay)
 			}
 			mu.Unlock()
 		})
@@ -1853,8 +1848,21 @@ subSpeedLoop:
 	if onlineCount > 0 {
 		avgDelay = int(totalDelay / int64(onlineCount))
 	}
-	prevGroups := cloneStrategyGroupsSnapshot(ir.Groups)
-	groupsChanged, saveErr := s.syncGroupsAndReloadIfChanged(ir, prevGroups, "订阅批量测速刷新")
+	s.subSyncMu.Lock()
+	latestIR := s.engMgr.GetIR()
+	for i := range latestIR.Proxies {
+		if req.ID != "" && latestIR.Proxies[i].SubID != req.ID {
+			continue
+		}
+		if res, ok := diagnostics[latestIR.Proxies[i].Name]; ok {
+			latestIR.Proxies[i].Delay = res.Delay
+			latestIR.Proxies[i].DelayStatus = res.Status
+			latestIR.Proxies[i].DelayText = res.StatusText
+		}
+	}
+	prevGroups := cloneStrategyGroupsSnapshot(latestIR.Groups)
+	groupsChanged, saveErr := s.syncGroupsAndReloadIfChanged(latestIR, prevGroups, "订阅批量测速刷新")
+	s.subSyncMu.Unlock()
 	if saveErr != nil {
 		http.Error(w, saveErr.Error(), http.StatusInternalServerError)
 		return
@@ -1956,11 +1964,6 @@ proxiesSpeedLoop:
 			}
 			res := s.testNodeRealDelayFresh(item.node, clashPort, clashSecret)
 			mu.Lock()
-			if item.index >= 0 && item.index < len(ir.Proxies) {
-				ir.Proxies[item.index].Delay = res.Delay
-				ir.Proxies[item.index].DelayStatus = res.Status
-				ir.Proxies[item.index].DelayText = res.StatusText
-			}
 			results[item.node.Name] = res.Delay
 			diagnostics[item.node.Name] = res
 			if res.Delay > 0 {
@@ -1983,14 +1986,28 @@ proxiesSpeedLoop:
 	} else {
 		minDelay = 0
 	}
-	prevGroups := cloneStrategyGroupsSnapshot(ir.Groups)
-	groupsChanged, saveErr := s.syncGroupsAndReloadIfChanged(ir, prevGroups, "节点测速刷新")
+	s.subSyncMu.Lock()
+	latestIR := s.engMgr.GetIR()
+	for i := range latestIR.Proxies {
+		if req.SubID != "" && latestIR.Proxies[i].SubID != req.SubID {
+			continue
+		}
+		if res, ok := diagnostics[latestIR.Proxies[i].Name]; ok {
+			latestIR.Proxies[i].Delay = res.Delay
+			latestIR.Proxies[i].DelayStatus = res.Status
+			latestIR.Proxies[i].DelayText = res.StatusText
+		}
+	}
+	prevGroups := cloneStrategyGroupsSnapshot(latestIR.Groups)
+	groupsChanged, saveErr := s.syncGroupsAndReloadIfChanged(latestIR, prevGroups, "节点测速刷新")
+	probeClashPort, probeClashSecret := latestIR.Network.ClashAPIPort, latestIR.Network.ClashSecret
+	s.subSyncMu.Unlock()
 	if saveErr != nil {
 		http.Error(w, saveErr.Error(), http.StatusInternalServerError)
 		return
 	}
-	if req.Group != "" && ir.Network.ClashAPIPort > 0 {
-		grp, port, secret := req.Group, ir.Network.ClashAPIPort, ir.Network.ClashSecret
+	if req.Group != "" && probeClashPort > 0 {
+		grp, port, secret := req.Group, probeClashPort, probeClashSecret
 		SafeGo("GroupDelayProbe", func() {
 			escaped := encodeClashProxyPath(grp)
 			u := fmt.Sprintf("http://127.0.0.1:%d/proxies/%s/delay?url=https://cp.cloudflare.com/generate_204&timeout=3000", port, escaped)

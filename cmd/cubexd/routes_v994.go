@@ -22,6 +22,7 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/compiler"
 	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/diagnostics"
+	"github.com/zyeyefyass/CubeX/internal/dnsrewrite"
 	"github.com/zyeyefyass/CubeX/internal/netutil"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
@@ -714,14 +715,43 @@ func (s *Server) handleSystemBackupExport(w http.ResponseWriter, r *http.Request
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	q := r.URL.Query()
+	desensitize := strings.EqualFold(strings.TrimSpace(q.Get("desensitize")), "true") ||
+		strings.TrimSpace(q.Get("desensitize")) == "1" ||
+		strings.EqualFold(strings.TrimSpace(q.Get("mode")), "desensitized")
+	if !desensitize && strings.TrimSpace(os.Getenv("CUBEX_REQUIRE_AUTH_FOR_FULL_BACKUP")) == "1" {
+		if (s.authMgr == nil || !s.authMgr.IsEnabled()) && !isLoopbackRemoteAddr(r.RemoteAddr) {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":    false,
+				"error": "当前安全策略要求先开启控制台访问密码（或本机回环操作）后方可导出未脱敏迁移包",
+			})
+			return
+		}
+	}
 	var buf bytes.Buffer
-	if err := backup.ExportConfigTarGz(s.workDir, &buf); err != nil {
+	if err := backup.ExportConfigTarGzWithOptions(s.workDir, &buf, desensitize); err != nil {
 		http.Error(w, "failed to export backup archive: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	modeHeader := "full-migration"
+	if desensitize {
+		modeHeader = "desensitized"
+	}
+	if s.logBuffer != nil && r.Method == http.MethodGet {
+		if desensitize {
+			s.logBuffer.Add("INFO", "BACKUP", fmt.Sprintf("已导出脱敏诊断包 (client=%s, size=%dB)", authRemoteIP(r), buf.Len()))
+		} else {
+			s.logBuffer.Add("WARN", "BACKUP", fmt.Sprintf("已导出完整可恢复迁移包（含未脱敏订阅与节点凭据，请妥善保管；client=%s, size=%dB）", authRemoteIP(r), buf.Len()))
+		}
+	}
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", `attachment; filename="cubex-config-backup.tar.gz"`)
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-CubeX-Backup-Mode", modeHeader)
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
 		_, _ = w.Write(buf.Bytes())
@@ -768,21 +798,38 @@ func (s *Server) handleSystemBackupImport(w http.ResponseWriter, r *http.Request
 	} else {
 		stream = r.Body
 	}
+	s.subSyncMu.Lock()
+	defer s.subSyncMu.Unlock()
 	restoredItems, err := backup.ImportConfigTarGz(s.workDir, stream, backup.MaxBackupUploadBytes)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	// Reload IR and subsystems if config.ir.json was restored
-	hasIR := false
+	restoredSet := make(map[string]bool, len(restoredItems))
 	for _, item := range restoredItems {
-		if item == "config.ir.json" {
-			hasIR = true
-			break
-		}
+		restoredSet[item] = true
 	}
-	if hasIR && s.engMgr != nil {
+	if s.userOverrideMgr != nil && restoredSet["user_overrides.json"] {
+		_ = s.userOverrideMgr.ReloadFromDisk()
+	}
+	if s.dnsRewriteMgr != nil && restoredSet["dns_rewrite.json"] {
+		s.dnsRewriteMgr.ReloadFromDisk()
+	}
+	if s.adblockMgr != nil && restoredSet["domain_filter.json"] {
+		s.adblockMgr.ReloadFromDisk()
+	}
+	if s.hostMgr != nil && restoredSet["host-config.json"] {
+		s.hostMgr.ReloadConfig()
+	}
+	if s.rosMgr != nil && restoredSet["ros-config.json"] {
+		s.rosMgr.ReloadConfig()
+	}
+	if s.devMgr != nil {
+		s.devMgr.Reload()
+	}
+	// Reload IR and subsystems if config.ir.json was restored
+	if restoredSet["config.ir.json"] && s.engMgr != nil {
 		irPath := filepath.Join(s.dataDir(), "config.ir.json")
 		raw, rErr := os.ReadFile(irPath)
 		if rErr != nil {
@@ -797,14 +844,42 @@ func (s *Server) handleSystemBackupImport(w http.ResponseWriter, r *http.Request
 			return
 		}
 		restoredIR.NormalizeDefaults()
+		if s.userOverrideMgr != nil && !restoredSet["user_overrides.json"] {
+			var spec compiler.UserOverrideSpec
+			if restoredIR.UserOverrides != nil {
+				spec = compiler.UserOverrideSpec{
+					ForceDirectDomains: restoredIR.UserOverrides.ForceDirectDomains,
+					ForceProxyDomains:  restoredIR.UserOverrides.ForceProxyDomains,
+					ForceRejectDomains: restoredIR.UserOverrides.ForceRejectDomains,
+					ForceGroupRules:    restoredIR.UserOverrides.ForceGroupRules,
+				}
+			}
+			_ = s.userOverrideMgr.UpdateSpec(spec)
+		}
+		if s.dnsRewriteMgr != nil {
+			if restoredSet["dns_rewrite.json"] {
+				rwCfg := s.dnsRewriteMgr.GetConfig()
+				restoredIR.DNSRewriteEnabled = rwCfg.Enabled
+				restoredIR.DNSRewrites = rwCfg.Rules
+			} else {
+				rules := make([]schema.DNSRewriteRule, len(restoredIR.DNSRewrites))
+				copy(rules, restoredIR.DNSRewrites)
+				_ = s.dnsRewriteMgr.SaveConfig(dnsrewrite.Config{
+					Enabled: restoredIR.DNSRewriteEnabled,
+					Rules:   rules,
+				})
+			}
+		}
+		if s.adblockMgr != nil && restoredSet["domain_filter.json"] {
+			fCfg := s.adblockMgr.GetFilterConfig()
+			restoredIR.AdBlockEnabled = fCfg.Enabled
+			restoredIR.AdBlockWhitelist = append([]string(nil), fCfg.WhitelistDomains...)
+		}
 		if err := s.UpdateIRAndReload(&restoredIR, 50*time.Millisecond); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			sendJSON(w, map[string]any{"ok": false, "error": "failed to persist restored IR: " + err.Error()})
 			return
 		}
-	}
-	if s.devMgr != nil {
-		s.devMgr.Reload()
 	}
 	if s.logBuffer != nil {
 		s.logBuffer.Add("INFO", "BACKUP", fmt.Sprintf("轻量迁移包原子恢复完成，共还原 %d 个核心配置文件", len(restoredItems)))

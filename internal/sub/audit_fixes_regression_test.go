@@ -40,6 +40,67 @@ func TestFetcher_SSRFAndDefaultTLSVerification(t *testing.T) {
 	if _, err := fLoop.FetchWithContext(context.Background(), tlsSrv.URL); err == nil {
 		t.Fatalf("expected default fetcher to reject self-signed TLS certificate")
 	}
+
+	// 1. Direct-only SSRF check: public hostname resolving to loopback, unspecified, or link-local
+	// must NEVER dial locally when no proxy is available.
+	for _, blockedIP := range []net.IP{
+		net.ParseIP("127.0.0.1"),
+		net.ParseIP("0.0.0.0"),
+		net.ParseIP("169.254.169.254"),
+		net.ParseIP("::1"),
+	} {
+		targetIP := blockedIP
+		fDirect := NewFetcherWithOptions(FetchOptions{
+			LookupIP: func(ctx context.Context, host string) ([]net.IP, error) {
+				return []net.IP{targetIP}, nil
+			},
+			ProxyReadyCheck: func(ctx context.Context) (string, bool) {
+				return "", false
+			},
+		})
+		if _, err := fDirect.FetchWithContext(context.Background(), "http://rebind.example.com/sub"); err == nil {
+			t.Fatalf("expected direct dial to %s to be blocked", targetIP)
+		}
+	}
+
+	// 2. Link-local metadata DNS rebinding (169.254.169.254) must be ExplicitRefusal (invalid_url)
+	// and never attempt proxy fallback.
+	metaProxyCalled := false
+	fMeta := NewFetcherWithOptions(FetchOptions{
+		LookupIP: func(ctx context.Context, host string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("169.254.169.254")}, nil
+		},
+		ProxyReadyCheck: func(ctx context.Context) (string, bool) {
+			metaProxyCalled = true
+			return "http://127.0.0.1:7890", true
+		},
+	})
+	_, metaErr := fMeta.FetchWithContext(context.Background(), "http://rebind.example.com/sub")
+	if metaErr == nil {
+		t.Fatalf("expected metadata DNS-rebinding host to fail")
+	}
+	if cat, _, _ := ClassifyFetchError(metaErr); cat != "invalid_url" || metaProxyCalled {
+		t.Fatalf("expected invalid_url without proxy fallback for 169.254.169.254, got cat=%q proxyCalled=%v", cat, metaProxyCalled)
+	}
+
+	// 3. ISP/GFW DNS sinkhole (domain locally poisoned to 127.0.0.1 or 0.0.0.0) refuses direct loopback dial
+	// AND recovers via remote proxy fallback when mixed proxy is ready.
+	mockProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@node.example.com:443#ViaProxy"))
+	}))
+	defer mockProxy.Close()
+	fSinkhole := NewFetcherWithOptions(FetchOptions{
+		LookupIP: func(ctx context.Context, host string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("127.0.0.1")}, nil
+		},
+		ProxyReadyCheck: func(ctx context.Context) (string, bool) {
+			return mockProxy.URL, true
+		},
+	})
+	res, sinkErr := fSinkhole.FetchWithContext(context.Background(), "http://poisoned-sub.example.com/sub")
+	if sinkErr != nil || res == nil || len(res.Nodes) != 1 {
+		t.Fatalf("expected DNS-sinkholed subscription domain to recover via proxy fallback, got res=%+v err=%v", res, sinkErr)
+	}
 }
 
 func TestPortableAuthGuard_TrustedProxyAndAtomicSave(t *testing.T) {

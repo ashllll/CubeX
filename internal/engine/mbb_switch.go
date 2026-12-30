@@ -30,16 +30,18 @@ type mbbStrategy struct {
 
 // drainingSlotState 记录正在排空的旧核槽位进程、网卡与定时器，用于连续重入 (A->B->A) 精准回收
 type drainingSlotState struct {
-	gen      uint64
-	slot     string
-	engine   schema.EngineType
-	binName  string
-	tunIface string
-	poolCIDR string
-	ports    []int
-	proc     *os.Process
-	done     chan struct{}
-	timer    *time.Timer
+	gen         uint64
+	slot        string
+	engine      schema.EngineType
+	binName     string
+	tunIface    string
+	poolCIDR    string
+	ports       []int
+	clashURL    string
+	clashSecret string
+	proc        *os.Process
+	done        chan struct{}
+	timer       *time.Timer
 }
 
 // decideMBBStrategy 按宿主机内存档位与实时可用余量决定是否并行预热及排空时长：
@@ -119,9 +121,6 @@ func (m *Manager) ensureFrontDispatcher(ir *schema.ConfigIR) bool {
 	}
 	m.mbbMu.Lock()
 	defer m.mbbMu.Unlock()
-	if m.frontDisp != nil && m.frontDisp.IsStarted() {
-		return true
-	}
 	dnsPort, mixedPort, clashPort := 53, 7890, 9090
 	if ir != nil {
 		if ir.Network.DNSPort > 0 {
@@ -134,18 +133,30 @@ func (m *Manager) ensureFrontDispatcher(ir *schema.ConfigIR) bool {
 			clashPort = ir.Network.ClashAPIPort
 		}
 	}
-	// 如果外部端口正被已有旧内核直接占用（例如刚从旧版升级首次热切），先跳过待下次冷启动接管
-	disp := NewFrontDispatcher()
 	dataBindHost := frontDispatcherDataBindHost(ir)
 	clashBindHost := frontDispatcherClashBindHost(ir)
-	if err := disp.StartWithAddrs(
-		fmt.Sprintf("%s:%d", dataBindHost, dnsPort),
-		fmt.Sprintf("%s:%d", dataBindHost, mixedPort),
-		fmt.Sprintf("%s:%d", clashBindHost, clashPort),
-	); err != nil {
+	wantDNS := fmt.Sprintf("%s:%d", dataBindHost, dnsPort)
+	wantMixed := fmt.Sprintf("%s:%d", dataBindHost, mixedPort)
+	wantClash := fmt.Sprintf("%s:%d", clashBindHost, clashPort)
+	var prevDNSUp, prevMixedUp, prevClashUp string
+	if m.frontDisp != nil && m.frontDisp.IsStarted() {
+		if m.frontDisp.MatchesConfiguredAddrs(wantDNS, wantMixed, wantClash) {
+			return true
+		}
+		prevDNSUp, prevMixedUp, prevClashUp = m.frontDisp.CurrentUpstreams()
+		log.Printf("🔄 [MBB] 监听策略或端口发生变更，热重绑前置分派器 -> DNS=%s, Mixed=%s, ClashAPI=%s", wantDNS, wantMixed, wantClash)
+		m.frontDisp.Close()
+		m.frontDisp = nil
+	}
+	// 如果外部端口正被已有旧内核直接占用（例如刚从旧版升级首次热切），先跳过待下次冷启动接管
+	disp := NewFrontDispatcher()
+	if err := disp.StartWithAddrs(wantDNS, wantMixed, wantClash); err != nil {
 		log.Printf("ℹ️ [MBB] 前置分派器暂未接管外部端口 (%v)，本次自动回退经典热切模式", err)
 		disp.Close()
 		return false
+	}
+	if prevDNSUp != "" || prevMixedUp != "" || prevClashUp != "" {
+		disp.SetUpstreams(prevDNSUp, prevMixedUp, prevClashUp)
 	}
 	m.frontDisp = disp
 	dA, mA, cA := disp.LocalAddrs()
@@ -170,6 +181,8 @@ func frontDispatcherClashBindHost(ir *schema.ConfigIR) string {
 
 // reapDrainingSlot 在连续重入 (A->B->A) 或停机前彻底回收指定槽位（targetSlot=="" 时回收全部排空槽）
 func (m *Manager) reapDrainingSlot(targetSlot string) {
+	m.drainOpMu.Lock()
+	defer m.drainOpMu.Unlock()
 	m.mbbMu.Lock()
 	dr := m.draining
 	if dr == nil || (targetSlot != "" && dr.slot != targetSlot) {
@@ -183,10 +196,18 @@ func (m *Manager) reapDrainingSlot(targetSlot string) {
 	}
 	m.mbbMu.Unlock()
 	log.Printf("♻️ [MBB] 回收排空槽位 slot-%s (%s, PID=%d, tun=%s)", dr.slot, dr.engine, pidOf(dr.proc), dr.tunIface)
+	if dr.clashURL != "" {
+		m.flushConnectionsDirect(dr.clashURL, dr.clashSecret, 200*time.Millisecond)
+	}
 	stopSpecificProcess(dr.proc, dr.done, dr.binName, HotSwitchGracePeriod)
-	if runtime.GOOS == "linux" && dr.tunIface != "" {
+	m.mbbMu.Lock()
+	curActiveTun := m.activeTunIface
+	m.mbbMu.Unlock()
+	if runtime.GOOS == "linux" && dr.tunIface != "" && dr.tunIface != curActiveTun {
+		conntrackExecMu.Lock()
 		_ = exec.Command("ip", "route", "del", dr.poolCIDR, "dev", dr.tunIface).Run()
 		_ = exec.Command("ip", "link", "del", dr.tunIface).Run()
+		conntrackExecMu.Unlock()
 	}
 	if len(dr.ports) > 0 {
 		_ = m.waitForPortsRelease(dr.ports, 1200*time.Millisecond)
@@ -271,6 +292,7 @@ func (m *Manager) switchEngineMBBLocked(
 	snapshot map[string]string,
 	dSnapshot int64,
 	res *SwitchResult,
+	notifyFailure *func(),
 ) (*SwitchResult, error) {
 	totalRAM := perf.DetectTotalRAMMb()
 	if totalRAM > 256 && totalRAM < 512 {
@@ -304,6 +326,7 @@ func (m *Manager) switchEngineMBBLocked(
 	}
 	abortLiveSafe := func(errMsg string, cause error) (*SwitchResult, error) {
 		if fromEngine != "" && m.currentProc != nil && m.coreReady.Load() {
+			m.restoreIRFromLKGLocked(layout, fromEngine, snapshot)
 			m.setLifecycleState(LifecycleRunning, fmt.Sprintf("新槽预热拦截，保持 %s 零中断运行", fromEngine))
 			res.RolledBack = true
 		} else {
@@ -326,18 +349,26 @@ func (m *Manager) switchEngineMBBLocked(
 		configData, compErr = compiler.BuildSingBoxWithSlot(m.ir, &slotOpts)
 	}
 	if compErr != nil {
-		return abortLiveSafe("slot compile error: "+compErr.Error(), compErr)
+		errMsg := "slot compile error: " + compErr.Error()
+		m.setLastCoreError(errMsg)
+		return abortLiveSafe(errMsg, compErr)
 	}
 	dCompile := time.Since(tCompStart).Milliseconds()
 	slotConfigPath := filepath.Join(etcDir, slotConfigName)
 	if err := schema.WriteFileAtomicSecure(slotConfigPath, configData); err != nil {
-		return abortLiveSafe("failed to write slot config: "+err.Error(), err)
+		errMsg := "failed to write slot config: " + err.Error()
+		m.setLastCoreError(errMsg)
+		return abortLiveSafe(errMsg, err)
 	}
-	// 同步写入标准路径供排查与 LKG 备份，但不干扰正在运行的旧槽文件
-	canonicalPath := filepath.Join(etcDir, configFileName)
-	_ = schema.WriteFileAtomicSecure(canonicalPath, configData)
 	binPath := m.findBinary(binName)
+	if portErr := validateIRNetworkPorts(m.ir); portErr != nil {
+		m.setLastCoreError(portErr.Error())
+		m.log("ERROR", "ENGINE", fmt.Sprintf("❌ 启动前端口契约预检失败 (%s): %v", target, portErr))
+		return abortLiveSafe(portErr.Error(), portErr)
+	}
 	if tunOK, tunReason := CheckTunDevice(); !tunOK {
+		m.setLastCoreError(tunReason)
+		m.log("ERROR", "ENGINE", fmt.Sprintf("❌ 启动前 TUN 设备预检失败 (%s): %s", target, tunReason))
 		return abortLiveSafe(tunReason, fmt.Errorf("%s", tunReason))
 	}
 	resolvedBin, binErr := ResolveCoreBinaryPath(m.workDir, binName)
@@ -363,6 +394,13 @@ func (m *Manager) switchEngineMBBLocked(
 				m.setLastCoreError(err.Error())
 				return abortLiveSafe("dry-run verification failed: "+err.Error(), err)
 			}
+			if m.dryRunCacheSize.Add(1) > 16 {
+				m.dryRunCache.Range(func(k, _ any) bool {
+					m.dryRunCache.Delete(k)
+					return true
+				})
+				m.dryRunCacheSize.Store(1)
+			}
 			m.dryRunCache.Store(cacheKey, true)
 		}
 	}
@@ -370,27 +408,65 @@ func (m *Manager) switchEngineMBBLocked(
 	var oldProc *os.Process
 	var oldDone chan struct{}
 	var oldSlotName, oldTunIface string
+	var prevOldSlotBytes []byte
 	var dStop int64
 	m.mbbMu.Lock()
 	oldSlotName = m.activeSlot
 	oldTunIface = m.activeTunIface
 	m.mbbMu.Unlock()
+	if oldSlotName != "" && fromEngine != "" {
+		oldSlotCfgFile := fmt.Sprintf("config.slot-%s.yaml", oldSlotName)
+		if fromEngine == schema.EngineSingbox {
+			oldSlotCfgFile = fmt.Sprintf("config.slot-%s.json", oldSlotName)
+		}
+		if rawOld, rErr := os.ReadFile(filepath.Join(etcDir, oldSlotCfgFile)); rErr == nil {
+			prevOldSlotBytes = rawOld
+		}
+	}
 	hasLiveOldCore := fromEngine != "" && m.currentProc != nil
+	oldSecret := ""
+	if m.ir != nil {
+		oldSecret = m.ir.Network.ClashSecret
+	}
 	if !strategy.Parallel && hasLiveOldCore {
 		tStop := time.Now()
 		m.frontDisp.SetFallbackBuffering(true)
 		defer m.frontDisp.SetFallbackBuffering(false)
+		oldClashURL := m.clashAPI
+		if oldSlotName != "" {
+			oldClashURL = fmt.Sprintf("http://127.0.0.1:%d", compiler.DefaultSlotOptions(oldSlotName).ClashAPIPort)
+		}
+		m.flushConnectionsDirect(oldClashURL, oldSecret, 200*time.Millisecond)
 		prevBin := "mihomo"
 		if fromEngine == schema.EngineSingbox {
 			prevBin = "sing-box"
 		}
 		m.stopCurrentCore(prevBin)
+		if oldSlotName != "" {
+			oldOpts := compiler.DefaultSlotOptions(oldSlotName)
+			_ = m.waitForPortsRelease([]int{oldOpts.DNSPort, oldOpts.MixedPort, oldOpts.ClashAPIPort}, 1200*time.Millisecond)
+		}
 		hasLiveOldCore = false
 		dStop = time.Since(tStop).Milliseconds()
 		m.log("INFO", "ENGINE", fmt.Sprintf("🛡️ [MBB 低内存退避] %s（停旧耗时 %dms，保留活跃 conntrack）", strategy.Reason, dStop))
 	} else if hasLiveOldCore {
 		oldProc = m.currentProc
 		oldDone = m.procDone
+	}
+	recoverOrFailMBB := func(errMsg string, cause error) (*SwitchResult, error) {
+		if fromEngine != "" && m.currentProc != nil && m.coreReady.Load() {
+			return abortLiveSafe(errMsg, cause)
+		}
+		if fromEngine != "" && m.rollbackMBBLocked(fromEngine, oldSlotName, etcDir, layout, snapshot, prevOldSlotBytes) {
+			res.RolledBack = true
+		} else if notifyFailure != nil {
+			*notifyFailure = m.markAllCoresDownLocked(errMsg)
+		}
+		res.Success = false
+		res.ErrorMessage = errMsg
+		res.LifecycleState = m.GetLifecycleState()
+		m.lastResult = res
+		return res, cause
 	}
 	// 跨核切换前清理目标核陈旧缓存，并为 Mihomo 挂载 /run/cubex/cache tmpfs 软链
 	if target == schema.EngineMihomo {
@@ -407,9 +483,11 @@ func (m *Manager) switchEngineMBBLocked(
 	m.clearRecentCoreOutput()
 	newProcDiag := &coreProcDiag{}
 	cmd := m.buildCmd(target, binPath, etcDir, slotConfigPath)
-	pipeWG, err := m.startEngineProcessWithDiag(target, cmd, newProcDiag)
+	pipeWG, newPipes, err := m.startEngineProcessWithPipes(target, cmd, newProcDiag)
 	if err != nil {
-		return abortLiveSafe(fmt.Sprintf("failed to spawn %s in slot-%s: %v", target, targetSlotName, err), err)
+		errMsg := fmt.Sprintf("failed to spawn %s in slot-%s: %v", target, targetSlotName, err)
+		m.setLastCoreError(errMsg)
+		return recoverOrFailMBB(errMsg, err)
 	}
 	newProc := cmd.Process
 	newDone := make(chan struct{})
@@ -452,10 +530,11 @@ func (m *Manager) switchEngineMBBLocked(
 		errMsg := fmt.Sprintf("新槽 %s (slot-%s) 健康探针未通过 (%s)，已保持旧核零中断运行", target, targetSlotName, detail)
 		m.setLastCoreError(errMsg)
 		stopSpecificProcess(newProc, newDone, binName, HotSwitchGracePeriod)
+		_ = m.waitForPortsRelease([]int{slotOpts.DNSPort, slotOpts.MixedPort, slotOpts.ClashAPIPort}, 1200*time.Millisecond)
 		if runtime.GOOS == "linux" {
 			_ = exec.Command("ip", "link", "del", slotOpts.TunInterface).Run()
 		}
-		return abortLiveSafe(errMsg, fmt.Errorf("%s", errMsg))
+		return recoverOrFailMBB(errMsg, fmt.Errorf("%s", errMsg))
 	}
 	// Step 5: 原子切流！新核已完全就绪，毫秒级切换路由与 :53/:7890/:9090 前置上游指针
 	ipv6Enabled := m.ir != nil && m.ir.Network.IPv6
@@ -465,6 +544,7 @@ func (m *Manager) switchEngineMBBLocked(
 	m.frontDisp.SetFallbackBuffering(false)
 	// 切换主控指针到新槽
 	m.setCurrentProc(newProc)
+	m.logPipes = newPipes
 	m.procDone = newDone
 	m.activeEngine = target
 	m.clearLastCoreError()
@@ -484,15 +564,17 @@ func (m *Manager) switchEngineMBBLocked(
 		}
 		oldSlotOpts := compiler.DefaultSlotOptions(oldSlotName)
 		dr := &drainingSlotState{
-			gen:      gen,
-			slot:     oldSlotName,
-			engine:   fromEngine,
-			binName:  oldBin,
-			tunIface: oldTunIface,
-			poolCIDR: fakeIPPoolForEngine(fromEngine),
-			ports:    []int{oldSlotOpts.DNSPort, oldSlotOpts.MixedPort, oldSlotOpts.ClashAPIPort},
-			proc:     oldProc,
-			done:     oldDone,
+			gen:         gen,
+			slot:        oldSlotName,
+			engine:      fromEngine,
+			binName:     oldBin,
+			tunIface:    oldTunIface,
+			poolCIDR:    fakeIPPoolForEngine(fromEngine),
+			ports:       []int{oldSlotOpts.DNSPort, oldSlotOpts.MixedPort, oldSlotOpts.ClashAPIPort},
+			clashURL:    fmt.Sprintf("http://127.0.0.1:%d", oldSlotOpts.ClashAPIPort),
+			clashSecret: oldSecret,
+			proc:        oldProc,
+			done:        oldDone,
 		}
 		dr.timer = time.AfterFunc(strategy.DrainDuration, func() {
 			m.finishDrainingSlot(gen)
@@ -530,7 +612,20 @@ func (m *Manager) switchEngineMBBLocked(
 			_ = schema.WriteFileAtomicSecure(filepath.Join(layout.DataDir, "config.ir.json"), data)
 		}
 	}
-	m.persistLastKnownGoodLocked(layout, target, configFileName, configData)
+	canonicalData := configData
+	if m.ir != nil {
+		if target == schema.EngineMihomo {
+			if stdBytes, cErr := compiler.BuildMihomo(m.ir); cErr == nil && len(stdBytes) > 0 {
+				canonicalData = stdBytes
+			}
+		} else {
+			if stdBytes, cErr := compiler.BuildSingBox(m.ir); cErr == nil && len(stdBytes) > 0 {
+				canonicalData = stdBytes
+			}
+		}
+	}
+	_ = schema.WriteFileAtomicSecure(filepath.Join(etcDir, configFileName), canonicalData)
+	m.persistLastKnownGoodLocked(layout, target, configFileName, canonicalData)
 	m.coreReady.Store(true)
 	m.setLifecycleState(LifecycleRunning, fmt.Sprintf("%s 运行就绪 (%s)", target, slotOpts.TunInterface))
 	res.Success = true
@@ -547,7 +642,121 @@ func (m *Manager) switchEngineMBBLocked(
 	return res, nil
 }
 
+func (m *Manager) rollbackMBBLocked(
+	eng schema.EngineType,
+	preferredSlot string,
+	etcDir string,
+	layout config.StoreLayout,
+	snapshot map[string]string,
+	prevSlotBytes []byte,
+) bool {
+	if eng == "" {
+		return false
+	}
+	m.setLifecycleState(LifecycleRollingBack, fmt.Sprintf("异常回退至上一可用核心 %s", eng))
+	log.Printf("🛡️ [MBB] Initiating emergency self-healing rollback to %s...", eng)
+	if strings.TrimSpace(etcDir) == "" {
+		etcDir = layout.EtcDir
+	}
+	_ = os.MkdirAll(etcDir, 0700)
+	rbSlot := preferredSlot
+	if rbSlot != "a" && rbSlot != "b" {
+		rbSlot = "a"
+	}
+	rbOpts := compiler.DefaultSlotOptions(rbSlot)
+	_ = m.waitForPortsRelease([]int{rbOpts.DNSPort, rbOpts.MixedPort, rbOpts.ClashAPIPort}, 1500*time.Millisecond)
+	binName := "mihomo"
+	slotCfgName := fmt.Sprintf("config.slot-%s.yaml", rbSlot)
+	if eng == schema.EngineSingbox {
+		binName = "sing-box"
+		slotCfgName = fmt.Sprintf("config.slot-%s.json", rbSlot)
+	}
+	lkgIR := m.resolveLastKnownGoodIRLocked()
+	seedIR := lkgIR
+	if seedIR == nil && m.ir != nil {
+		seedIR = m.ir.Clone()
+	}
+	slotCfgPath := filepath.Join(etcDir, slotCfgName)
+	var cfgBytes []byte
+	if preferredSlot == rbSlot && len(prevSlotBytes) > 0 {
+		cfgBytes = prevSlotBytes
+	} else if seedIR != nil {
+		var cErr error
+		if eng == schema.EngineMihomo {
+			cfgBytes, cErr = compiler.BuildMihomoWithSlot(seedIR, &rbOpts)
+		} else {
+			cfgBytes, cErr = compiler.BuildSingBoxWithSlot(seedIR, &rbOpts)
+		}
+		if cErr != nil {
+			log.Printf("🚨 [MBB] Rollback slot compile for %s failed: %v", eng, cErr)
+			return false
+		}
+	}
+	if len(cfgBytes) > 0 {
+		if wErr := schema.WriteFileAtomicSecure(slotCfgPath, cfgBytes); wErr != nil {
+			log.Printf("🚨 [MBB] Rollback slot write for %s failed: %v", eng, wErr)
+			return false
+		}
+	}
+	if eng == schema.EngineMihomo {
+		prepareMihomoTmpfsCacheDB(etcDir)
+	}
+	binPath := m.findBinary(binName)
+	cmd := m.buildCmd(eng, binPath, etcDir, slotCfgPath)
+	pipeWG, rbPipes, err := m.startEngineProcessWithPipes(eng, cmd, nil)
+	if err != nil {
+		log.Printf("🚨 [MBB] Critical: rollback to %s failed: %v", eng, err)
+		return false
+	}
+	rbProc := cmd.Process
+	rbDone := make(chan struct{})
+	log.Printf("🛡️ [MBB] Rollback process for %s (slot-%s) started with PID %d", eng, rbSlot, rbProc.Pid)
+	netutil.SafeGo("WaitRollbackEngineMBB", func() {
+		m.waitEngineProcess(eng, cmd, pipeWG, rbDone)
+	})
+	rbClashURL := fmt.Sprintf("http://127.0.0.1:%d", rbOpts.ClashAPIPort)
+	rbDNSAddr := fmt.Sprintf("127.0.0.1:%d", rbOpts.DNSPort)
+	rbMixedAddr := fmt.Sprintf("127.0.0.1:%d", rbOpts.MixedPort)
+	rbClashAddr := fmt.Sprintf("127.0.0.1:%d", rbOpts.ClashAPIPort)
+	clashSecret := ""
+	if seedIR != nil {
+		clashSecret = seedIR.Network.ClashSecret
+	}
+	if m.probeCoreHealthForWithPorts(rbProc, rbDone, eng, rbClashURL, clashSecret, rbOpts.MixedPort, 3*time.Second) {
+		ipv6Enabled := seedIR != nil && seedIR.Network.IPv6
+		applyMBBFakeIPRoutes(eng, "", rbOpts.TunInterface, false, ipv6Enabled)
+		if m.frontDisp != nil {
+			m.frontDisp.SetUpstreams(rbDNSAddr, rbMixedAddr, rbClashAddr)
+			m.frontDisp.SetFallbackBuffering(false)
+		}
+		m.setCurrentProc(rbProc)
+		m.logPipes = rbPipes
+		m.procDone = rbDone
+		m.restoreIRFromLKGLocked(layout, eng, snapshot)
+		m.activeEngine = eng
+		if seedIR != nil && seedIR.Network.ClashAPIPort > 0 {
+			m.clashAPI = config.ResolveClashAPIBase(seedIR.Network.ClashAPIPort)
+		}
+		m.mbbMu.Lock()
+		m.activeSlot = rbSlot
+		m.activeTunIface = rbOpts.TunInterface
+		m.mbbMu.Unlock()
+		m.coreReady.Store(true)
+		m.clearLastCoreError()
+		m.restoreClashStateWithMeta(rbClashURL, clashSecret, snapshot)
+		m.setLifecycleState(LifecycleRunning, fmt.Sprintf("已自动回退至上一可用快照 (%s)", eng))
+		log.Printf("✅ [MBB] Self-healing rollback to %s (slot-%s) succeeded! Network & LKG IR preserved.", eng, rbSlot)
+		return true
+	}
+	log.Printf("🚨 [MBB] Critical: rollback process %s failed health probe; stopping orphaned rollback process", eng)
+	stopSpecificProcess(rbProc, rbDone, binName, HotSwitchGracePeriod)
+	_ = m.waitForPortsRelease([]int{rbOpts.DNSPort, rbOpts.MixedPort, rbOpts.ClashAPIPort}, 1500*time.Millisecond)
+	return false
+}
+
 func (m *Manager) finishDrainingSlot(gen uint64) {
+	m.drainOpMu.Lock()
+	defer m.drainOpMu.Unlock()
 	m.mbbMu.Lock()
 	dr := m.draining
 	if dr == nil || dr.gen != gen {
@@ -555,21 +764,29 @@ func (m *Manager) finishDrainingSlot(gen uint64) {
 		return
 	}
 	m.draining = nil
-	activeTun := m.activeTunIface
 	m.mbbMu.Unlock()
 	log.Printf("🧹 [MBB] 排空窗口结束，优雅回收旧槽 slot-%s (%s, PID=%d)", dr.slot, dr.engine, pidOf(dr.proc))
+	if dr.clashURL != "" {
+		m.flushConnectionsDirect(dr.clashURL, dr.clashSecret, 200*time.Millisecond)
+	}
 	stopSpecificProcess(dr.proc, dr.done, dr.binName, HotSwitchGracePeriod)
+	m.mbbMu.Lock()
+	curActiveTun := m.activeTunIface
+	m.mbbMu.Unlock()
 	if runtime.GOOS == "linux" {
 		conntrackExecMu.Lock()
-		if dr.tunIface != "" {
+		if dr.tunIface != "" && dr.tunIface != curActiveTun {
 			_ = exec.Command("ip", "route", "del", dr.poolCIDR, "dev", dr.tunIface).Run()
 			_ = exec.Command("ip", "link", "del", dr.tunIface).Run()
 		}
-		if activeTun != "" {
+		if !m.stoppingFlag.Load() && curActiveTun != "" {
 			// 旧槽彻底退场后，将完整 198.18.0.0/15 超网归口到当前活跃槽位，配合 parse-pure-ip 兜底长寿命连接
-			_ = exec.Command("ip", "route", "replace", "198.18.0.0/15", "dev", activeTun).Run()
+			_ = exec.Command("ip", "route", "replace", "198.18.0.0/15", "dev", curActiveTun).Run()
 		}
 		conntrackExecMu.Unlock()
+	}
+	if len(dr.ports) > 0 {
+		_ = m.waitForPortsRelease(dr.ports, 1200*time.Millisecond)
 	}
 	m.reclaimOSMemory()
 }
