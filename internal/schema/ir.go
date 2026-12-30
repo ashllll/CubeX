@@ -78,11 +78,19 @@ type FamilyScenesConfig struct {
 	SingleDeviceGuideExpanded bool     `json:"single_device_guide_expanded,omitempty" yaml:"single_device_guide_expanded,omitempty"`
 }
 
+// ForceGroupRule 定义将指定域名/关键词强制路由到指定策略组的持久化覆写规则。
+type ForceGroupRule struct {
+	Type    string `json:"type" yaml:"type"`       // DOMAIN, DOMAIN-SUFFIX, or DOMAIN-KEYWORD
+	Pattern string `json:"pattern" yaml:"pattern"` // e.g. example.com
+	Group   string `json:"group" yaml:"group"`     // target strategy group name
+}
+
 // UserOverrideRules 定义用户最高优先级的持久化自定义分流规则（与订阅解耦，永不冲刷）
 type UserOverrideRules struct {
-	ForceDirectDomains []string `json:"force_direct_domains,omitempty" yaml:"force_direct_domains,omitempty"`
-	ForceProxyDomains  []string `json:"force_proxy_domains,omitempty" yaml:"force_proxy_domains,omitempty"`
-	ForceRejectDomains []string `json:"force_reject_domains,omitempty" yaml:"force_reject_domains,omitempty"`
+	ForceDirectDomains []string         `json:"force_direct_domains,omitempty" yaml:"force_direct_domains,omitempty"`
+	ForceProxyDomains  []string         `json:"force_proxy_domains,omitempty" yaml:"force_proxy_domains,omitempty"`
+	ForceRejectDomains []string         `json:"force_reject_domains,omitempty" yaml:"force_reject_domains,omitempty"`
+	ForceGroupRules    []ForceGroupRule `json:"force_group_rules,omitempty" yaml:"force_group_rules,omitempty"`
 }
 
 type MetaConfig struct {
@@ -909,6 +917,7 @@ func (ir *ConfigIR) Clone() *ConfigIR {
 			ForceDirectDomains: append([]string(nil), ir.UserOverrides.ForceDirectDomains...),
 			ForceProxyDomains:  append([]string(nil), ir.UserOverrides.ForceProxyDomains...),
 			ForceRejectDomains: append([]string(nil), ir.UserOverrides.ForceRejectDomains...),
+			ForceGroupRules:    append([]ForceGroupRule(nil), ir.UserOverrides.ForceGroupRules...),
 		}
 	}
 	if ir.FamilyScenes != nil {

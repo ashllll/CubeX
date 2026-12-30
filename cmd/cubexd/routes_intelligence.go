@@ -822,6 +822,7 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 				ForceDirectDomains: cleanSpec.ForceDirectDomains,
 				ForceProxyDomains:  cleanSpec.ForceProxyDomains,
 				ForceRejectDomains: cleanSpec.ForceRejectDomains,
+				ForceGroupRules:    cleanSpec.ForceGroupRules,
 			}
 			if err := s.applyConfigIR(ir); err != nil {
 				w.WriteHeader(http.StatusInternalServerError)

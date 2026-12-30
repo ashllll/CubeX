@@ -81,7 +81,8 @@ func TestBatch2_MihomoMRSRulePrunerWithRealEtcDir(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chdir(origDir) })
 
-	// Case 1: AdBlock disabled & standard default groups -> must prune 217heidai_ads, privacy_domain, and redundant domestic/unused MRS sets
+	// Case 1: AdBlock disabled & standard default groups -> must prune 217heidai_ads and redundant domestic/unused MRS sets,
+	// while retaining privacy_domain (legacy geosite:private) as a Layer 1 DIRECT rule-set.
 	ir := schema.NewDefaultIR()
 	ir.AdBlockEnabled = false
 	ir.Proxies = []schema.ProxyNode{
@@ -95,6 +96,7 @@ func TestBatch2_MihomoMRSRulePrunerWithRealEtcDir(t *testing.T) {
 	}
 	var mhCfg struct {
 		RuleProviders map[string]any `yaml:"rule-providers"`
+		Rules         []string       `yaml:"rules"`
 	}
 	if err := yaml.Unmarshal(mhBytes, &mhCfg); err != nil {
 		t.Fatalf("unmarshal mihomo failed: %v", err)
@@ -102,8 +104,10 @@ func TestBatch2_MihomoMRSRulePrunerWithRealEtcDir(t *testing.T) {
 	if _, hasAds := mhCfg.RuleProviders["217heidai_ads"]; hasAds {
 		t.Fatalf("217heidai_ads must be pruned when AdBlockEnabled=false")
 	}
-	if _, hasPriv := mhCfg.RuleProviders["privacy_domain"]; hasPriv {
-		t.Fatalf("privacy_domain must be pruned when AdBlockEnabled=false")
+	for _, r := range mhCfg.Rules {
+		if r == "RULE-SET,privacy_domain,REJECT" {
+			t.Fatalf("privacy_domain must NEVER be mapped to REJECT")
+		}
 	}
 	if _, hasCN := mhCfg.RuleProviders["cn_domain"]; !hasCN {
 		t.Fatalf("cn_domain must be retained")

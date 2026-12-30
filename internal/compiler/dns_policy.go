@@ -52,12 +52,14 @@ var BuiltinPTDirectDomains = []string{
 // DomainDNSPolicy holds the single-source-of-truth domain/DNS resolution policy shared by Mihomo and sing-box.
 // Precedence is strictly enforced: ForceProxyDomains > ForceDirectDomains > Builtin PT / FakeIPFilter.
 type DomainDNSPolicy struct {
+	ForceGroupRules                []schema.ForceGroupRule
 	ForceProxyDomains              []string
 	ForceDirectDomains             []string
 	ForceRejectDomains             []string
 	GameProxySuffixes              []string
 	MihomoFakeIPFilter             []string
 	MihomoFakeIPFilterRules        []string
+	MihomoUserFakeIPPrefixLen      int
 	MihomoDirectNSPolicyDomains    []string
 	MihomoProxyNSPolicyDomains     []string
 	MihomoGameProxyNSPolicyDomains []string
@@ -320,7 +322,51 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 	proxySet := make(map[string]struct{})
 	directSet := make(map[string]struct{})
 	rejectSet := make(map[string]struct{})
+	fgProxyExact := make(map[string]struct{})
+	var fgDirectRules []schema.ForceGroupRule
+	var fgRulesForDNS []schema.ForceGroupRule
+	fgDirectSuffixSet := make(map[string]struct{})
+	fgDirectExact := make(map[string]struct{})
 	if ir.UserOverrides != nil {
+		enabledGroups := make(map[string]struct{}, len(ir.Groups))
+		for _, g := range ir.Groups {
+			if !g.Disabled && g.Name != "" {
+				enabledGroups[g.Name] = struct{}{}
+			}
+		}
+		policy.ForceGroupRules = NormalizeForceGroupRules(ir.UserOverrides.ForceGroupRules)
+		for _, fg := range policy.ForceGroupRules {
+			// Skip DOMAIN-KEYWORD for DNS policy (Mihomo nameserver-policy/fake-ip-filter do not support keyword syntax).
+			if fg.Type != "DOMAIN" && fg.Type != "DOMAIN-SUFFIX" {
+				continue
+			}
+			if fg.Group == "REJECT" {
+				continue
+			}
+			if fg.Group == "DIRECT" {
+				fgDirectRules = append(fgDirectRules, fg)
+				fgRulesForDNS = append(fgRulesForDNS, fg)
+				if fg.Type == "DOMAIN" {
+					fgDirectExact[fg.Pattern] = struct{}{}
+				} else {
+					fgDirectSuffixSet[fg.Pattern] = struct{}{}
+				}
+				continue
+			}
+			if _, ok := enabledGroups[fg.Group]; !ok {
+				continue
+			}
+			fgRulesForDNS = append(fgRulesForDNS, fg)
+			if fg.Type == "DOMAIN" {
+				fgProxyExact[fg.Pattern] = struct{}{}
+				policy.MihomoProxyNSPolicyDomains = append(policy.MihomoProxyNSPolicyDomains, fg.Pattern)
+			} else {
+				policy.MihomoProxyNSPolicyDomains = append(policy.MihomoProxyNSPolicyDomains, "+."+fg.Pattern)
+				if _, dup := proxySet[fg.Pattern]; !dup {
+					proxySet[fg.Pattern] = struct{}{}
+				}
+			}
+		}
 		for _, raw := range ir.UserOverrides.ForceRejectDomains {
 			d := normalizeBaseDomain(raw)
 			if d == "" {
@@ -333,7 +379,7 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 		}
 		for _, raw := range ir.UserOverrides.ForceProxyDomains {
 			d := normalizeBaseDomain(raw)
-			if d == "" {
+			if d == "" || isCoveredByDomainSet(d, fgDirectSuffixSet) {
 				continue
 			}
 			if _, dup := proxySet[d]; !dup {
@@ -360,7 +406,7 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 		seenGame := make(map[string]struct{}, len(BuiltinGameConsoleSuffixes))
 		for _, raw := range BuiltinGameConsoleSuffixes {
 			gs := normalizeBaseDomain(raw)
-			if gs == "" || isCoveredByDomainSet(gs, directSet) {
+			if gs == "" || isCoveredByDomainSet(gs, directSet) || isCoveredByDomainSet(gs, fgDirectSuffixSet) {
 				continue
 			}
 			if _, dup := seenGame[gs]; dup {
@@ -429,11 +475,32 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 	for _, d := range policy.ForceDirectDomains {
 		appendFakeIP("+." + d)
 	}
+	for _, fg := range fgDirectRules {
+		if fg.Type == "DOMAIN" {
+			if _, blocked := fgProxyExact[fg.Pattern]; blocked {
+				continue
+			}
+			if _, ok := fgDirectExact[fg.Pattern]; ok {
+				// Preserve exact ForceGroupRules DIRECT even when ForceProxyDomains covers the suffix.
+				lower := strings.ToLower(strings.TrimSpace(fg.Pattern))
+				if _, dup := seenFakeIP[lower]; !dup {
+					seenFakeIP[lower] = struct{}{}
+					policy.MihomoFakeIPFilter = append(policy.MihomoFakeIPFilter, fg.Pattern)
+				}
+				continue
+			}
+			appendFakeIP(fg.Pattern)
+		} else {
+			appendFakeIP("+." + fg.Pattern)
+		}
+	}
 	// Build ordered Mihomo `fake-ip-filter-mode: rule` entries:
-	//   1. ForceProxyDomains -> fake-ip (strictly overrides RULE-SET,cn_domain and any parent direct domain)
-	//   2. Bypass / cn_domain / ForceDirectDomains -> real-ip
-	//   3. MATCH,fake-ip
-	seenFilterRule := make(map[string]struct{}, len(policy.ForceProxyDomains)+len(policy.MihomoFakeIPFilter)+2)
+	//   1. ForceGroupRules in declaration order (fake-ip for non-DIRECT, real-ip for DIRECT)
+	//   2. ForceProxyDomains -> fake-ip (strictly overrides RULE-SET,cn_domain and any parent direct domain)
+	//   3. GameProxySuffixes -> fake-ip
+	//   4. Bypass / cn_domain / ForceDirectDomains / DIRECT ForceGroupRules -> real-ip
+	//   5. MATCH,fake-ip
+	seenFilterRule := make(map[string]struct{}, len(policy.ForceProxyDomains)+len(fgRulesForDNS)+len(policy.MihomoFakeIPFilter)+2)
 	appendFilterRule := func(rule string) {
 		if rule == "" {
 			return
@@ -445,9 +512,17 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 		seenFilterRule[key] = struct{}{}
 		policy.MihomoFakeIPFilterRules = append(policy.MihomoFakeIPFilterRules, rule)
 	}
+	for _, fg := range fgRulesForDNS {
+		if fg.Group == "DIRECT" {
+			appendFilterRule(fg.Type + "," + fg.Pattern + ",real-ip")
+		} else {
+			appendFilterRule(fg.Type + "," + fg.Pattern + ",fake-ip")
+		}
+	}
 	for _, d := range policy.ForceProxyDomains {
 		appendFilterRule("DOMAIN-SUFFIX," + d + ",fake-ip")
 	}
+	policy.MihomoUserFakeIPPrefixLen = len(policy.MihomoFakeIPFilterRules)
 	for _, gs := range policy.GameProxySuffixes {
 		appendFilterRule("DOMAIN-SUFFIX," + gs + ",fake-ip")
 	}
@@ -455,7 +530,7 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 		appendFilterRule(formatMihomoFakeIPRealIPRule(raw))
 	}
 	appendFilterRule("MATCH,fake-ip")
-	// Mihomo nameserver-policy direct domains: ForceDirectDomains + Builtin PT domains (not overridden by ForceProxyDomains)
+	// Mihomo nameserver-policy direct domains: ForceDirectDomains + DIRECT ForceGroupRules + Builtin PT domains (not overridden by proxy rules)
 	seenNSDirect := make(map[string]struct{})
 	appendNSDirect := func(d string) {
 		norm := normalizeBaseDomain(d)
@@ -468,6 +543,19 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 		}
 		seenNSDirect[key] = struct{}{}
 		policy.MihomoDirectNSPolicyDomains = append(policy.MihomoDirectNSPolicyDomains, key)
+	}
+	for _, fg := range fgDirectRules {
+		if fg.Type == "DOMAIN" {
+			if _, blocked := fgProxyExact[fg.Pattern]; blocked {
+				continue
+			}
+			if _, dup := seenNSDirect[fg.Pattern]; !dup {
+				seenNSDirect[fg.Pattern] = struct{}{}
+				policy.MihomoDirectNSPolicyDomains = append(policy.MihomoDirectNSPolicyDomains, fg.Pattern)
+			}
+		} else {
+			appendNSDirect(fg.Pattern)
+		}
 	}
 	for _, d := range policy.ForceDirectDomains {
 		appendNSDirect(d)
@@ -545,4 +633,40 @@ func ResolveDomainDNSPolicy(ir *schema.ConfigIR, hasCNDomainMRS bool) DomainDNSP
 		addPattern(d)
 	}
 	return policy
+}
+
+// insertLayer4FakeIPRealIPRules inserts RULE-SET,<tag>,real-ip entries for Layer 4 domestic/CDN sets
+// strictly after the explicit user-override prefix (ForceGroupRules + ForceProxyDomains) and strictly
+// before GameProxySuffixes / MATCH,fake-ip.
+func insertLayer4FakeIPRealIPRules(baseRules, layer4Tags []string, userOverridePrefixLen int) []string {
+	if len(layer4Tags) == 0 {
+		return baseRules
+	}
+	seen := make(map[string]struct{}, len(baseRules)+len(layer4Tags))
+	for _, r := range baseRules {
+		seen[strings.ToLower(r)] = struct{}{}
+	}
+	l4Rules := make([]string, 0, len(layer4Tags))
+	for _, tag := range layer4Tags {
+		rule := "RULE-SET," + tag + ",real-ip"
+		if _, dup := seen[strings.ToLower(rule)]; !dup {
+			seen[strings.ToLower(rule)] = struct{}{}
+			l4Rules = append(l4Rules, rule)
+		}
+	}
+	if len(l4Rules) == 0 {
+		return baseRules
+	}
+	insertAt := userOverridePrefixLen
+	if insertAt < 0 {
+		insertAt = 0
+	}
+	if insertAt > len(baseRules) {
+		insertAt = len(baseRules)
+	}
+	out := make([]string, 0, len(baseRules)+len(l4Rules))
+	out = append(out, baseRules[:insertAt]...)
+	out = append(out, l4Rules...)
+	out = append(out, baseRules[insertAt:]...)
+	return out
 }

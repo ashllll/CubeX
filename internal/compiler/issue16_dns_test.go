@@ -215,8 +215,22 @@ func TestIssue16_DNSPolicyStrictPrecedence_ProxyOverDirectOverBuiltinPT(t *testi
 	if _, ok := mhCfg.DNS.NameserverPolicy["+.nas-direct.example.cn"]; !ok {
 		t.Fatalf("expected ForceDirectDomain +.nas-direct.example.cn in Mihomo nameserver-policy")
 	}
-	if len(mhCfg.Rules) == 0 || mhCfg.Rules[0] != "DOMAIN-SUFFIX,audiences.me,🌐 国外流量" {
-		t.Fatalf("expected ForceProxyDomain audiences.me at top of rules, got %v", mhCfg.Rules[:minInt(5, len(mhCfg.Rules))])
+	proxyIdx, directIdx, cnDomainIdx := -1, -1, -1
+	for i, r := range mhCfg.Rules {
+		switch {
+		case r == "DOMAIN-SUFFIX,audiences.me,🌐 国外流量" && proxyIdx < 0:
+			proxyIdx = i
+		case r == "DOMAIN-SUFFIX,nas-direct.example.cn,DIRECT" && directIdx < 0:
+			directIdx = i
+		case strings.HasPrefix(r, "RULE-SET,cn_domain,") && cnDomainIdx < 0:
+			cnDomainIdx = i
+		}
+	}
+	if proxyIdx < 0 || directIdx < 0 || cnDomainIdx < 0 {
+		t.Fatalf("missing expected Layer 3/4 rules: proxy=%d direct=%d cn_domain=%d", proxyIdx, directIdx, cnDomainIdx)
+	}
+	if !(proxyIdx < directIdx && directIdx < cnDomainIdx) {
+		t.Fatalf("expected ForceProxyDomain (%d) < ForceDirectDomain (%d) < cn_domain (%d)", proxyIdx, directIdx, cnDomainIdx)
 	}
 }
 

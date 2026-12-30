@@ -20,6 +20,8 @@ type UserOverrideSpec struct {
 	ForceProxyDomains []string `json:"force_proxy_domains"`
 	// ForceRejectDomains 强制拦截屏蔽的广告/追踪域名后缀
 	ForceRejectDomains []string `json:"force_reject_domains"`
+	// ForceGroupRules 强制路由到指定策略组的自定义规则（置于 win-update / microsoft@cn / 海外 .mrs 之上）
+	ForceGroupRules []schema.ForceGroupRule `json:"force_group_rules,omitempty"`
 }
 
 // CompiledOverridePatch 封装编译期注入 Mihomo 与 sing-box 的增量补丁
@@ -56,6 +58,7 @@ func (m *UserOverrideManager) GetSpec() UserOverrideSpec {
 		ForceDirectDomains: append([]string(nil), m.current.ForceDirectDomains...),
 		ForceProxyDomains:  append([]string(nil), m.current.ForceProxyDomains...),
 		ForceRejectDomains: append([]string(nil), m.current.ForceRejectDomains...),
+		ForceGroupRules:    append([]schema.ForceGroupRule(nil), m.current.ForceGroupRules...),
 	}
 }
 
@@ -65,6 +68,7 @@ func (m *UserOverrideManager) UpdateSpec(spec UserOverrideSpec) error {
 		ForceDirectDomains: normalizeDomainList(spec.ForceDirectDomains),
 		ForceProxyDomains:  normalizeDomainList(spec.ForceProxyDomains),
 		ForceRejectDomains: normalizeDomainList(spec.ForceRejectDomains),
+		ForceGroupRules:    NormalizeForceGroupRules(spec.ForceGroupRules),
 	}
 	m.mu.Lock()
 	m.current = cleaned
@@ -82,8 +86,34 @@ func (m *UserOverrideManager) CompilePatch(primaryProxyGroup string) *CompiledOv
 	spec := m.GetSpec()
 	patch := &CompiledOverridePatch{
 		ExtraFakeIPBypass:   make([]string, 0, len(spec.ForceDirectDomains)),
-		MihomoPrependRules:  make([]string, 0, len(spec.ForceDirectDomains)+len(spec.ForceProxyDomains)+len(spec.ForceRejectDomains)),
+		MihomoPrependRules:  make([]string, 0, len(spec.ForceGroupRules)+len(spec.ForceDirectDomains)+len(spec.ForceProxyDomains)+len(spec.ForceRejectDomains)),
 		SingBoxPrependRules: make([]map[string]any, 0, 3),
+	}
+	// 0. 显式策略组规则 (ForceGroupRules)
+	for _, r := range NormalizeForceGroupRules(spec.ForceGroupRules) {
+		patch.MihomoPrependRules = append(patch.MihomoPrependRules, r.Type+","+r.Pattern+","+r.Group)
+		var field string
+		switch r.Type {
+		case "DOMAIN":
+			field = "domain"
+		case "DOMAIN-SUFFIX":
+			field = "domain_suffix"
+		case "DOMAIN-KEYWORD":
+			field = "domain_keyword"
+		default:
+			continue
+		}
+		target := r.Group
+		switch target {
+		case "DIRECT":
+			target = "direct"
+		case "REJECT":
+			target = "block"
+		}
+		patch.SingBoxPrependRules = append(patch.SingBoxPrependRules, map[string]any{
+			field:      []string{r.Pattern},
+			"outbound": target,
+		})
 	}
 	// 1. 最高优：屏蔽规则 (REJECT / block)
 	if len(spec.ForceRejectDomains) > 0 {
@@ -128,24 +158,91 @@ func (m *UserOverrideManager) CompilePatch(primaryProxyGroup string) *CompiledOv
 	return patch
 }
 
+// NormalizeForceGroupRules validates, canonicalizes, and deduplicates user force_group_rules entries.
+// Entries with unsupported types, empty/malformed patterns, or empty/unsafe target group names are skipped.
+func NormalizeForceGroupRules(raw []schema.ForceGroupRule) []schema.ForceGroupRule {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]schema.ForceGroupRule, 0, len(raw))
+	for _, item := range raw {
+		group := strings.TrimSpace(item.Group)
+		if group == "" || strings.ContainsAny(group, ",\r\n\t") {
+			continue
+		}
+		switch strings.ToUpper(group) {
+		case "DIRECT":
+			group = "DIRECT"
+		case "REJECT":
+			group = "REJECT"
+		}
+		normType := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(item.Type)), "_", "-")
+		var ruleType, pattern string
+		switch normType {
+		case "domain":
+			ruleType = "DOMAIN"
+			pattern = normalizeSingleDomainPattern(item.Pattern)
+		case "domain-suffix":
+			ruleType = "DOMAIN-SUFFIX"
+			pattern = normalizeSingleDomainPattern(item.Pattern)
+		case "domain-keyword":
+			ruleType = "DOMAIN-KEYWORD"
+			kw := strings.ToLower(strings.TrimSpace(item.Pattern))
+			if kw == "" || strings.ContainsAny(kw, ", \r\n\t") {
+				continue
+			}
+			pattern = kw
+		default:
+			continue
+		}
+		if pattern == "" {
+			continue
+		}
+		key := ruleType + "|" + pattern
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, schema.ForceGroupRule{
+			Type:    ruleType,
+			Pattern: pattern,
+			Group:   group,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func normalizeSingleDomainPattern(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimPrefix(s, "http://")
+	s = strings.TrimPrefix(s, "https://")
+	if slashIdx := strings.IndexByte(s, '/'); slashIdx != -1 {
+		s = s[:slashIdx]
+	}
+	if colonIdx := strings.IndexByte(s, ':'); colonIdx != -1 {
+		s = s[:colonIdx]
+	}
+	s = strings.TrimPrefix(s, "+.")
+	s = strings.TrimPrefix(s, "*.")
+	s = strings.TrimPrefix(s, ".")
+	s = strings.TrimSuffix(s, ".")
+	if s == "" || !strings.Contains(s, ".") || strings.ContainsAny(s, ", \r\n\t") {
+		return ""
+	}
+	return s
+}
+
 // normalizeDomainList 清洗用户输入的 URL/通配符（如将 "https://*.Example.com/path" 规范化为 "example.com"）
 func normalizeDomainList(raw []string) []string {
 	seen := make(map[string]struct{}, len(raw))
 	out := make([]string, 0, len(raw))
 	for _, item := range raw {
-		s := strings.ToLower(strings.TrimSpace(item))
-		s = strings.TrimPrefix(s, "http://")
-		s = strings.TrimPrefix(s, "https://")
-		if slashIdx := strings.IndexByte(s, '/'); slashIdx != -1 {
-			s = s[:slashIdx]
-		}
-		if colonIdx := strings.IndexByte(s, ':'); colonIdx != -1 {
-			s = s[:colonIdx]
-		}
-		s = strings.TrimPrefix(s, "+.")
-		s = strings.TrimPrefix(s, "*.")
-		s = strings.TrimPrefix(s, ".")
-		if s == "" || !strings.Contains(s, ".") {
+		s := normalizeSingleDomainPattern(item)
+		if s == "" {
 			continue
 		}
 		if _, exists := seen[s]; !exists {
@@ -169,6 +266,7 @@ func (m *UserOverrideManager) loadFromDisk() error {
 		ForceDirectDomains: normalizeDomainList(spec.ForceDirectDomains),
 		ForceProxyDomains:  normalizeDomainList(spec.ForceProxyDomains),
 		ForceRejectDomains: normalizeDomainList(spec.ForceRejectDomains),
+		ForceGroupRules:    NormalizeForceGroupRules(spec.ForceGroupRules),
 	}
 	m.mu.Lock()
 	m.current = cleaned

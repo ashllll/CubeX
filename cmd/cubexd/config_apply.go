@@ -63,11 +63,13 @@ func (e *serverConfigApplyEngine) ApplyUserOverrides(ir *schema.ConfigIR) {
 		ForceDirectDomains: ir.UserOverrides.ForceDirectDomains,
 		ForceProxyDomains:  ir.UserOverrides.ForceProxyDomains,
 		ForceRejectDomains: ir.UserOverrides.ForceRejectDomains,
+		ForceGroupRules:    ir.UserOverrides.ForceGroupRules,
 	})
 	cleaned := e.server.userOverrideMgr.GetSpec()
 	ir.UserOverrides.ForceDirectDomains = cleaned.ForceDirectDomains
 	ir.UserOverrides.ForceProxyDomains = cleaned.ForceProxyDomains
 	ir.UserOverrides.ForceRejectDomains = cleaned.ForceRejectDomains
+	ir.UserOverrides.ForceGroupRules = cleaned.ForceGroupRules
 }
 func (e *serverConfigApplyEngine) SyncStrategyGroups(ir *schema.ConfigIR) {
 	schema.SyncAllStrategyGroups(ir)

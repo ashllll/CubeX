@@ -2603,10 +2603,30 @@ func (s *Server) handleRuleOverrides(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost {
-		var spec compiler.UserOverrideSpec
-		if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
+		var req struct {
+			ForceDirectDomains *[]string                `json:"force_direct_domains"`
+			ForceProxyDomains  *[]string                `json:"force_proxy_domains"`
+			ForceRejectDomains *[]string                `json:"force_reject_domains"`
+			ForceGroupRules    *[]schema.ForceGroupRule `json:"force_group_rules"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
+		}
+		// Preserve omitted fields (e.g. legacy UI posting only the 3 domain lists) while
+		// allowing an explicit empty slice [] to clear any field.
+		spec := s.userOverrideMgr.GetSpec()
+		if req.ForceDirectDomains != nil {
+			spec.ForceDirectDomains = *req.ForceDirectDomains
+		}
+		if req.ForceProxyDomains != nil {
+			spec.ForceProxyDomains = *req.ForceProxyDomains
+		}
+		if req.ForceRejectDomains != nil {
+			spec.ForceRejectDomains = *req.ForceRejectDomains
+		}
+		if req.ForceGroupRules != nil {
+			spec.ForceGroupRules = *req.ForceGroupRules
 		}
 		if err := s.userOverrideMgr.UpdateSpec(spec); err != nil {
 			sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
@@ -2619,6 +2639,7 @@ func (s *Server) handleRuleOverrides(w http.ResponseWriter, r *http.Request) {
 					ForceDirectDomains: cleanSpec.ForceDirectDomains,
 					ForceProxyDomains:  cleanSpec.ForceProxyDomains,
 					ForceRejectDomains: cleanSpec.ForceRejectDomains,
+					ForceGroupRules:    cleanSpec.ForceGroupRules,
 				}
 				if err := s.applyConfigIR(ir); err != nil {
 					http.Error(w, err.Error(), http.StatusInternalServerError)

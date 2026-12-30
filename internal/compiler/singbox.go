@@ -138,7 +138,7 @@ func makeSingboxDNSServer(tag, rawAddr, detour string) map[string]any {
 
 // isSRSAvailable checks whether a compiled binary sing-box rule set exists on disk.
 func isSRSAvailable(ruleFilename string) bool {
-	return isRuleSetAvailable(ruleFilename, 100)
+	return isRuleSetAvailable(ruleFilename, 19)
 }
 
 // buildSingboxFakeIPBypassRules collects deduplicated domain_suffix and domain_regex rules for dns-direct
@@ -529,6 +529,35 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 					"rewrite_ttl": 1,
 				},
 			}...)
+			// ForceGroupRules DNS parity (strictly before ForceProxyDomains & GameProxySuffixes;
+			// DOMAIN-KEYWORD and REJECT are skipped for DNS rules).
+			enabledGroupSet := make(map[string]struct{}, len(ir.Groups))
+			for _, g := range ir.Groups {
+				if !g.Disabled && g.Name != "" {
+					enabledGroupSet[g.Name] = struct{}{}
+				}
+			}
+			for _, fg := range dnsPolicy.ForceGroupRules {
+				if fg.Group == "REJECT" || (fg.Type != "DOMAIN" && fg.Type != "DOMAIN-SUFFIX") {
+					continue
+				}
+				field := "domain"
+				if fg.Type == "DOMAIN-SUFFIX" {
+					field = "domain_suffix"
+				}
+				if fg.Group == "DIRECT" {
+					baseRules = append(baseRules, map[string]any{
+						field:    []string{fg.Pattern},
+						"server": "dns-direct",
+					})
+				} else if _, ok := enabledGroupSet[fg.Group]; ok {
+					baseRules = append(baseRules, map[string]any{
+						field:         []string{fg.Pattern},
+						"server":      "dns-fakeip",
+						"rewrite_ttl": 1,
+					})
+				}
+			}
 			if len(dnsPolicy.SingboxProxySuffixes) > 0 {
 				baseRules = append(baseRules, map[string]any{
 					"domain_suffix": dnsPolicy.SingboxProxySuffixes,
@@ -1430,7 +1459,39 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		"protocol": "dns",
 		"action":   "hijack-dns",
 	})
-	// User Custom Overrides (Strict Priority: Reject > ForceProxyDomains > ForceDirectDomains)
+	// User Custom Overrides (Strict Priority: ForceGroupRules > Reject > ForceProxyDomains > ForceDirectDomains)
+	for _, fg := range dnsPolicy.ForceGroupRules {
+		var field string
+		switch fg.Type {
+		case "DOMAIN":
+			field = "domain"
+		case "DOMAIN-SUFFIX":
+			field = "domain_suffix"
+		case "DOMAIN-KEYWORD":
+			field = "domain_keyword"
+		default:
+			continue
+		}
+		if fg.Group == "DIRECT" {
+			routeRules = append(routeRules, map[string]any{
+				field:      []string{fg.Pattern},
+				"outbound": "direct",
+			})
+		} else if fg.Group == "REJECT" {
+			routeRules = append(routeRules, map[string]any{
+				field:    []string{fg.Pattern},
+				"action": "reject",
+				"method": "drop",
+			})
+		} else if validOutbounds[fg.Group] {
+			routeRules = append(routeRules, map[string]any{
+				field:      []string{fg.Pattern},
+				"outbound": fg.Group,
+			})
+		} else if ShouldLogCompilerStat("ForceGroupRuleUnknownGroup", fg.Group) {
+			log.Printf("[UserOverrides] Skipped sing-box force_group_rules entry %s,%s targeting unknown/disabled group %q", fg.Type, fg.Pattern, fg.Group)
+		}
+	}
 	if len(dnsPolicy.ForceRejectDomains) > 0 {
 		routeRules = append(routeRules, map[string]any{
 			"domain_suffix": dnsPolicy.ForceRejectDomains,
@@ -1883,10 +1944,10 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 			"outbound":      "direct",
 		})
 	}
-	// E2. Adaptive SRS Rule-Set Interception (Adblock & Anti-Tracking native sing-box)
+	// E2. Adaptive SRS Rule-Set Interception (Adblock native sing-box; privacy.srs maps to private.srs so never reject it)
 	if ir.AdBlockEnabled {
 		routeRules = append(routeRules, map[string]any{
-			"rule_set": []string{"217heidai-ads", "privacy-tracking"},
+			"rule_set": []string{"217heidai-ads"},
 			"action":   "reject",
 		})
 	}

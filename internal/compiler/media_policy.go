@@ -200,17 +200,37 @@ type bizRuleSpec struct {
 	mrsFile    string // optional override relative to "./rules/"
 	isIPCIDR   bool
 	srsOnly    bool
+	mrsOnly    bool
 	targetKind uint8
 	targetName string
 }
 
+// mihomoLayer4DirectMRSSets lists verified official MetaCubeX domestic/download-CDN rule-sets
+// emitted as DIRECT in Layer 4, strictly above all broad overseas .mrs rule-sets.
+var mihomoLayer4DirectMRSSets = []struct {
+	tag      string
+	filename string
+}{
+	{"category_game_platforms_download_mrs", "./rules/category-game-platforms-download.mrs"},
+	{"win_update_mrs", "./rules/win-update.mrs"},
+	{"microsoft_cn_mrs", "./rules/microsoft@cn.mrs"},
+	{"steam_cn_mrs", "./rules/steam@cn.mrs"},
+	{"category_games_cn_mrs", "./rules/category-games@cn.mrs"},
+	{"apple_cn_mrs", "./rules/apple@cn.mrs"},
+	{"nvidia_cn_mrs", "./rules/nvidia@cn.mrs"},
+	{"xbox_cn_mrs", "./rules/xbox@cn.mrs"},
+}
+
 var builtinBizRules = []bizRuleSpec{
-	{slug: "openai", targetKind: bizTargetAI},
 	{slug: "google-gemini", targetName: "Gemini & Antigravity"},
-	{slug: "google-deepmind", targetName: "Gemini & Antigravity"},
+	{slug: "huggingface", mrsOnly: true, targetKind: bizTargetForeign},
+	{slug: "openai", targetKind: bizTargetAI},
+	{slug: "anthropic", mrsOnly: true, targetKind: bizTargetAI},
+	{slug: "category-ai-chat-!cn", mrsOnly: true, targetKind: bizTargetAI},
 	{slug: "youtube", targetName: "YouTube"},
 	{slug: "google", targetName: "Google"},
 	{slug: "github", targetName: "GitHub & Docker"},
+	{slug: "docker", mrsOnly: true, targetName: "GitHub & Docker"},
 	{slug: "telegram", targetName: "Telegram"},
 	{slug: "telegram_ip", isIPCIDR: true, targetName: "Telegram"},
 	{slug: "twitter", targetName: "Twitter (X)"},
@@ -222,8 +242,8 @@ var builtinBizRules = []bizRuleSpec{
 	{slug: "spotify", targetName: "Spotify"},
 	{slug: "steam", targetName: "Steam 游戏"},
 	{slug: "epicgames", targetName: "Steam 游戏"},
-	{slug: "gfw", mrsFile: "gfw_domain.mrs", targetKind: bizTargetForeign},
-	{slug: "cn_not_domain", targetKind: bizTargetForeign},
+	{slug: "xbox", mrsOnly: true, targetName: "Steam 游戏"},
+	{slug: "ubisoft", mrsOnly: true, targetName: "Steam 游戏"},
 	{slug: "cn_domain", srsOnly: true, targetKind: bizTargetDomestic},
 	{slug: "cn_ip", srsOnly: true, targetKind: bizTargetDomestic},
 	{slug: "tencent", targetKind: bizTargetDomestic},
@@ -254,6 +274,9 @@ var builtinBizRules = []bizRuleSpec{
 	{slug: "speedtest", targetKind: bizTargetForeign},
 	{slug: "tiktok", targetKind: bizTargetForeign},
 	{slug: "reddit", targetKind: bizTargetForeign},
+	// Broad overseas catch-all sets MUST stay strictly at the end so specific business sets above never get shadowed.
+	{slug: "gfw", mrsFile: "gfw_domain.mrs", targetKind: bizTargetForeign},
+	{slug: "cn_not_domain", targetKind: bizTargetForeign},
 }
 
 func resolveBizRuleTarget(spec bizRuleSpec, foreign, domestic, ai string) string {
@@ -273,6 +296,13 @@ type mihomoBizRuleMapping struct {
 	tag, filename, behavior, outbound string
 }
 
+func mihomoMRSTag(slug string) string {
+	s := strings.ReplaceAll(slug, "-", "_")
+	s = strings.ReplaceAll(s, "!", "not_")
+	s = strings.ReplaceAll(s, "@", "_")
+	return s + "_mrs"
+}
+
 func buildMihomoBizRuleMappings(foreignGroup, domesticGroup, aiTargetGroup string) []mihomoBizRuleMapping {
 	out := make([]mihomoBizRuleMapping, 0, len(builtinBizRules))
 	for _, spec := range builtinBizRules {
@@ -288,7 +318,7 @@ func buildMihomoBizRuleMappings(foreignGroup, domesticGroup, aiTargetGroup strin
 			beh = "ipcidr"
 		}
 		out = append(out, mihomoBizRuleMapping{
-			tag:      strings.ReplaceAll(spec.slug, "-", "_") + "_mrs",
+			tag:      mihomoMRSTag(spec.slug),
 			filename: fn,
 			behavior: beh,
 			outbound: resolveBizRuleTarget(spec, foreignGroup, domesticGroup, aiTargetGroup),
@@ -307,6 +337,9 @@ func newSingboxLocalSRS(tag, path string) map[string]any {
 
 func populateSingboxBizRuleSets(ruleSets []map[string]any, activeSRSByGroup map[string][]string, aiTargetGroup string, validOutbounds map[string]bool) []map[string]any {
 	for _, spec := range builtinBizRules {
+		if spec.mrsOnly {
+			continue
+		}
 		grp := resolveBizRuleTarget(spec, "🌐 国外流量", "🎯 国内流量", aiTargetGroup)
 		if validOutbounds != nil && !validOutbounds[grp] {
 			continue

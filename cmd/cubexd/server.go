@@ -288,6 +288,7 @@ func NewServer(dir string, corePID int) (*Server, error) {
 			ForceDirectDomains: uSpec.ForceDirectDomains,
 			ForceProxyDomains:  uSpec.ForceProxyDomains,
 			ForceRejectDomains: uSpec.ForceRejectDomains,
+			ForceGroupRules:    uSpec.ForceGroupRules,
 		}
 		engMgr.UpdateIR(cfgIR)
 	}

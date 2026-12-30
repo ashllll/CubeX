@@ -1887,20 +1887,37 @@ func (m *deviceRuntime) downloadFileContext(ctx context.Context, rawURL, destPat
 	} else if idx := strings.Index(rawURL, "http://github.com/"); idx >= 0 {
 		cleanGitHubURL = "https://" + rawURL[idx+7:]
 	}
-	isBinaryPackage := strings.Contains(destPath, "cubexd") || strings.Contains(destPath, "cubex") ||
-		strings.Contains(destPath, "mihomo") || strings.Contains(destPath, "sing-box") ||
-		strings.HasSuffix(destPath, ".zip") || strings.HasSuffix(destPath, ".tar") || strings.HasSuffix(destPath, ".gz")
-	isLargeDatabase := strings.Contains(destPath, "geoip.metadb") || strings.Contains(destPath, "geosite.dat") ||
-		strings.Contains(destPath, "GeoIP.dat") || strings.Contains(destPath, "GeoSite.dat")
-	// Determine dynamic timeout & min file size based on payload type
+	// Determine dynamic timeout & min file size based on payload type.
+	// Inspect only the basename (stripping transient .tmp/.dl_tmp suffixes) so paths like
+	// /opt/cubex/store/etc/rules/*.mrs never match "cubex" as a binary package.
+	baseName := strings.ToLower(filepath.Base(destPath))
+	baseName = strings.TrimSuffix(baseName, ".dl_tmp")
+	baseName = strings.TrimSuffix(baseName, ".tmp")
+	isRuleSetFile := strings.HasSuffix(baseName, ".mrs") || strings.HasSuffix(baseName, ".srs")
+	isDataFile := isRuleSetFile ||
+		strings.HasSuffix(baseName, ".yaml") || strings.HasSuffix(baseName, ".yml") ||
+		strings.HasSuffix(baseName, ".json") || strings.HasSuffix(baseName, ".dat") ||
+		strings.HasSuffix(baseName, ".metadb") || strings.HasSuffix(baseName, ".mmdb") ||
+		strings.HasSuffix(baseName, ".list") || strings.HasSuffix(baseName, ".txt")
+	isBinaryPackage := !isDataFile && (strings.Contains(baseName, "cubexd") || strings.Contains(baseName, "cubex") ||
+		strings.Contains(baseName, "mihomo") || strings.Contains(baseName, "sing-box") ||
+		strings.HasSuffix(baseName, ".zip") || strings.HasSuffix(baseName, ".tar") || strings.HasSuffix(baseName, ".gz"))
+	isLargeDatabase := strings.Contains(baseName, "geoip.metadb") || strings.Contains(baseName, "geosite.dat") ||
+		strings.Contains(baseName, "geoip.dat")
 	timeout := 35 * time.Second
 	minSize := int64(100)
+	fileMode := os.FileMode(0755)
+	if isDataFile {
+		fileMode = 0644
+	}
 	if isBinaryPackage {
 		timeout = 300 * time.Second // 5 minutes for large binaries (45MB - 120MB)
 		minSize = 5 * 1024 * 1024   // at least 5 MB
 	} else if isLargeDatabase {
 		timeout = 180 * time.Second // 3 minutes for databases
 		minSize = 1000000           // at least 1 MB
+	} else if isRuleSetFile {
+		minSize = 20 // matches isMRSAvailable/isSRSAvailable (>= 20 bytes; e.g. xbox@cn.mrs is 54B)
 	}
 	// Helper to stream write and validate without buffering entire file in memory
 	streamDownload := func(client *http.Client, reqURL string) error {
@@ -1921,7 +1938,7 @@ func (m *deviceRuntime) downloadFileContext(ctx context.Context, rawURL, destPat
 			return fmt.Errorf("server returned HTTP %d", resp.StatusCode)
 		}
 		tmpFile := destPath + ".dl_tmp"
-		out, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+		out, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, fileMode)
 		if err != nil {
 			return fmt.Errorf("create tmp file failed: %w", err)
 		}
@@ -1954,7 +1971,7 @@ func (m *deviceRuntime) downloadFileContext(ctx context.Context, rawURL, destPat
 			_ = os.Remove(tmpFile)
 			return fmt.Errorf("atomic rename failed: %w", err)
 		}
-		_ = os.Chmod(destPath, 0755)
+		_ = os.Chmod(destPath, fileMode)
 		return nil
 	}
 	isJsDelivrURL := strings.Contains(rawURL, "jsdelivr.net")
@@ -2721,34 +2738,44 @@ type compactRuleSpec struct {
 }
 
 var allGeoRuleDefs = func() []ruleItemDef {
-	prefs := [...]string{"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/rules/", "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/rules/", "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/", "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/", "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/rules/", "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/rules/", "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/", "https://gcore.jsdelivr.net/gh/217heidai/adblockfilters@main/rules/"}
+	prefs := [...]string{"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/", "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/", "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/", "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/", "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/", "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/", "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/", "https://gcore.jsdelivr.net/gh/217heidai/adblockfilters@main/rules/"}
 	engs := [...]string{"Mihomo", "sing-box", "双核通用"}
 	cats := [...]string{"基础数据库", "广告与恶意追踪拦截", "基础路由分流", "应用专线分流", "常用生态与自定义扩展"}
 	grps := [...]string{"双核基础IP库", "双核基础域名库", "🛑 全网广告拦截", "🎯 国内流量", "🌐 国外流量", "Telegram", "AI", "Gemini & Antigravity", "YouTube", "Google", "Apple 服务", "Microsoft", "GitHub & Docker", "Twitter (X)", "Netflix & 流媒体", "Spotify", "Steam 游戏"}
 	specs := [...]compactRuleSpec{
 		{6, 0, 0, 0, 0, "Mihomo 高性能 GeoIP 数据库 (geoip.metadb)", "geoip.metadb", "", "全球 IP 归属地高精度数据库 (MaxMind 格式，Mihomo 专享)"},
 		{6, 0, 0, 0, 1, "官方全量 GeoSite 域名分类库 (geosite.dat)", "geosite.dat", "", "全量分类域名数据库，包含国内外各大服务与 CDN 顶级标识"},
-		{6, 0, 2, 0, 0, "官方全量 GeoIP 数据库 (GeoIP.dat)", "GeoIP.dat", "", "全量全球 IP 数据库 (MaxMind MMDB 兼容格式)"},
+		{6, 2, 2, 0, 0, "官方全量 GeoIP 数据库 (GeoIP.dat)", "geoip.dat", "GeoIP.dat", "全量全球 IP 数据库 (MaxMind MMDB 兼容格式)"},
 		{7, 2, 0, 1, 2, "217heidai Mihomo 专享去广告规则 (ads_domain.mrs)", "adblockmihomo.mrs", "rules/ads_domain.mrs", "Mihomo 专用 MRS 格式 217heidai 全网去广告与恶意追踪过滤"},
 		{7, 1, 1, 1, 2, "217heidai sing-box 专享去广告规则 (adblocksingbox.srs)", "adblocksingbox.srs", "", "sing-box 1.14+ 专用 SRS 格式 217heidai 全网去广告过滤"},
-		{0, 1, 0, 1, 2, "局域网与私网保留规则集 (privacy_domain.mrs)", "privacy_domain.mrs", "", "局域网保留 IP、本地私有子网、mDNS 及路由管理网段直连直出"},
-		{1, 1, 1, 1, 2, "局域网反追踪规则集 (privacy.srs)", "privacy.srs", "", "sing-box 专用反指纹嗅探与本地隐私保护二进制规则"},
-		{0, 1, 0, 2, 3, "国内直连域名规则集 (cn_domain.mrs)", "cn_domain.mrs", "", "中国大陆各大互联网公司、政企官网、银行及云服务器直连"},
-		{1, 1, 1, 2, 3, "国内直连域名规则集 (cn_domain.srs)", "cn_domain.srs", "", "中国大陆各大互联网公司、政企官网直连 (sing-box 专享)"},
-		{4, 1, 0, 2, 3, "国内 IP 分流规则集 (cn_ip.mrs)", "cn_ip.mrs", "", "中国电信/联通/移动/广电真实公网 IP 地址段零延迟物理直连"},
-		{5, 1, 1, 2, 3, "国内 IP 分流规则集 (cn_ip.srs)", "cn_ip.srs", "", "中国电信/联通/移动/广电真实公网 IP 地址段物理直连 (sing-box 专享)"},
-		{0, 1, 0, 2, 4, "国外加速域名规则集 (cn_not_domain.mrs)", "cn_not_domain.mrs", "", "非国内境外网站与全球互联网节点加速分流"},
-		{1, 1, 1, 2, 4, "国外加速域名规则集 (cn_not_domain.srs)", "cn_not_domain.srs", "", "非国内境外网站与全球互联网节点加速分流 (sing-box 专享)"},
-		{0, 1, 0, 2, 4, "GFW 拦截域名规则集 (gfw_domain.mrs)", "gfw_domain.mrs", "", "GFW 精准匹配走代理出站，确保敏感受限网站秒级穿透"},
+		{0, 1, 0, 2, 3, "局域网与私网保留域名规则集 (private.mrs)", "private.mrs", "", "局域网保留域名、本地私有域及 mDNS 直连直出"},
+		{4, 2, 0, 2, 3, "局域网私网 IP 段规则集 (geoip-private.mrs)", "private.mrs", "rules/geoip-private.mrs", "局域网与 RFC1918 私网保留 IP 地址段直连直出"},
+		{1, 2, 1, 2, 3, "局域网与私网保留域名规则集 (privacy.srs)", "private.srs", "rules/privacy.srs", "sing-box 专用局域网与私网保留域名规则集 (直连)"},
+		{0, 2, 0, 2, 3, "国内直连域名规则集 (cn_domain.mrs)", "cn.mrs", "rules/cn_domain.mrs", "中国大陆各大互联网公司、政企官网、银行及云服务器直连"},
+		{1, 2, 1, 2, 3, "国内直连域名规则集 (cn_domain.srs)", "cn.srs", "rules/cn_domain.srs", "中国大陆各大互联网公司、政企官网直连 (sing-box 专享)"},
+		{4, 2, 0, 2, 3, "国内 IP 分流规则集 (cn_ip.mrs)", "cn.mrs", "rules/cn_ip.mrs", "中国电信/联通/移动/广电真实公网 IP 地址段零延迟物理直连"},
+		{5, 2, 1, 2, 3, "国内 IP 分流规则集 (cn_ip.srs)", "cn.srs", "rules/cn_ip.srs", "中国电信/联通/移动/广电真实公网 IP 地址段物理直连 (sing-box 专享)"},
+		{0, 2, 0, 2, 4, "国外加速域名规则集 (cn_not_domain.mrs)", "geolocation-!cn.mrs", "rules/cn_not_domain.mrs", "非国内境外网站与全球互联网节点加速分流"},
+		{1, 2, 1, 2, 4, "国外加速域名规则集 (cn_not_domain.srs)", "geolocation-!cn.srs", "rules/cn_not_domain.srs", "非国内境外网站与全球互联网节点加速分流 (sing-box 专享)"},
+		{0, 2, 0, 2, 4, "GFW 拦截域名规则集 (gfw_domain.mrs)", "gfw.mrs", "rules/gfw_domain.mrs", "GFW 精准匹配走代理出站，确保敏感受限网站秒级穿透"},
 		{1, 1, 1, 2, 4, "GFW 拦截域名规则集 (gfw.srs)", "gfw.srs", "", "GFW 精准匹配走代理出站 (sing-box 专享)"},
-		{4, 1, 0, 2, 5, "Telegram 全球专有 IP 段 (telegram_ip.mrs)", "telegram_ip.mrs", "", "Telegram 官方 DC1~DC5 全球数据中心专有网段秒级路由"},
-		{5, 1, 1, 2, 5, "Telegram 全球专有 IP 段 (telegram_ip.srs)", "telegram_ip.srs", "", "Telegram 官方 DC1~DC5 全球数据中心专有网段 (sing-box 专享)"},
+		{4, 2, 0, 2, 5, "Telegram 全球专有 IP 段 (telegram_ip.mrs)", "telegram.mrs", "rules/telegram_ip.mrs", "Telegram 官方 DC1~DC5 全球数据中心专有网段秒级路由"},
+		{5, 2, 1, 2, 5, "Telegram 全球专有 IP 段 (telegram_ip.srs)", "telegram.srs", "rules/telegram_ip.srs", "Telegram 官方 DC1~DC5 全球数据中心专有网段 (sing-box 专享)"},
+		{0, 1, 0, 2, 3, "游戏平台国内下载 CDN (category-game-platforms-download.mrs)", "category-game-platforms-download.mrs", "", "各大游戏平台官方下载分发 CDN 国内直连加速"},
+		{0, 1, 0, 2, 3, "Windows Update 国内直连 (win-update.mrs)", "win-update.mrs", "", "Windows 系统更新与补丁分发域名直连加速"},
+		{0, 1, 0, 2, 3, "Microsoft 国内域名 (microsoft@cn.mrs)", "microsoft@cn.mrs", "", "微软官方国内服务与分发节点直连"},
+		{0, 1, 0, 2, 3, "Steam 国内域名 (steam@cn.mrs)", "steam@cn.mrs", "", "Steam 官方国内下载与资源 CDN 直连"},
+		{0, 1, 0, 2, 3, "游戏综合国内域名 (category-games@cn.mrs)", "category-games@cn.mrs", "", "国内外游戏平台与发行商国内 CDN 直连"},
+		{0, 1, 0, 2, 3, "Apple 国内域名 (apple@cn.mrs)", "apple@cn.mrs", "", "Apple 官方国内 CDN、系统更新与 App Store 资源直连"},
+		{0, 1, 0, 2, 3, "NVIDIA 国内域名 (nvidia@cn.mrs)", "nvidia@cn.mrs", "", "NVIDIA 驱动与资源国内分发节点直连"},
+		{0, 1, 0, 2, 3, "Xbox 国内域名 (xbox@cn.mrs)", "xbox@cn.mrs", "", "Xbox 官方国内下载与资源 CDN 直连"},
 		{0, 1, 0, 3, 6, "OpenAI / ChatGPT (openai.mrs)", "openai.mrs", "", "ChatGPT、Codex、Sora 及 OpenAI 官方 API 智能分流"},
 		{1, 1, 1, 3, 6, "OpenAI / ChatGPT (openai.srs)", "openai.srs", "", "ChatGPT、Codex、Sora 及 OpenAI 官方 API 智能分流 (sing-box 专享)"},
+		{0, 1, 0, 3, 6, "Anthropic / Claude (anthropic.mrs)", "anthropic.mrs", "", "Claude 网页端、客户端与 Anthropic 官方 API 分流"},
+		{0, 1, 0, 3, 6, "海外 AI 对话综合规则集 (category-ai-chat-!cn.mrs)", "category-ai-chat-!cn.mrs", "", "主流非国内 AI 对话与大模型服务统一分流"},
+		{0, 1, 0, 3, 4, "Hugging Face 模型生态 (huggingface.mrs)", "huggingface.mrs", "", "Hugging Face 模型权重与开源数据集服务分流"},
 		{2, 1, 0, 3, 7, "Google Gemini (google-gemini.mrs)", "google-gemini.mrs", "", "Google Gemini 对话界面、多模态与核心大模型分流"},
 		{3, 1, 1, 3, 7, "Google Gemini (google-gemini.srs)", "google-gemini.srs", "", "Google Gemini 对话界面、多模态与核心大模型分流 (sing-box 专享)"},
-		{2, 1, 0, 3, 7, "Google DeepMind & Antigravity (google-deepmind.mrs)", "google-deepmind.mrs", "", "Antigravity、AI Studio、MakerSuite 与 DeepMind API 极速专线"},
-		{3, 1, 1, 3, 7, "Google DeepMind & Antigravity (google-deepmind.srs)", "google-deepmind.srs", "", "Antigravity、AI Studio、MakerSuite 与 DeepMind API 极速专线 (sing-box 专享)"},
 		{0, 1, 0, 3, 8, "YouTube 视频流 (youtube.mrs)", "youtube.mrs", "", "YouTube 官方主站、Googlevideo 4K/8K 视频分流"},
 		{1, 1, 1, 3, 8, "YouTube 视频流 (youtube.srs)", "youtube.srs", "", "YouTube 官方主站、Googlevideo 4K/8K 视频分流 (sing-box 专享)"},
 		{0, 1, 0, 3, 9, "Google 核心服务 (google.mrs)", "google.mrs", "", "Google 搜索、Gmail、Play 商店及全球基础设施分流"},
@@ -2761,6 +2788,7 @@ var allGeoRuleDefs = func() []ruleItemDef {
 		{1, 1, 1, 3, 11, "OneDrive 云盘 (onedrive.srs)", "onedrive.srs", "", "微软 OneDrive 个人与企业版大文件极速同步分流 (sing-box 专享)"},
 		{0, 1, 0, 3, 12, "GitHub 开发协同 (github.mrs)", "github.mrs", "", "GitHub 代码托管、Git Clone、Releases 极速加速"},
 		{1, 1, 1, 3, 12, "GitHub 开发协同 (github.srs)", "github.srs", "", "GitHub 代码托管、Git Clone、Releases 极速加速 (sing-box 专享)"},
+		{0, 1, 0, 3, 12, "Docker 容器镜像仓库 (docker.mrs)", "docker.mrs", "", "Docker Hub 与官方容器镜像服务分流"},
 		{0, 1, 0, 3, 5, "Telegram 官方域名 (telegram.mrs)", "telegram.mrs", "", "Telegram 官方网页端、API 节点及文件直连分流"},
 		{1, 1, 1, 3, 5, "Telegram 官方域名 (telegram.srs)", "telegram.srs", "", "Telegram 官方网页端、API 节点及文件直连分流 (sing-box 专享)"},
 		{0, 1, 0, 3, 13, "Twitter / X (twitter.mrs)", "twitter.mrs", "", "Twitter 社交平台、X 媒体流及 Twimg 资源加速分流"},
@@ -2775,6 +2803,8 @@ var allGeoRuleDefs = func() []ruleItemDef {
 		{1, 1, 1, 3, 16, "Steam 游戏平台 (steam.srs)", "steam.srs", "", "Steam 商店、社区讨论区及游戏下载 CDN 分流 (sing-box 专享)"},
 		{0, 1, 0, 3, 16, "Epic Games (epicgames.mrs)", "epicgames.mrs", "", "Epic 游戏平台、虚幻引擎商城领取代连"},
 		{1, 1, 1, 3, 16, "Epic Games (epicgames.srs)", "epicgames.srs", "", "Epic 游戏平台、虚幻引擎商城领取代连 (sing-box 专享)"},
+		{0, 1, 0, 4, 16, "Xbox 游戏平台 (xbox.mrs)", "xbox.mrs", "", "Xbox 商店、Xbox Live 与联机服务分流"},
+		{0, 1, 0, 4, 16, "Ubisoft 育碧平台 (ubisoft.mrs)", "ubisoft.mrs", "", "Ubisoft Connect 商店与联机服务分流"},
 		{0, 1, 0, 4, 3, "腾讯生态 / 微信 / QQ (tencent.mrs)", "tencent.mrs", "", "微信、QQ、腾讯会议、腾讯视频及腾讯云直连分流"},
 		{1, 1, 1, 4, 3, "腾讯生态 / 微信 / QQ (tencent.srs)", "tencent.srs", "", "微信、QQ、腾讯会议、腾讯视频及腾讯云直连分流 (sing-box 专享)"},
 		{0, 1, 0, 4, 3, "阿里生态 / 淘宝 / 支付宝 (alibaba.mrs)", "alibaba.mrs", "", "淘宝、天猫、支付宝、阿里云及高德地图服务直连"},
