@@ -3,6 +3,9 @@ package dataplane
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -244,14 +247,72 @@ func TestFailOpenRestartOwnershipAndCustomFakeIP(t *testing.T) {
 
 func TestFailOpenStartupWithoutNft(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
+	var queried []string
 	c := NewFailOpenController(nil)
+	c.findBinary = func(name string) (string, bool) {
+		queried = append(queried, name)
+		return "", false
+	}
 	if err := c.RestoreNormal(context.Background(), "startup"); err != nil {
 		t.Fatal(err)
+	}
+	if len(queried) == 0 || queried[0] != "nft" {
+		t.Fatalf("expected findBinary to be queried for nft, got %v", queried)
 	}
 	if state := c.GetStatusReport(); state.Active || state.LastSwitchAt != 0 || state.LastError != "" {
 		t.Fatalf("unexpected startup transition: %+v", state)
 	}
 	if err := c.TriggerFailOpen(context.Background(), "fault"); err == nil {
 		t.Fatal("missing nft must still prevent activation")
+	}
+}
+
+func TestFailOpenDefaultRunCommandUsesFindBinaryFallback(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	fallbackDir := t.TempDir()
+
+	okNft := filepath.Join(fallbackDir, "nft-ok")
+	if err := os.WriteFile(okNft, []byte("#!/bin/sh\necho '{\"nftables\":[]}'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var okQueries []string
+	cOK := NewFailOpenController(nil)
+	cOK.findBinary = func(name string) (string, bool) {
+		okQueries = append(okQueries, name)
+		if name == "nft" {
+			return okNft, true
+		}
+		return "", false
+	}
+	if err := cOK.RestoreNormal(context.Background(), "startup"); err != nil {
+		t.Fatalf("expected fallback nft to succeed, got: %v", err)
+	}
+	if len(okQueries) == 0 || okQueries[0] != "nft" {
+		t.Fatalf("expected findBinary query for nft, got %v", okQueries)
+	}
+	if state := cOK.GetStatusReport(); state.Active || state.LastError != "" {
+		t.Fatalf("unexpected state after fallback restore: %+v", state)
+	}
+
+	failNft := filepath.Join(fallbackDir, "nft-fail")
+	if err := os.WriteFile(failNft, []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cFail := NewFailOpenController(nil)
+	cFail.findBinary = func(name string) (string, bool) {
+		if name == "nft" {
+			return failNft, true
+		}
+		return "", false
+	}
+	err := cFail.RestoreNormal(context.Background(), "startup")
+	if err == nil {
+		t.Fatal("expected non-zero nft exit to return an error, not be treated as ErrNotFound")
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("non-zero nft exit must not match exec.ErrNotFound: %v", err)
+	}
+	if state := cFail.GetStatusReport(); state.Active || state.LastError == "" {
+		t.Fatalf("expected error recorded in status report, got %+v", state)
 	}
 }

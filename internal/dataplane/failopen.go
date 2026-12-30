@@ -31,24 +31,29 @@ type FailOpenController struct {
 	recoveryChecked bool
 	lastError       string
 	onStateChange   func(state FailOpenState, reason string)
+	findBinary      func(string) (string, bool)
 	runCommand      func(context.Context, string, string, ...string) ([]byte, error)
 }
 
 func NewFailOpenController(onStateChange func(state FailOpenState, reason string)) *FailOpenController {
-	return &FailOpenController{
+	c := &FailOpenController{
 		onStateChange: onStateChange,
-		runCommand: func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
-			bin := name
-			if name == "nft" || name == "ip" {
-				if resolved, ok := netenv.FindHostBinary(name); ok {
-					bin = resolved
-				}
-			}
-			cmd := exec.CommandContext(ctx, bin, args...)
-			cmd.Stdin = strings.NewReader(input)
-			return cmd.CombinedOutput()
+		findBinary: func(name string) (string, bool) {
+			return netenv.FindHostBinary(name)
 		},
 	}
+	c.runCommand = func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
+		bin := name
+		if (name == "nft" || name == "ip") && c.findBinary != nil {
+			if resolved, ok := c.findBinary(name); ok {
+				bin = resolved
+			}
+		}
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Stdin = strings.NewReader(input)
+		return cmd.CombinedOutput()
+	}
+	return c
 }
 
 func (c *FailOpenController) IsFailOpenActive() bool {
