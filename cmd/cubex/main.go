@@ -27,7 +27,29 @@ func resolveAPIBase() string {
 	return fmt.Sprintf("http://127.0.0.1:%s/api/v1", port)
 }
 
-var cliHTTPClient = netutil.NewBoundedHTTPClient(8 * time.Second)
+var (
+	cliHTTPClient     = netutil.NewBoundedHTTPClient(15 * time.Second)
+	cliSlowHTTPClient = netutil.NewBoundedHTTPClient(60 * time.Second)
+)
+
+func normalizeSwitchEngine(target string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(target)) {
+	case "mihomo", "clash", "clash-meta":
+		return "mihomo", nil
+	case "singbox", "sing-box", "sing", "sb":
+		return "singbox", nil
+	default:
+		return "", fmt.Errorf("未知引擎名称: %q (仅支持 mihomo / singbox)", target)
+	}
+}
+
+func validateCLIPassword(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < 4 {
+		return "", fmt.Errorf("密码长度至少为 4 个非空白字符")
+	}
+	return trimmed, nil
+}
 
 func dieDaemonError(err error) {
 	fmt.Fprintf(os.Stderr, "❌ 无法连接 CubeX 控制面 (%s): %v\n请确认 cubexd 守护进程已启动，或通过 CUBEX_API / CUBEX_PORT 指定监听地址。\n", resolveAPIBase(), err)
@@ -152,7 +174,10 @@ func resolveCLIToken() string {
 	return ""
 }
 
-func doJSONRequest(method, path string, body []byte) ([]byte, int, error) {
+func doJSONRequestWithClient(client *http.Client, method, path string, body []byte) ([]byte, int, error) {
+	if client == nil {
+		client = cliHTTPClient
+	}
 	var reader io.Reader
 	if len(body) > 0 {
 		reader = bytes.NewReader(body)
@@ -167,7 +192,7 @@ func doJSONRequest(method, path string, body []byte) ([]byte, int, error) {
 	if tok := resolveCLIToken(); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	resp, err := cliHTTPClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -176,12 +201,24 @@ func doJSONRequest(method, path string, body []byte) ([]byte, int, error) {
 	return raw, resp.StatusCode, nil
 }
 
+func doJSONRequest(method, path string, body []byte) ([]byte, int, error) {
+	return doJSONRequestWithClient(cliHTTPClient, method, path, body)
+}
+
 func doJSONPost(path string, body []byte) ([]byte, int, error) {
 	return doJSONRequest(http.MethodPost, path, body)
 }
 
+func doJSONPostSlow(path string, body []byte) ([]byte, int, error) {
+	return doJSONRequestWithClient(cliSlowHTTPClient, http.MethodPost, path, body)
+}
+
 func doJSONGet(path string) ([]byte, int, error) {
 	return doJSONRequest(http.MethodGet, path, nil)
+}
+
+func doJSONGetSlow(path string) ([]byte, int, error) {
+	return doJSONRequestWithClient(cliSlowHTTPClient, http.MethodGet, path, nil)
 }
 
 func readStdinLines() []string {
@@ -240,13 +277,14 @@ func handleAuth(args []string) {
 		if len(posArgs) >= 2 && cur == "" {
 			cur = posArgs[1]
 		}
-		if len(newPass) < 4 || strings.TrimSpace(newPass) == "" {
+		trimmedPass, pwErr := validateCLIPassword(newPass)
+		if pwErr != nil {
 			fmt.Fprintln(os.Stderr, "用法: CUBEX_NEW_PASSWORD=<新密码> cubex auth set-password  或  cubex auth set-password --password-stdin")
 			os.Exit(2)
 		}
 		payload, _ := json.Marshal(map[string]string{
-			"current_password": cur,
-			"new_password":     newPass,
+			"current_password": strings.TrimSpace(cur),
+			"new_password":     trimmedPass,
 		})
 		raw, code, err := doJSONPost("/auth/password", payload)
 		if err != nil {
@@ -293,15 +331,15 @@ func handleAuth(args []string) {
 }
 
 func handleSwitch(target string) {
-	t := strings.ToLower(target)
-	engineName := "mihomo"
-	if t == "singbox" || t == "sing-box" || t == "sing" || t == "sb" {
-		engineName = "singbox"
+	engineName, err := normalizeSwitchEngine(target)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "❌", err)
+		os.Exit(2)
 	}
 	fmt.Printf("⚡ 正在执行热切换 -> [\033[1;32m%s\033[0m]...\n", engineName)
 	start := time.Now()
 	payload, _ := json.Marshal(map[string]string{"engine": engineName})
-	raw, code, err := doJSONPost("/engine/switch", payload)
+	raw, code, err := doJSONPostSlow("/engine/switch", payload)
 	if err != nil {
 		dieDaemonError(err)
 	}
@@ -352,7 +390,7 @@ func handleMode(mode string) {
 
 func handleDoctor() {
 	fmt.Println("🩺 正在调用守护进程执行全链路深度体检...")
-	raw, code, err := doJSONGet("/health/full-audit")
+	raw, code, err := doJSONGetSlow("/health/full-audit")
 	if err != nil {
 		dieDaemonError(err)
 	}
@@ -445,7 +483,7 @@ func handleHost(args []string) {
 		fmt.Printf("  宿主状态: 连通 (%v)\n", info["connected"])
 	case "sync", "heal":
 		fmt.Println("⚡ 正在执行全宿主多底座同步与自愈...")
-		raw, code, err := doJSONPost("/host/firewall/apply", nil)
+		raw, code, err := doJSONPostSlow("/host/firewall/apply", nil)
 		if err != nil {
 			dieDaemonError(err)
 		}
@@ -456,7 +494,7 @@ func handleHost(args []string) {
 		fmt.Println("  ✓ 宿主防火墙与路由策略同步成功！")
 	case "ikuai":
 		fmt.Println("🩺 正在巡检与加固爱快 (iKuai) Web-RPC 联动与静态回指路由...")
-		raw, code, err := doJSONPost("/host/ikuai/sync", nil)
+		raw, code, err := doJSONPostSlow("/host/ikuai/sync", nil)
 		if err != nil {
 			dieDaemonError(err)
 		}
@@ -477,7 +515,7 @@ func handleHost(args []string) {
 		}
 	case "ros":
 		fmt.Println("🩺 正在深度巡检 RouterOS 策略路由与 Netwatch 看门狗...")
-		raw, code, err := doJSONPost("/ros/routing/clean-and-reapply", nil)
+		raw, code, err := doJSONPostSlow("/ros/routing/clean-and-reapply", nil)
 		if err != nil {
 			dieDaemonError(err)
 		}

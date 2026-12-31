@@ -46,72 +46,87 @@ type udpPacketJob struct {
 	clientAddr *net.UDPAddr
 }
 
-// idleDeadlineConn refreshes read/write deadlines while active (throttled to avoid per-packet syscalls).
-// Once either side half-closes, active transfers switch to the shorter halfCloseTimeout window (guarded by
-// deadlineMu so in-flight refreshes cannot overwrite halfCloseTimeout with idleTimeout), allowing legitimate
-// half-closed responses to finish while stalled peers time out promptly on both reads and writes.
+// idleDeadlineConn refreshes read/write deadlines independently while active (throttled to avoid per-packet syscalls).
+// Once one direction half-closes, only the closed direction is capped to halfCloseTimeout while the surviving
+// direction retains idleTimeout (guarded by deadlineMu so in-flight refreshes cannot clobber the closed direction),
+// ensuring legitimate slow responses/uploads after client SHUT_WR are never truncated at 10s.
 // When waitForFirstRead is true, the caller's initial handshake deadline is preserved until the
 // first non-empty Read completes so silent clients cannot extend themselves to idleTimeout.
 type idleDeadlineConn struct {
 	net.Conn
 	idleTimeout      time.Duration
 	halfCloseTimeout time.Duration
-	halfClosed       *atomic.Bool
+	readClosed       atomic.Bool
+	writeClosed      atomic.Bool
 	deadlineMu       *sync.Mutex
 	waitForFirstRead bool
 	firstReadDone    atomic.Bool
-	lastRefresh      atomic.Int64
+	lastReadRefresh  atomic.Int64
+	lastWriteRefresh atomic.Int64
 }
 
-func newIdleDeadlineConn(c net.Conn, idleTimeout, halfCloseTimeout time.Duration, halfClosed *atomic.Bool, deadlineMu *sync.Mutex, waitForFirstRead bool) *idleDeadlineConn {
+func newIdleDeadlineConn(c net.Conn, idleTimeout, halfCloseTimeout time.Duration, deadlineMu *sync.Mutex, waitForFirstRead bool) *idleDeadlineConn {
 	ic := &idleDeadlineConn{
 		Conn:             c,
 		idleTimeout:      idleTimeout,
 		halfCloseTimeout: halfCloseTimeout,
-		halfClosed:       halfClosed,
 		deadlineMu:       deadlineMu,
 		waitForFirstRead: waitForFirstRead,
 	}
 	if !waitForFirstRead {
 		ic.firstReadDone.Store(true)
-		ic.refreshDeadline(true)
+		ic.refreshReadDeadline(true)
+		ic.refreshWriteDeadline(true)
 	}
 	return ic
 }
 
-func (c *idleDeadlineConn) activeTimeout() time.Duration {
-	if c.halfClosed.Load() {
-		return c.halfCloseTimeout
-	}
-	return c.idleTimeout
-}
-
-func (c *idleDeadlineConn) refreshDeadline(force bool) {
-	timeout := c.activeTimeout()
-	if timeout <= 0 {
+func (c *idleDeadlineConn) refreshReadDeadline(force bool) {
+	timeout := c.idleTimeout
+	if timeout <= 0 || c.readClosed.Load() {
 		return
 	}
 	if c.waitForFirstRead && !c.firstReadDone.Load() {
 		return
 	}
-	now := time.Now()
-	nowNano := now.UnixNano()
+	nowNano := time.Now().UnixNano()
 	interval := timeout / 4
 	if interval > 30*time.Second {
 		interval = 30 * time.Second
 	}
-	if !force {
-		prev := c.lastRefresh.Load()
-		if nowNano-prev < int64(interval) {
-			return
-		}
+	if !force && nowNano-c.lastReadRefresh.Load() < int64(interval) {
+		return
 	}
 	c.deadlineMu.Lock()
-	timeout = c.activeTimeout()
-	now = time.Now()
-	c.lastRefresh.Store(now.UnixNano())
-	if timeout > 0 {
-		_ = c.Conn.SetDeadline(now.Add(timeout))
+	if !c.readClosed.Load() {
+		now := time.Now()
+		c.lastReadRefresh.Store(now.UnixNano())
+		_ = c.Conn.SetReadDeadline(now.Add(timeout))
+	}
+	c.deadlineMu.Unlock()
+}
+
+func (c *idleDeadlineConn) refreshWriteDeadline(force bool) {
+	timeout := c.idleTimeout
+	if timeout <= 0 || c.writeClosed.Load() {
+		return
+	}
+	if c.waitForFirstRead && !c.firstReadDone.Load() {
+		return
+	}
+	nowNano := time.Now().UnixNano()
+	interval := timeout / 4
+	if interval > 30*time.Second {
+		interval = 30 * time.Second
+	}
+	if !force && nowNano-c.lastWriteRefresh.Load() < int64(interval) {
+		return
+	}
+	c.deadlineMu.Lock()
+	if !c.writeClosed.Load() {
+		now := time.Now()
+		c.lastWriteRefresh.Store(now.UnixNano())
+		_ = c.Conn.SetWriteDeadline(now.Add(timeout))
 	}
 	c.deadlineMu.Unlock()
 }
@@ -120,7 +135,10 @@ func (c *idleDeadlineConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {
 		force := c.waitForFirstRead && c.firstReadDone.CompareAndSwap(false, true)
-		c.refreshDeadline(force)
+		c.refreshReadDeadline(force)
+		if force {
+			c.refreshWriteDeadline(true)
+		}
 	}
 	return n, err
 }
@@ -128,7 +146,7 @@ func (c *idleDeadlineConn) Read(p []byte) (int, error) {
 func (c *idleDeadlineConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	if n > 0 {
-		c.refreshDeadline(false)
+		c.refreshWriteDeadline(false)
 	}
 	return n, err
 }
@@ -713,35 +731,47 @@ func (d *FrontDispatcher) proxyTCPConn(clientConn net.Conn, stopCh <-chan struct
 	defer d.untrackConn(upstreamConn)
 
 	configureTCPKeepAlive(upstreamConn)
-	var halfClosed atomic.Bool
 	var deadlineMu sync.Mutex
-	wrappedClient := newIdleDeadlineConn(clientConn, idleTimeout, halfCloseTimeout, &halfClosed, &deadlineMu, true)
-	wrappedUpstream := newIdleDeadlineConn(upstreamConn, idleTimeout, halfCloseTimeout, &halfClosed, &deadlineMu, false)
+	wrappedClient := newIdleDeadlineConn(clientConn, idleTimeout, halfCloseTimeout, &deadlineMu, true)
+	wrappedUpstream := newIdleDeadlineConn(upstreamConn, idleTimeout, halfCloseTimeout, &deadlineMu, false)
 
-	markHalfClosed := func(dst, src net.Conn) {
-		if tc, ok := dst.(*net.TCPConn); ok {
+	// Directional half-close: cap only the closed side with halfCloseTimeout so a surviving
+	// slow response or upload after SHUT_WR retains idleTimeout instead of dying at 10s.
+	markHalfClosed := func(dstWrap, srcWrap *idleDeadlineConn) {
+		if tc, ok := dstWrap.Conn.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
 		deadlineMu.Lock()
-		halfClosed.Store(true)
 		now := time.Now()
 		cut := now.Add(halfCloseTimeout)
-		_ = dst.SetDeadline(cut)
-		_ = src.SetDeadline(cut)
-		wrappedClient.lastRefresh.Store(now.UnixNano())
-		wrappedUpstream.lastRefresh.Store(now.UnixNano())
+		dstWrap.writeClosed.Store(true)
+		srcWrap.readClosed.Store(true)
+		// Mark firstReadDone on 0-byte CloseWrite so surviving writes keep refreshing idleTimeout.
+		srcWrap.firstReadDone.Store(true)
+		_ = dstWrap.Conn.SetWriteDeadline(cut)
+		_ = srcWrap.Conn.SetReadDeadline(cut)
+		if idleTimeout > 0 {
+			if !dstWrap.readClosed.Load() {
+				dstWrap.lastReadRefresh.Store(now.UnixNano())
+				_ = dstWrap.Conn.SetReadDeadline(now.Add(idleTimeout))
+			}
+			if !srcWrap.writeClosed.Load() {
+				srcWrap.lastWriteRefresh.Store(now.UnixNano())
+				_ = srcWrap.Conn.SetWriteDeadline(now.Add(idleTimeout))
+			}
+		}
 		deadlineMu.Unlock()
 	}
 
 	done := make(chan struct{}, 2)
 	netutil.SafeGo("FrontTCPCopyUp", func() {
 		_, _ = io.Copy(wrappedUpstream, wrappedClient)
-		markHalfClosed(upstreamConn, clientConn)
+		markHalfClosed(wrappedUpstream, wrappedClient)
 		done <- struct{}{}
 	})
 	netutil.SafeGo("FrontTCPCopyDown", func() {
 		_, _ = io.Copy(wrappedClient, wrappedUpstream)
-		markHalfClosed(clientConn, upstreamConn)
+		markHalfClosed(wrappedClient, wrappedUpstream)
 		done <- struct{}{}
 	})
 	<-done

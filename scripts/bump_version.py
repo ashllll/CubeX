@@ -87,6 +87,10 @@ if os.path.exists("scripts/fnos/app.json"):
 if os.path.exists("scripts/fnos/docker-compose.yml"):
     replace_in_file("scripts/fnos/docker-compose.yml", r'\(v[0-9]+\.[0-9]+(?:\.[0-9]+)?\)', f'({TARGET_VER})')
     replace_in_file("scripts/fnos/docker-compose.yml", r'image:\s*fyasshole/cubex:(?:latest|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)', f'image: fyasshole/cubex:{TARGET_TAG}')
+if os.path.exists("packaging/fnos/manifest"):
+    replace_in_file("packaging/fnos/manifest", r'^(version\s*=\s*)[0-9]+\.[0-9]+(?:\.[0-9]+)?', f'\\g<1>{TARGET_WEB}', count=1)
+if os.path.exists("packaging/fnos/app/docker/docker-compose.yaml"):
+    replace_in_file("packaging/fnos/app/docker/docker-compose.yaml", r'image:\s*fyasshole/cubex:(?:latest|v[0-9]+\.[0-9]+(?:\.[0-9]+)?)', f'image: fyasshole/cubex:{TARGET_TAG}')
 
 # 6.5 README.md static Version badge (H1 title remains evergreen)
 replace_in_file(

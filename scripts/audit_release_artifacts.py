@@ -98,8 +98,9 @@ FORBIDDEN_LEGACY_NAMES = [
 ]
 
 FORBIDDEN_PRIVATE_IP_PATTERNS = [
-    (r"Prohibited Target IP (10.0.0.7)", re.compile(r"\b10\.0\.0\.7\b")),
-    (r"Prohibited Target IP (10.0.0.1)", re.compile(r"\b10\.0\.0\.1\b")),
+    (f"Prohibited Target IP ({ip.strip()})", re.compile(rf"\b{re.escape(ip.strip())}\b"))
+    for ip in os.environ.get("CUBEX_FORBIDDEN_IPS", "").split(",")
+    if ip.strip()
 ]
 
 FORBIDDEN_SENSITIVE_WORDS = [

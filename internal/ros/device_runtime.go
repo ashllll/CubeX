@@ -73,6 +73,8 @@ type deviceRuntime struct {
 	urlOptMu               sync.RWMutex
 	mixedPortProvider      func() int
 	mixedPortMu            sync.RWMutex
+	controlPortProvider    func() int
+	controlPortMu          sync.RWMutex
 	lastConnected          bool
 	lastConnectedAt        time.Time
 	lastVersion            string
@@ -213,6 +215,25 @@ func (m *deviceRuntime) optimizeURL(rawURL string) string {
 		return fn(rawURL)
 	}
 	return rawURL
+}
+
+// SetControlPortProvider injects a dynamic provider for the active daemon HTTP listen port.
+func (m *deviceRuntime) SetControlPortProvider(fn func() int) {
+	m.controlPortMu.Lock()
+	m.controlPortProvider = fn
+	m.controlPortMu.Unlock()
+}
+
+func (m *deviceRuntime) resolveControlPort() int {
+	m.controlPortMu.RLock()
+	fn := m.controlPortProvider
+	m.controlPortMu.RUnlock()
+	if fn != nil {
+		if p := fn(); p > 0 && p <= 65535 {
+			return p
+		}
+	}
+	return 2026
 }
 
 // SetMixedPortProvider injects a dynamic provider for the active IR mixed proxy port.
@@ -506,7 +527,7 @@ func (m *deviceRuntime) UpgradePanel(force bool, restartFn func() error) (string
 		if runtime.GOOS == "windows" {
 			targetBinName = "cubexd.exe"
 		}
-		downloadErr = m.downloadVerifyAndExtractZip(zipURL, directManifestURL, zipPkgName, mixedProxy, targetBinName, tmpPath)
+		downloadErr = m.downloadVerifyAndExtractZipWithTag(zipURL, effectiveTag, directManifestURL, zipPkgName, mixedProxy, targetBinName, tmpPath)
 		usedZipFallback = true
 	}
 	if downloadErr != nil {
@@ -1180,7 +1201,7 @@ func (m *deviceRuntime) postROSWithTimeout(path string, body any, timeout time.D
 // ──────────────────────────────────────────────
 
 func (m *deviceRuntime) getLocalPanelVersion() string {
-	return "v10.2.9"
+	return "v10.3.0"
 }
 
 func (m *deviceRuntime) getEffectiveLocalPanelVersion() string {
@@ -2459,13 +2480,8 @@ func (m *deviceRuntime) downloadAndDecompress(rawURL, destPath string) error {
 }
 
 func (m *deviceRuntime) downloadAndDecompressWithArchiveHash(rawURL, destPath string) (string, error) {
-	if runtime.GOOS == "linux" {
-		// 兼容 Make-Before-Break 双槽 TUN 命名 (cubex-tun / cubex-tun-a / cubex-tun-b)，不盲目写死 cubex-tun
-		tunDev := resolveActiveCubexTunIface()
-		if tunDev != "" {
-			_ = exec.Command("ip", "route", "replace", "198.18.0.0/15", "dev", tunDev).Run()
-		}
-	}
+	// Never mutate the live 198.18.0.0/15 Fake-IP route inside a download helper;
+	// doing so breaks active Make-Before-Break dual-slot draining routes.
 	cleanGitHubURL, isGitHubHost, isLoopbackOrPrivate := classifyArchiveDownloadTarget(rawURL)
 	minBytes := int64(5000000)
 	if isLoopbackOrPrivate {
@@ -2711,18 +2727,22 @@ func (m *deviceRuntime) downloadAndExtractTarGzWithArchiveHash(rawURL, targetBin
 	return "", fmt.Errorf("all download mirrors failed: %w", lastErr)
 }
 
-func (m *deviceRuntime) downloadVerifyAndExtractZip(rawURL, directManifestURL, zipAssetName, mixedProxyURL, targetBinaryName, destPath string) error {
+func (m *deviceRuntime) downloadVerifyAndExtractZipWithTag(rawURL, tag, directManifestURL, zipAssetName, mixedProxyURL, targetBinaryName, destPath string) error {
 	tmpZip := destPath + ".dl.zip"
 	defer os.Remove(tmpZip)
 	if err := m.downloadFile(rawURL, tmpZip); err != nil {
 		return err
 	}
 	if directManifestURL != "" && zipAssetName != "" {
-		if err := m.verifyReleaseFileSHA256("zyeyefyass/CubeX", "", directManifestURL, zipAssetName, tmpZip, mixedProxyURL); err != nil {
+		if err := m.verifyReleaseFileSHA256("zyeyefyass/CubeX", tag, directManifestURL, zipAssetName, tmpZip, mixedProxyURL); err != nil {
 			return fmt.Errorf("panel zip checksum verification failed: %w", err)
 		}
 	}
 	return extractBinaryFromVerifiedZip(tmpZip, targetBinaryName, destPath)
+}
+
+func (m *deviceRuntime) downloadVerifyAndExtractZip(rawURL, directManifestURL, zipAssetName, mixedProxyURL, targetBinaryName, destPath string) error {
+	return m.downloadVerifyAndExtractZipWithTag(rawURL, "", directManifestURL, zipAssetName, mixedProxyURL, targetBinaryName, destPath)
 }
 
 func (m *deviceRuntime) downloadAndExtractZip(rawURL, targetBinaryName, destPath string) error {

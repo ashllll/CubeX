@@ -648,7 +648,7 @@ if os.path.isdir(cli_dir):
     for fn in sorted(os.listdir(cli_dir)):
         if fn.endswith(".go") and not fn.endswith("_test.go"):
             txt = open(os.path.join(cli_dir, fn), "r", encoding="utf-8", errors="ignore").read()
-            for m in re.finditer(r'doJSON(?:Get|Post)\(\s*"(/[^"?]+)', txt):
+            for m in re.finditer(r'doJSON(?:Get|Post)(?:Slow)?\(\s*"(/[^"?]+)', txt):
                 sub_p = m.group(1).strip()
                 cli_routes.add(sub_p if sub_p.startswith("/api/") else f"/api/v1{sub_p}")
 

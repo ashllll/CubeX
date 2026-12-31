@@ -9,6 +9,7 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/compiler"
 	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/diagnostics"
+	"github.com/zyeyefyass/CubeX/internal/dnsrewrite"
 	"github.com/zyeyefyass/CubeX/internal/engine"
 	"github.com/zyeyefyass/CubeX/internal/host"
 	"github.com/zyeyefyass/CubeX/internal/probe"
@@ -84,7 +85,10 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		var req diagnostics.DoctorAutoFixRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
+			sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+			return
+		}
 		panelPort := 2026
 		if _, pStr, err := net.SplitHostPort(r.Host); err == nil {
 			if p, pErr := strconv.Atoi(pStr); pErr == nil && p > 0 && p <= 65535 {
@@ -793,13 +797,12 @@ func (s *Server) handleThemeActivate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "theme manager not initialized", http.StatusInternalServerError)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID           string `json:"id"`
 		PlaybackMode string `json:"playback_mode"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	if err := s.themeMgr.ActivateTheme(req.ID, req.PlaybackMode); err != nil {
@@ -828,6 +831,10 @@ func (s *Server) handleThemeImport(w http.ResponseWriter, r *http.Request) {
 	var size int64 = r.ContentLength
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
 		if err := r.ParseMultipartForm(35 * 1024 * 1024); err != nil {
+			if isMaxBytesErr(err) {
+				sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+				return
+			}
 			http.Error(w, "failed to parse multipart form: "+err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -847,6 +854,10 @@ func (s *Server) handleThemeImport(w http.ResponseWriter, r *http.Request) {
 	}
 	meta, err := s.themeMgr.ImportTheme(stream, size)
 	if err != nil {
+		if isMaxBytesErr(err) {
+			sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -916,10 +927,9 @@ func (s *Server) handleUIState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost {
-		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 		var payload map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, 4<<20, &payload, false); err != nil {
+			writeDecodeJSONError(w, err)
 			return
 		}
 		_ = os.MkdirAll(filepath.Dir(stateFile), 0755)
@@ -969,15 +979,14 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPatch {
-		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		var patchReq struct {
 			TunStack string `json:"tun_stack"`
 			Network  *struct {
 				TunStack string `json:"tun_stack"`
 			} `json:"network"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&patchReq); err != nil {
-			sendJSONError(w, http.StatusBadRequest, "请求参数格式有误: "+err.Error())
+		if err := decodeJSONBody(w, r, 1<<20, &patchReq, false); err != nil {
+			writeDecodeJSONError(w, err)
 			return
 		}
 		rawStack := patchReq.TunStack
@@ -1015,6 +1024,10 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
 		rawBody, err := io.ReadAll(r.Body)
 		if err != nil {
+			if isMaxBytesErr(err) {
+				sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+				return
+			}
 			sendJSONError(w, http.StatusBadRequest, "读取配置请求体失败: "+err.Error())
 			return
 		}
@@ -1051,9 +1064,13 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 				newIR.Network.AllowLAN = true
 			}
 		}
+		var prevUOSpec *compiler.UserOverrideSpec
+		var prevRWCfg *dnsrewrite.Config
 		if s.userOverrideMgr != nil {
 			curSpec := s.userOverrideMgr.GetSpec()
 			if newIR.UserOverrides != nil {
+				specCopy := curSpec
+				prevUOSpec = &specCopy
 				merged := compiler.UserOverrideSpec{
 					ForceDirectDomains: newIR.UserOverrides.ForceDirectDomains,
 					ForceProxyDomains:  newIR.UserOverrides.ForceProxyDomains,
@@ -1072,7 +1089,10 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 					merged.ForceGroupRules = curSpec.ForceGroupRules
 				}
 				if uErr := s.userOverrideMgr.UpdateSpec(merged); uErr != nil {
+					s.subSyncMu.Unlock()
 					log.Printf("[ConfigIR] failed to update user overrides: %v", uErr)
+					sendJSONError(w, http.StatusInternalServerError, "保存自定义分流覆盖失败: "+uErr.Error())
+					return
 				}
 			}
 		}
@@ -1081,6 +1101,8 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 			_, hasRewriteEnabled := rawTop["dns_rewrite_enabled"]
 			if hasRewrites || hasRewriteEnabled {
 				rwCfg := s.dnsRewriteMgr.GetConfig()
+				rwCopy := rwCfg
+				prevRWCfg = &rwCopy
 				if hasRewriteEnabled {
 					rwCfg.Enabled = newIR.DNSRewriteEnabled
 				}
@@ -1091,13 +1113,27 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				if rwErr := s.dnsRewriteMgr.SaveConfig(rwCfg); rwErr != nil {
+					if prevUOSpec != nil && s.userOverrideMgr != nil {
+						_ = s.userOverrideMgr.UpdateSpec(*prevUOSpec)
+					}
+					s.subSyncMu.Unlock()
 					log.Printf("[ConfigIR] failed to sync dns_rewrite.json: %v", rwErr)
+					sendJSONError(w, http.StatusInternalServerError, "保存 DNS 重写规则失败: "+rwErr.Error())
+					return
 				}
 				newIR.DNSRewriteEnabled = rwCfg.Enabled
 				newIR.DNSRewrites = rwCfg.Rules
 			}
 		}
 		err = s.applyConfigIR(&newIR)
+		if err != nil {
+			if prevUOSpec != nil && s.userOverrideMgr != nil {
+				_ = s.userOverrideMgr.UpdateSpec(*prevUOSpec)
+			}
+			if prevRWCfg != nil && s.dnsRewriteMgr != nil {
+				_ = s.dnsRewriteMgr.SaveConfig(*prevRWCfg)
+			}
+		}
 		s.subSyncMu.Unlock()
 		if err != nil {
 			if msg, ok := configValidationMessage(err); ok {
@@ -1152,8 +1188,11 @@ func (s *Server) handleQUICDegradation(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Enabled *bool `json:"enabled"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Enabled == nil {
+	if err := decodeJSONBody(w, r, 1<<20, &req, false); err != nil || req.Enabled == nil {
+		if isMaxBytesErr(err) {
+			sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+			return
+		}
 		http.Error(w, "请求体格式有误，需提供 enabled 布尔值", http.StatusBadRequest)
 		return
 	}
@@ -1161,22 +1200,34 @@ func (s *Server) handleQUICDegradation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "未找到当前档位: "+ir.Meta.ActiveProfile, http.StatusBadRequest)
 		return
 	}
-	for i := range ir.Profiles {
-		if ir.Profiles[i].ID == profile {
-			ir.Profiles[i].QuicBlock = *req.Enabled
-			break
-		}
-	}
 	enabled = *req.Enabled
+	applyMode := ConfigApplyReload
 	if s.engMgr.GetActiveEngine() == "" {
-		if err := s.applyConfigIR(ir); err != nil {
-			http.Error(w, "保存配置失败: "+err.Error(), http.StatusInternalServerError)
+		applyMode = ConfigApplyPersistOnly
+	}
+	updatedIR, _, err := s.mutateIR(applyMode, 0, func(cur *schema.ConfigIR) error {
+		found := false
+		for i := range cur.Profiles {
+			if cur.Profiles[i].ID == cur.Meta.ActiveProfile {
+				cur.Profiles[i].QuicBlock = *req.Enabled
+				profile = cur.Profiles[i].ID
+				found = true
+				break
+			}
+		}
+		if !found {
+			return &ConfigValidationError{Message: "未找到当前档位: " + cur.Meta.ActiveProfile}
+		}
+		return nil
+	})
+	if updatedIR != nil {
+		ir = updatedIR
+	}
+	if err != nil {
+		if msg, ok := configValidationMessage(err); ok {
+			http.Error(w, msg, http.StatusBadRequest)
 			return
 		}
-		sendJSON(w, payload("saved"))
-		return
-	}
-	if _, err := s.applyConfigIRReload(ir); err != nil {
 		if reloadErr := configApplyReloadCause(err); reloadErr != nil {
 			resp := payload("saved_with_warning")
 			resp["warning"] = reloadErr.Error()
@@ -1184,6 +1235,10 @@ func (s *Server) handleQUICDegradation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.Error(w, "保存配置失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if applyMode == ConfigApplyPersistOnly {
+		sendJSON(w, payload("saved"))
 		return
 	}
 	sendJSON(w, payload("applied"))
@@ -1218,10 +1273,9 @@ func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 	var b backup.BackupData
-	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 32<<20, &b, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	payload := b.IR
@@ -1279,10 +1333,9 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost {
-		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 		var req map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			sendJSON(w, map[string]any{"status": "error", "error": "invalid payload"})
+		if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+			writeDecodeJSONError(w, err)
 			return
 		}
 		if s.aiCopilot != nil {
@@ -1381,11 +1434,13 @@ func (s *Server) handleUpgradeCore(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Core string `json:"core"` // "mihomo" or "singbox"
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	var target schema.EngineType
 	var displayName string
 	switch req.Core {
@@ -1871,7 +1926,7 @@ func (s *Server) handleSystemDiagnoseExport(w http.ResponseWriter, r *http.Reque
 	safeHost := map[string]any{
 		"platform_id":    localHost.PlatformID,
 		"os_name":        localHost.OSName,
-		"hostname":       localHost.HostName,
+		"hostname":       "***DESENSITIZED***",
 		"kernel_version": localHost.KernelVersion,
 		"arch":           localHost.Arch,
 		"cpu_cores":      localHost.CPUCores,
@@ -1891,7 +1946,7 @@ func (s *Server) handleSystemDiagnoseExport(w http.ResponseWriter, r *http.Reque
 			"connected":           gw.Connected,
 			"platform_id":         gw.PlatformID,
 			"os_name":             gw.OSName,
-			"hostname":            gw.HostName,
+			"hostname":            "***DESENSITIZED***",
 			"kernel_version":      gw.KernelVersion,
 			"arch":                gw.Arch,
 			"cpu_cores":           gw.CPUCores,
@@ -1926,7 +1981,12 @@ func (s *Server) handleSystemDiagnoseExport(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	adStats := s.adblockMgr.GetStats(true, 0)
-	recentLogs := s.logBuffer.GetLogs(500)
+	rawLogs := s.logBuffer.GetLogs(500)
+	recentLogs := make([]LogEntry, len(rawLogs))
+	for i, entry := range rawLogs {
+		entry.Message = scrubDiagnosticLogText(entry.Message)
+		recentLogs[i] = entry
+	}
 	pack := map[string]any{
 		"cubex_diagnostic_report": true,
 		"desensitized":            true,

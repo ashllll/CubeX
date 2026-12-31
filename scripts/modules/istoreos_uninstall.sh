@@ -202,7 +202,7 @@ fi
 
 printf '%s\n' "[CubeX] Cleaning /etc/sysupgrade.conf..."
 if [ -f /etc/sysupgrade.conf ]; then
-    _SYSUP_TMP="/tmp/sysupgrade.conf.cubex.$$"
+    _SYSUP_TMP=$(mktemp "${TMPDIR:-/tmp}/sysupgrade.conf.cubex.XXXXXX") || exit 1
     awk -v idir="$INSTALL_DIR" '
         /^# BEGIN CUBEX$/ { skip=1; next }
         /^# END CUBEX$/ { skip=0; next }

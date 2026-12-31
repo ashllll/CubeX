@@ -465,12 +465,14 @@ func (s *Server) handleCommitConfirm(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"code": 0, "ok": true, "data": CommitConfirmStatus{State: CommitStateIdle}})
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		TxID string `json:"tx_id"`
 	}
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
+			sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+			return
+		}
 	}
 	st, err := s.commitConfirmMgr.Confirm(req.TxID)
 	if err != nil {
@@ -490,13 +492,15 @@ func (s *Server) handleCommitRollback(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"code": 0, "ok": true, "data": CommitConfirmStatus{State: CommitStateIdle}})
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		TxID   string `json:"tx_id"`
 		Reason string `json:"reason"`
 	}
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
+			sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+			return
+		}
 	}
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {

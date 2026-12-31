@@ -130,6 +130,16 @@
             <button @click="handleQuickClear(d)" title="删除此拦截规则"
               class="ml-1 hover:opacity-75 rounded px-1 transition cursor-pointer font-bold">✕</button>
           </span>
+
+          <span v-for="(rule, idx) in userOverrides.force_group_rules" :key="'g-' + rule.type + '-' + rule.pattern + '-' + rule.group + '-' + idx"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl cbx-badge-purple border text-xs font-mono shadow-sm">
+            <span class="text-[11px] font-bold inline-flex items-center gap-1"><CbxIcon name="routing" :size="11" /><span>{{ rule.type || 'DOMAIN-SUFFIX' }}</span></span>
+            <span class="font-bold">{{ rule.pattern }}</span>
+            <span class="opacity-70">→</span>
+            <span class="font-bold">{{ rule.group }}</span>
+            <button @click="handleRemoveGroupRule(rule)" title="删除此策略组规则"
+              class="ml-1 hover:opacity-75 rounded px-1 transition cursor-pointer font-bold">✕</button>
+          </span>
         </div>
       </div>
     </div>
@@ -750,13 +760,15 @@ const quickAdding = ref(false)
 const userOverrides = ref({
   force_direct_domains: [],
   force_proxy_domains: [],
-  force_reject_domains: []
+  force_reject_domains: [],
+  force_group_rules: []
 })
 
 const totalCustomDomainCount = computed(() => {
   return (userOverrides.value.force_proxy_domains?.length || 0) +
          (userOverrides.value.force_direct_domains?.length || 0) +
-         (userOverrides.value.force_reject_domains?.length || 0)
+         (userOverrides.value.force_reject_domains?.length || 0) +
+         (userOverrides.value.force_group_rules?.length || 0)
 })
 
 function cleanDomain(val) {
@@ -809,6 +821,27 @@ async function handleQuickClear(domain) {
   }
 }
 
+async function handleRemoveGroupRule(targetRule) {
+  const nextGroupRules = (userOverrides.value.force_group_rules || []).filter(
+    r => !(r.type === targetRule.type && r.pattern === targetRule.pattern && r.group === targetRule.group)
+  )
+  try {
+    const res = await apiFetch('/api/v1/rules/overrides', {
+      method: 'POST',
+      json: { force_group_rules: nextGroupRules }
+    })
+    const data = await res.json()
+    if (data.ok) {
+      await fetchUserOverrides()
+      if (app && app.showToast) app.showToast(`[${targetRule.pattern}] 策略组规则已移除`)
+    } else {
+      if (app && app.showToast) app.showToast('移除失败: ' + (data.error || '未知错误'), true)
+    }
+  } catch (err) {
+    if (app && app.showToast) app.showToast('移除失败: ' + err.message, true)
+  }
+}
+
 async function fetchUserOverrides() {
   try {
     const res = await apiFetch('/api/v1/rules/overrides')
@@ -818,7 +851,8 @@ async function fetchUserOverrides() {
         userOverrides.value = {
           force_direct_domains: data.data.force_direct_domains || [],
           force_proxy_domains: data.data.force_proxy_domains || [],
-          force_reject_domains: data.data.force_reject_domains || []
+          force_reject_domains: data.data.force_reject_domains || [],
+          force_group_rules: data.data.force_group_rules || []
         }
       }
     }

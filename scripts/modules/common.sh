@@ -10,7 +10,7 @@ RED='\033[0;31m'
 NC='\033[0m'
 BOLD='\033[1m'
 
-CUBEX_DEFAULT_TAG="v10.2.9"
+CUBEX_DEFAULT_TAG="v10.3.0"
 CUBEX_GH_MIRRORS="https://gh-proxy.com DIRECT https://ghfast.top https://ghproxy.net https://gh.ddlc.top"
 CUBEX_FASTEST_MIRROR=""
 
@@ -855,12 +855,13 @@ cubex_pull_or_load_docker_image() {
         cubex_resolve_latest_tag "$_cpdi_ver"
         _cpdi_tag_ver="${REL_TAG:-${_cpdi_tag_ver}}"
         _cpdi_exact_target="fyasshole/cubex:${_cpdi_tag_ver}"
-        _cpdi_tmp_tar="/tmp/cubex-docker-${_cpdi_arch}.tar.gz"
+        _cpdi_tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/cubex-docker.XXXXXX") || return 1
+        _cpdi_tmp_tar="${_cpdi_tmp_dir}/cubex-docker-${_cpdi_arch}.tar.gz"
         _cpdi_raw_url="https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/CubeX-${REL_TAG}-docker-${_cpdi_arch}.tar.gz"
         if cubex_download_with_mirrors "$_cpdi_raw_url" "$_cpdi_tmp_tar" "gzip_is_valid" "1200" "1"; then
             _cpdi_load_out=$(docker load -i "$_cpdi_tmp_tar" 2>&1) && _cpdi_load_rc=0 || _cpdi_load_rc=$?
             if [ "$_cpdi_load_rc" -eq 0 ]; then
-                rm -f "$_cpdi_tmp_tar"
+                rm -rf "$_cpdi_tmp_dir"
                 _cpdi_tag=$(_cubex_extract_loaded_image_ref "$_cpdi_load_out" || true)
                 if [ -z "$_cpdi_tag" ]; then
                     _cpdi_tag=$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E "^(cubex|fyasshole/cubex|ghcr\.io/zyeyefyass/cubex):(${_cpdi_tag_ver}|latest)$" | head -n 1 || true)
@@ -874,7 +875,7 @@ cubex_pull_or_load_docker_image() {
                 docker image inspect "$_cpdi_target" >/dev/null 2>&1 && _cpdi_loaded=1
             fi
         fi
-        rm -f "$_cpdi_tmp_tar" 2>/dev/null || true
+        rm -rf "$_cpdi_tmp_dir" 2>/dev/null || true
     fi
 
     # 4. Offline mode fallback: reuse preloaded local image if already present (prefer exact version)

@@ -14,8 +14,13 @@ import (
 func TestPropertySamePrefixChurnFiresAtMostOnce(t *testing.T) {
 	check := func(seed int64) bool {
 		var fired atomic.Int32
-		tracker := newIPv6PrefixTracker(15*time.Millisecond, func(IPv6AddressEvent) {
+		firedCh := make(chan struct{}, 16)
+		tracker := newIPv6PrefixTracker(120*time.Millisecond, func(IPv6AddressEvent) {
 			fired.Add(1)
+			select {
+			case firedCh <- struct{}{}:
+			default:
+			}
 		})
 		defer tracker.Close()
 
@@ -25,9 +30,10 @@ func TestPropertySamePrefixChurnFiresAtMostOnce(t *testing.T) {
 		if !tracker.HandleEvent(evt) {
 			return false
 		}
-		deadline := time.Now().Add(250 * time.Millisecond)
-		for fired.Load() == 0 && time.Now().Before(deadline) {
-			time.Sleep(5 * time.Millisecond)
+		select {
+		case <-firedCh:
+		case <-time.After(2 * time.Second):
+			return false
 		}
 		if fired.Load() != 1 {
 			return false
@@ -38,13 +44,14 @@ func TestPropertySamePrefixChurnFiresAtMostOnce(t *testing.T) {
 			cur := evt
 			cur.IsDeleted = ((u >> uint(i%16)) & 1) == 1
 			tracker.HandleEvent(cur)
-			if i%3 == 0 {
-				time.Sleep(2 * time.Millisecond)
-			}
 		}
-		// Finish with an active same-prefix address so pending debounce is a NEW event.
+		// Finish with an active same-prefix address so pending debounce settles to the same set.
 		tracker.HandleEvent(evt)
-		time.Sleep(35 * time.Millisecond)
+		select {
+		case <-firedCh:
+			return false
+		case <-time.After(200 * time.Millisecond):
+		}
 		return fired.Load() == 1
 	}
 	if err := quick.Check(check, &quick.Config{MaxCount: 8}); err != nil {

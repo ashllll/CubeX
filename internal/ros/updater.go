@@ -46,6 +46,11 @@ func (m *Manager) SetMixedPortProvider(fn func() int) {
 	m.device.SetMixedPortProvider(fn)
 }
 
+// SetControlPortProvider injects a dynamic provider for the active daemon HTTP listen port.
+func (m *Manager) SetControlPortProvider(fn func() int) {
+	m.device.SetControlPortProvider(fn)
+}
+
 // Close stops background RouterOS manager workers cleanly.
 func (m *Manager) Close() {
 	m.device.Close()

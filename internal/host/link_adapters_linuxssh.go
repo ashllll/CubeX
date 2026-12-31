@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -135,13 +136,14 @@ func (a *linuxLinkAdapter) Probe(ctx context.Context, req HostLinkRequest, deps 
 		session.Close()
 		info.IPForward = strings.TrimSpace(out.String()) == "1"
 	}
-	// 6. Check Firewall iptables rule for 2026 TCP
+	// 6. Check Firewall iptables rule for active panel port TCP
+	panelPort := activePanelPort()
 	if session, err := client.NewSession(); err == nil {
 		var out bytes.Buffer
 		session.Stdout = &out
-		_ = session.Run(wrapSudo("iptables -L INPUT -n 2>/dev/null | grep 2026", cfg.User, cfg.Password))
+		_ = session.Run(wrapSudo(fmt.Sprintf("iptables -L INPUT -n 2>/dev/null | grep -E 'dpt:%d\\b'", panelPort), cfg.User, cfg.Password))
 		session.Close()
-		info.FirewallConfigured = strings.Contains(out.String(), "2026")
+		info.FirewallConfigured = strings.Contains(out.String(), fmt.Sprintf("dpt:%d", panelPort))
 	}
 	return nil, info, nil
 }
@@ -205,13 +207,16 @@ func (a *linuxLinkAdapter) ProbeSSH(ctx context.Context, cfg HostConfig, client 
 	defer session2.Close()
 	var b2 bytes.Buffer
 	session2.Stdout = &b2
-	_ = session2.Run("cat /etc/issue 2>/dev/null; cat /etc/os-release 2>/dev/null; uname -r; uname -m")
+	_ = session2.Run("cat /etc/issue 2>/dev/null; cat /etc/os-release 2>/dev/null; uname -r; uname -m; echo IP_FWD=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)")
 	osName, platID := parseOSRelease(b2.String())
 	arch := "amd64"
+	ipForward := false
 	for _, l := range strings.Split(b2.String(), "\n") {
 		l = strings.TrimSpace(l)
 		if l == "x86_64" || l == "aarch64" || l == "arm64" {
 			arch = l
+		} else if l == "IP_FWD=1" {
+			ipForward = true
 		}
 	}
 	return map[string]any{
@@ -221,13 +226,23 @@ func (a *linuxLinkAdapter) ProbeSSH(ctx context.Context, cfg HostConfig, client 
 		"os_name":     osName,
 		"platform_id": platID,
 		"arch":        arch,
-		"ip_forward":  true,
+		"ip_forward":  ipForward,
 	}, nil, nil
+}
+
+func activePanelPort() int {
+	if raw := strings.TrimSpace(os.Getenv("CUBEX_PORT")); raw != "" {
+		if p, err := strconv.Atoi(raw); err == nil && p > 0 && p <= 65535 {
+			return p
+		}
+	}
+	return 2026
 }
 
 func (a *linuxLinkAdapter) Apply(ctx context.Context, req HostLinkRequest, deps HostLinkDeps) (*FirewallResult, error) {
 	_ = ctx
 	cfg := req.Config
+	panelPort := activePanelPort()
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	if mode != "strict" {
 		mode = "permissive"
@@ -262,7 +277,7 @@ func (a *linuxLinkAdapter) Apply(ctx context.Context, req HostLinkRequest, deps 
 			struct {
 				desc string
 				cmd  string
-			}{"放行 CubeX Web 面板 TCP 2026 端口", "iptables -C INPUT -p tcp --dport 2026 -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport 2026 -j ACCEPT"},
+			}{fmt.Sprintf("放行 CubeX Web 面板 TCP %d 端口", panelPort), fmt.Sprintf("iptables -C INPUT -p tcp --dport %d -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport %d -j ACCEPT", panelPort, panelPort)},
 			struct {
 				desc string
 				cmd  string
@@ -317,7 +332,7 @@ func (a *linuxLinkAdapter) Apply(ctx context.Context, req HostLinkRequest, deps 
 			struct {
 				desc string
 				cmd  string
-			}{"放行 CubeX Web 面板 TCP 2026 端口", "iptables -C INPUT -p tcp --dport 2026 -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport 2026 -j ACCEPT"},
+			}{fmt.Sprintf("放行 CubeX Web 面板 TCP %d 端口", panelPort), fmt.Sprintf("iptables -C INPUT -p tcp --dport %d -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport %d -j ACCEPT", panelPort, panelPort)},
 			struct {
 				desc string
 				cmd  string
@@ -353,6 +368,7 @@ func (a *linuxLinkAdapter) Apply(ctx context.Context, req HostLinkRequest, deps 
 	}
 	var client *ssh.Client
 	var err error
+	failedCount := 0
 	if cfg.Host != "" {
 		client, err = deps.DialSSH(cfg)
 		if err != nil {
@@ -364,13 +380,20 @@ func (a *linuxLinkAdapter) Apply(ctx context.Context, req HostLinkRequest, deps 
 			for _, item := range commands {
 				out, runErr := exec.Command("sh", "-c", item.cmd).CombinedOutput()
 				if runErr != nil {
+					failedCount++
 					res.Logs = append(res.Logs, fmt.Sprintf("⚠️ %s: %s (%v)", item.desc, strings.TrimSpace(string(out)), runErr))
 				} else {
 					res.Logs = append(res.Logs, fmt.Sprintf("✅ (本地网络环境) %s 已生效", item.desc))
 				}
 			}
-			res.Success = true
-			res.Logs = append(res.Logs, "Linux / 飞牛宿主防火墙转发与放行规则已校准生效。")
+			res.Success = failedCount < len(commands)
+			if !res.Success {
+				res.Logs = append(res.Logs, "Linux / 飞牛宿主防火墙规则全部执行失败，请检查权限或内核模块。")
+			} else if failedCount > 0 {
+				res.Logs = append(res.Logs, fmt.Sprintf("Linux / 飞牛宿主防火墙校准完成（%d 项告警）。", failedCount))
+			} else {
+				res.Logs = append(res.Logs, "Linux / 飞牛宿主防火墙转发与放行规则已校准生效。")
+			}
 			return res, nil
 		}
 		return nil, fmt.Errorf("请先在【宿主共生凭据】中填入 Linux / 飞牛宿主的 SSH 地址与凭据")
@@ -379,6 +402,7 @@ func (a *linuxLinkAdapter) Apply(ctx context.Context, req HostLinkRequest, deps 
 	for _, item := range commands {
 		session, err := client.NewSession()
 		if err != nil {
+			failedCount++
 			res.Logs = append(res.Logs, fmt.Sprintf("❌ %s 失败: %v", item.desc, err))
 			continue
 		}
@@ -389,6 +413,7 @@ func (a *linuxLinkAdapter) Apply(ctx context.Context, req HostLinkRequest, deps 
 		runErr := runSSHSessionWithTimeout(session, cmdToRun, 25*time.Second)
 		session.Close()
 		if runErr != nil {
+			failedCount++
 			if strings.Contains(out.String(), "syntax error") {
 				return nil, fmt.Errorf("检测到目标设备为 RouterOS CLI 环境，不支持 Linux iptables 指令。请直接使用【一键巡检 ROS 配置及全量重新配置】！")
 			}
@@ -397,14 +422,21 @@ func (a *linuxLinkAdapter) Apply(ctx context.Context, req HostLinkRequest, deps 
 			res.Logs = append(res.Logs, fmt.Sprintf("✅ %s 已就绪", item.desc))
 		}
 	}
-	// Try persisting rules
+	// Try persisting rules atomically with bounded timeout
 	if session, err := client.NewSession(); err == nil {
-		persistCmd := "which netfilter-persistent && netfilter-persistent save || which iptables-save && iptables-save > /etc/iptables.rules 2>/dev/null"
-		_ = session.Run(wrapSudo(persistCmd, cfg.User, cfg.Password))
+		persistCmd := "if command -v netfilter-persistent >/dev/null 2>&1; then netfilter-persistent save; elif command -v iptables-save >/dev/null 2>&1; then _tmp=$(mktemp /etc/iptables.rules.XXXXXX) && iptables-save > \"$_tmp\" && mv -f \"$_tmp\" /etc/iptables.rules || rm -f \"$_tmp\"; fi"
+		_ = runSSHSessionWithTimeout(session, wrapSudo(persistCmd, cfg.User, cfg.Password), 15*time.Second)
 		session.Close()
 	}
-	res.Success = true
-	res.Logs = append(res.Logs, "Linux / 飞牛宿主防火墙转发与放行规则已校准生效。")
+	res.Success = failedCount < len(commands)
+	if !res.Success {
+		res.Logs = append(res.Logs, "Linux / 飞牛宿主防火墙规则全部执行失败，请检查 SSH 权限与 sudo 配置。")
+	} else if failedCount > 0 {
+		res.Logs = append(res.Logs, fmt.Sprintf("Linux / 飞牛宿主防火墙校准完成（%d 项告警）。", failedCount))
+	} else {
+		res.Logs = append(res.Logs, "Linux / 飞牛宿主防火墙转发与放行规则已校准生效。")
+	}
+	_ = panelPort
 	return res, nil
 }
 

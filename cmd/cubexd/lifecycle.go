@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/zyeyefyass/CubeX/internal/dataplane"
@@ -65,6 +64,7 @@ func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 	httpServer := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 	s.registerHTTPServer(httpServer)
@@ -80,6 +80,7 @@ func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 			httpServer80 = &http.Server{
 				Handler:           handler,
 				ReadHeaderTimeout: 10 * time.Second,
+				ReadTimeout:       30 * time.Second,
 				IdleTimeout:       60 * time.Second,
 			}
 			s.registerHTTPServer(httpServer80)
@@ -196,9 +197,10 @@ func (s *Server) handleReloadConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	ir := s.engMgr.GetIR()
-	s.syncDevicePoliciesToIR(ir)
-	res, err := s.applyConfigIRReload(ir)
+	_, res, err := s.mutateIR(ConfigApplyReload, 0, func(ir *schema.ConfigIR) error {
+		s.syncDevicePoliciesToIR(ir)
+		return nil
+	})
 	if err != nil {
 		sendJSON(w, map[string]any{"status": "error", "error": err.Error(), "result": res})
 		return
@@ -266,10 +268,17 @@ func (s *Server) handleSystemReboot(w http.ResponseWriter, r *http.Request) {
 	})
 	SafeGo("Reboot", func() {
 		time.Sleep(600 * time.Millisecond)
-		_ = exec.Command("reboot").Run()
-		_ = exec.Command("shutdown", "-r", "now").Run()
-		_ = exec.Command("systemctl", "reboot").Run()
-		os.Exit(0)
+		rebooted := false
+		for _, args := range [][]string{{"reboot"}, {"shutdown", "-r", "now"}, {"systemctl", "reboot"}} {
+			if err := exec.Command(args[0], args[1:]...).Run(); err == nil {
+				rebooted = true
+				break
+			}
+		}
+		if rebooted {
+			os.Exit(0)
+		}
+		log.Printf("[SystemReboot] All reboot commands failed (insufficient privileges/container environment); keeping daemon alive")
 	})
 }
 
@@ -278,12 +287,23 @@ func (s *Server) handleEngineSwitch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Engine string `json:"engine"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
-	target := schema.NormalizeEngineType(schema.EngineType(req.Engine))
+	if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
+	rawEng := strings.ToLower(strings.TrimSpace(req.Engine))
+	if rawEng != "" {
+		switch rawEng {
+		case "mihomo", "clash", "clash-meta", "singbox", "sing-box", "sing", "sb":
+		default:
+			sendJSONError(w, http.StatusBadRequest, "unsupported engine: "+req.Engine+" (allowed: mihomo, singbox)")
+			return
+		}
+	}
+	target := schema.NormalizeEngineType(schema.EngineType(rawEng))
 	if target == "" {
 		target = schema.EngineMihomo
 	}
@@ -337,14 +357,13 @@ func (s *Server) handleEngineMode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Mode        string `json:"mode"`
 		ConfirmMode string `json:"confirm_mode"`
 		TTLSeconds  int    `json:"ttl_seconds"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request payload: "+err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
@@ -401,12 +420,14 @@ func (s *Server) handleEnginePause(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Paused *bool `json:"paused"`
 	}
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
+			sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+			return
+		}
 	}
 	s.subSyncMu.Lock()
 	ir := s.engMgr.GetIR()

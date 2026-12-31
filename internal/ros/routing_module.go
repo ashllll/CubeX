@@ -50,6 +50,15 @@ func (m *routingModule) ShouldPreserveHostDHCP() bool {
 	return m.device.configSnapshot().PreserveHostDHCP
 }
 
+func (m *routingModule) controlPort() int {
+	if p, ok := m.device.(interface{ resolveControlPort() int }); ok {
+		if cp := p.resolveControlPort(); cp > 0 && cp <= 65535 {
+			return cp
+		}
+	}
+	return 2026
+}
+
 func (m *routingModule) GetConfig() map[string]string { return m.device.GetConfig() }
 func (m *routingModule) GetOutboundIP() string        { return m.device.GetOutboundIP() }
 func (m *routingModule) IsConfigured() bool           { return m.device.IsConfigured() }

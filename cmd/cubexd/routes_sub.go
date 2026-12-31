@@ -203,15 +203,14 @@ func (s *Server) handleSubBatchAdd(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Items []struct {
 			Name string `json:"name"`
 			URL  string `json:"url"`
 		} `json:"items"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	if len(req.Items) == 0 {
@@ -335,11 +334,13 @@ func (s *Server) handleSubDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID string `json:"id"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	if req.ID == "" {
 		http.Error(w, "id required", http.StatusBadRequest)
 		return
@@ -394,12 +395,14 @@ func (s *Server) handleSubToggle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID      string `json:"id"`
 		Enabled bool   `json:"enabled"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	s.subSyncMu.Lock()
 	defer s.subSyncMu.Unlock()
 	ir := s.engMgr.GetIR()
@@ -422,15 +425,14 @@ func (s *Server) handleNodeBatchAdd(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Items []struct {
 			Name string `json:"name"`
 			Link string `json:"link"`
 		} `json:"items"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	if len(req.Items) == 0 {
@@ -508,11 +510,13 @@ func (s *Server) handleNodeDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Name string `json:"name"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	if req.Name == "" {
 		http.Error(w, "name required", http.StatusBadRequest)
 		return
@@ -577,15 +581,14 @@ func (s *Server) handleNodeToggle(w http.ResponseWriter, r *http.Request) {
 		sendJSONError(w, http.StatusMethodNotAllowed, "请求方法不支持，请使用 POST")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Name     string `json:"name"`
 		NodeName string `json:"node_name"`
 		SubID    string `json:"sub_id"`
 		Disabled *bool  `json:"disabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		sendJSONError(w, http.StatusBadRequest, "请求参数 JSON 解析失败: "+err.Error())
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	targetName := strings.TrimSpace(req.Name)
@@ -711,13 +714,12 @@ func (s *Server) handleGroupSelect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Group string `json:"group"`
 		Node  string `json:"node"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	if req.Group == "" || req.Node == "" {
@@ -797,12 +799,11 @@ func (s *Server) handleMinimalGroupsToggle(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		MinimalGroups bool `json:"minimal_groups"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	s.subSyncMu.Lock()
@@ -834,7 +835,6 @@ func (s *Server) handleCustomGroupAdd(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Name            string   `json:"name"`
 		Icon            string   `json:"icon"`
@@ -849,8 +849,8 @@ func (s *Server) handleCustomGroupAdd(w http.ResponseWriter, r *http.Request) {
 		FilterLogic     string   `json:"filter_logic"`
 		FilterRegex     string   `json:"filter_regex"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
@@ -948,15 +948,14 @@ func (s *Server) handleSubEdit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID         string `json:"id"`
 		Name       string `json:"name"`
 		URL        string `json:"url"`
 		AutoUpdate *bool  `json:"auto_update"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	req.ID = strings.TrimSpace(req.ID)
@@ -1132,12 +1131,11 @@ func (s *Server) handleCustomGroupDelete(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Name string `json:"name"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	s.subSyncMu.Lock()
@@ -1170,13 +1168,12 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID    string `json:"id"`
 		Force bool   `json:"force"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
-		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 4<<20, &req, true); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	if req.ID == "" {
@@ -1263,13 +1260,12 @@ func (s *Server) handleSubRollback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID         string `json:"id"`
 		SnapshotID string `json:"snapshot_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	req.ID = strings.TrimSpace(req.ID)
@@ -1833,11 +1829,13 @@ func (s *Server) handleSubSpeedTest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID string `json:"id"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	ir := s.engMgr.GetIR()
 	type testItem struct {
 		index int
@@ -1959,7 +1957,10 @@ func (s *Server) handleProxiesSpeedTest(w http.ResponseWriter, r *http.Request) 
 		Group string   `json:"group"`
 		SubID string   `json:"sub_id"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	ir := s.engMgr.GetIR()
 	type testItem struct {
 		index int
@@ -2181,8 +2182,8 @@ func (s *Server) handleAdblockConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		var cfg adblock.FilterConfig
-		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &cfg, false); err != nil {
+			writeDecodeJSONError(w, err)
 			return
 		}
 		if err := s.adblockMgr.SaveFilterConfig(cfg); err != nil {
@@ -2204,7 +2205,10 @@ func (s *Server) handleAdblockToggle(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Enabled bool `json:"enabled"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	_ = s.adblockMgr.SetFilterEnabled(req.Enabled)
 	s.syncAdblockToEngines()
 	s.logBuffer.Add("INFO", "ADBLOCK", fmt.Sprintf("域名过滤总开关更新: %v", req.Enabled))
@@ -2217,8 +2221,8 @@ func (s *Server) handleAdblockSourceAdd(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var src adblock.RuleSource
-	if err := json.NewDecoder(r.Body).Decode(&src); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &src, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	if err := s.adblockMgr.AddRuleSource(src); err != nil {
@@ -2235,8 +2239,8 @@ func (s *Server) handleAdblockSourceUpdate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var src adblock.RuleSource
-	if err := json.NewDecoder(r.Body).Decode(&src); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &src, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	if err := s.adblockMgr.UpdateRuleSource(src); err != nil {
@@ -2251,11 +2255,13 @@ func (s *Server) handleAdblockSourceDelete(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID string `json:"id"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	_ = s.adblockMgr.DeleteRuleSource(req.ID)
 	sendJSON(w, map[string]any{"ok": true, "config": s.adblockMgr.GetFilterConfig()})
 }
@@ -2265,12 +2271,14 @@ func (s *Server) handleAdblockSourceToggle(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID      string `json:"id"`
 		Enabled bool   `json:"enabled"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	_ = s.adblockMgr.ToggleRuleSource(req.ID, req.Enabled)
 	s.syncAdblockToEngines()
 	sendJSON(w, map[string]any{"ok": true, "config": s.adblockMgr.GetFilterConfig()})
@@ -2281,11 +2289,13 @@ func (s *Server) handleAdblockSourceRefresh(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID string `json:"id"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	count, err := s.adblockMgr.RefreshRuleSource(req.ID)
 	if err != nil {
 		sendJSON(w, map[string]any{"ok": false, "error": err.Error(), "rules_count": count})
@@ -2304,7 +2314,10 @@ func (s *Server) handleAdblockWhitelistAdd(w http.ResponseWriter, r *http.Reques
 	var req struct {
 		Domain string `json:"domain"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	if err := s.adblockMgr.AddWhitelistDomain(req.Domain); err != nil {
 		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -2322,7 +2335,10 @@ func (s *Server) handleAdblockWhitelistDelete(w http.ResponseWriter, r *http.Req
 	var req struct {
 		Domain string `json:"domain"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	_ = s.adblockMgr.DeleteWhitelistDomain(req.Domain)
 	s.syncAdblockToEngines()
 	s.logBuffer.Add("INFO", "ADBLOCK", fmt.Sprintf("域名过滤移除放行白名单: %s", req.Domain))
@@ -2336,8 +2352,8 @@ func (s *Server) handleDNSRewriteConfig(w http.ResponseWriter, r *http.Request) 
 	}
 	if r.Method == http.MethodPost {
 		var cfg dnsrewrite.Config
-		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &cfg, false); err != nil {
+			writeDecodeJSONError(w, err)
 			return
 		}
 		if err := s.dnsRewriteMgr.SaveConfig(cfg); err != nil {
@@ -2359,8 +2375,8 @@ func (s *Server) handleDNSRewriteToggle(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		Enabled bool `json:"enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	_ = s.dnsRewriteMgr.SetEnabled(req.Enabled)
@@ -2379,8 +2395,8 @@ func (s *Server) handleDNSRewriteRuleAdd(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req schema.DNSRewriteRule
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	rule, err := s.dnsRewriteMgr.AddRule(req.Domain, req.Type, req.Target, req.Comment)
@@ -2399,8 +2415,8 @@ func (s *Server) handleDNSRewriteRuleUpdate(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req schema.DNSRewriteRule
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	if err := s.dnsRewriteMgr.UpdateRule(req.ID, req.Domain, req.Type, req.Target, req.Comment, req.Enabled); err != nil {
@@ -2417,12 +2433,11 @@ func (s *Server) handleDNSRewriteRuleDelete(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID string `json:"id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	if err := s.dnsRewriteMgr.DeleteRule(req.ID); err != nil {
@@ -2439,13 +2454,12 @@ func (s *Server) handleDNSRewriteRuleToggle(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ID      string `json:"id"`
 		Enabled bool   `json:"enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	if err := s.dnsRewriteMgr.ToggleRule(req.ID, req.Enabled); err != nil {
@@ -2493,14 +2507,13 @@ func (s *Server) handleFakeIPFilter(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Filters []string `json:"filters"`
 		Add     string   `json:"add"`
 		Remove  string   `json:"remove"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		sendJSON(w, map[string]any{"status": "error", "error": "invalid json: " + err.Error()})
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	s.subSyncMu.Lock()
@@ -2569,7 +2582,10 @@ func (s *Server) handleRulesTrace(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Target string `json:"target"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
+			sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+			return
+		}
 		target = strings.TrimSpace(req.Target)
 	}
 	if target == "" {
@@ -2582,12 +2598,17 @@ func (s *Server) handleRulesTrace(w http.ResponseWriter, r *http.Request) {
 	if idx := strings.Index(cleaned, "/"); idx != -1 {
 		cleaned = cleaned[:idx]
 	}
-	if idx := strings.Index(cleaned, ":"); idx != -1 {
-		cleaned = cleaned[:idx]
+	if host, _, splitErr := net.SplitHostPort(cleaned); splitErr == nil {
+		cleaned = host
+	} else {
+		cleaned = strings.Trim(cleaned, "[]")
 	}
 	ir := s.engMgr.GetIR()
 	// Helper to find group's active node
 	getActiveNode := func(grpName string) string {
+		if ir == nil {
+			return "DIRECT"
+		}
 		for _, g := range ir.Groups {
 			if strings.EqualFold(g.Name, grpName) {
 				if g.Now != "" && !strings.Contains(g.Now, "节点选择") && !strings.Contains(g.Now, "自动优选") {
@@ -2602,7 +2623,69 @@ func (s *Server) handleRulesTrace(w http.ResponseWriter, r *http.Request) {
 		}
 		return "DIRECT"
 	}
-	// Domestic keywords for GeoSite:cn
+	matchSuffix := func(host, suffix string) bool {
+		return host == suffix || strings.HasSuffix(host, "."+suffix)
+	}
+	matchDomainLabel := func(host, kw string) bool {
+		if strings.Contains(kw, ".") {
+			return matchSuffix(host, kw)
+		}
+		for _, lbl := range strings.Split(host, ".") {
+			if lbl == kw {
+				return true
+			}
+		}
+		return false
+	}
+	// 0. Check User Overrides FIRST (ForceGroupRules > Reject > Proxy > Direct)
+	if s.userOverrideMgr != nil {
+		spec := s.userOverrideMgr.GetSpec()
+		for _, r := range spec.ForceGroupRules {
+			pat := strings.ToLower(strings.TrimSpace(r.Pattern))
+			hit := false
+			switch strings.ToUpper(strings.TrimSpace(r.Type)) {
+			case "DOMAIN":
+				hit = cleaned == pat
+			case "DOMAIN-SUFFIX":
+				hit = matchSuffix(cleaned, pat)
+			case "DOMAIN-KEYWORD":
+				hit = pat != "" && strings.Contains(cleaned, pat)
+			}
+			if hit {
+				node := getActiveNode(r.Group)
+				if r.Group == "DIRECT" || r.Group == "REJECT" {
+					node = r.Group
+				}
+				sendJSON(w, map[string]any{
+					"target":      target,
+					"rule":        fmt.Sprintf("%s, %s, %s (用户自定义组规则)", r.Type, r.Pattern, r.Group),
+					"group":       r.Group,
+					"active_node": node,
+				})
+				return
+			}
+		}
+		for _, d := range spec.ForceRejectDomains {
+			if matchSuffix(cleaned, d) {
+				sendJSON(w, map[string]any{"target": target, "rule": "DOMAIN-SUFFIX, " + d + ", REJECT (用户拦截覆写)", "group": "REJECT", "active_node": "REJECT"})
+				return
+			}
+		}
+		for _, d := range spec.ForceProxyDomains {
+			if matchSuffix(cleaned, d) {
+				grp := "🌐 国外流量"
+				sendJSON(w, map[string]any{"target": target, "rule": "DOMAIN-SUFFIX, " + d + ", " + grp + " (用户代理覆写)", "group": grp, "active_node": getActiveNode(grp)})
+				return
+			}
+		}
+		for _, d := range spec.ForceDirectDomains {
+			if matchSuffix(cleaned, d) {
+				sendJSON(w, map[string]any{"target": target, "rule": "DOMAIN-SUFFIX, " + d + ", DIRECT (用户直连覆写)", "group": "🎯 全球直连", "active_node": "DIRECT"})
+				return
+			}
+		}
+	}
+	// Domestic / private IP and domain matching (label-boundary safe; never treat public 172.x as RFC1918)
 	cnKeywords := []string{
 		"youku", "bilibili", "baidu", "taobao", "tmall", "alipay", "jd", "qq", "wechat", "weixin",
 		"tencent", "iqiyi", "mgtv", "weibo", "zhihu", "douyin", "bytedance", "kuaishou", "163", "126",
@@ -2611,13 +2694,14 @@ func (s *Server) handleRulesTrace(w http.ResponseWriter, r *http.Request) {
 		"gitee", "aliyun", "bce", "qcloud", "volces", "v2ex", "dianping",
 	}
 	isCN := false
-	if strings.HasSuffix(cleaned, ".cn") || strings.Contains(cleaned, ".cn.") {
-		isCN = true
-	} else if strings.HasPrefix(cleaned, "192.168.") || strings.HasPrefix(cleaned, "10.") || strings.HasPrefix(cleaned, "172.") || cleaned == "localhost" || strings.HasSuffix(cleaned, ".lan") || strings.HasSuffix(cleaned, ".local") {
+	if ip := net.ParseIP(cleaned); ip != nil {
+		isCN = ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
+	} else if strings.HasSuffix(cleaned, ".cn") || strings.Contains(cleaned, ".cn.") ||
+		cleaned == "localhost" || strings.HasSuffix(cleaned, ".lan") || strings.HasSuffix(cleaned, ".local") {
 		isCN = true
 	} else {
 		for _, kw := range cnKeywords {
-			if strings.Contains(cleaned, kw) {
+			if matchDomainLabel(cleaned, kw) {
 				isCN = true
 				break
 			}
@@ -2632,39 +2716,32 @@ func (s *Server) handleRulesTrace(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	// Foreign business routing matching
+	// Foreign business routing matching (aligned with compiler/media_policy.go)
 	type bizMatch struct {
 		Keywords []string
 		RuleName string
 		GrpName  string
 	}
 	bizRules := []bizMatch{
-		{Keywords: []string{"gemini", "antigravity", "aistudio", "deepmind", "notebooklm", "makersuite", "bard", "generativelanguage"}, RuleName: "DOMAIN-SUFFIX, gemini.google.com", GrpName: "Gemini & Antigravity"},
-		{Keywords: []string{"openai", "chatgpt", "claude", "anthropic", "copilot"}, RuleName: "GEOSITE, openai", GrpName: "AI"},
+		{Keywords: []string{"gemini", "antigravity", "aistudio", "notebooklm", "generativelanguage", "ai.studio", "antigravity.dev", "antigravity.google"}, RuleName: "GEOSITE, google-gemini", GrpName: "Gemini & Antigravity"},
+		{Keywords: []string{"openai", "chatgpt", "claude", "anthropic", "copilot.microsoft.com"}, RuleName: "GEOSITE, openai", GrpName: "AI"},
+		{Keywords: []string{"xbox", "xboxlive.com", "mojang", "minecraft", "bethesda", "ubisoft", "uplay", "steam", "steampowered", "steamcommunity"}, RuleName: "GEOSITE, steam/xbox/ubisoft", GrpName: "Steam 游戏"},
 		{Keywords: []string{"youtube", "ytimg", "googlevideo"}, RuleName: "GEOSITE, youtube", GrpName: "YouTube"},
 		{Keywords: []string{"google", "gmail", "gstatic", "android"}, RuleName: "GEOSITE, google", GrpName: "Google"},
 		{Keywords: []string{"github", "ghcr", "docker"}, RuleName: "GEOSITE, github", GrpName: "GitHub & Docker"},
 		{Keywords: []string{"telegram", "t.me", "telegra.ph"}, RuleName: "GEOSITE, telegram", GrpName: "Telegram"},
 		{Keywords: []string{"twitter", "x.com", "twimg"}, RuleName: "GEOSITE, twitter", GrpName: "Twitter (X)"},
-		{Keywords: []string{"netflix", "nflxvideo", "disney", "hbo", "max", "primevideo"}, RuleName: "GEOSITE, netflix", GrpName: "Netflix & 流媒体"},
+		{Keywords: []string{"netflix", "nflxvideo", "disney", "hbo", "max.com", "primevideo"}, RuleName: "GEOSITE, netflix", GrpName: "Netflix & 流媒体"},
 		{Keywords: []string{"apple", "icloud", "itunes", "aaplimg"}, RuleName: "GEOSITE, apple", GrpName: "Apple 服务"},
 		{Keywords: []string{"microsoft", "windows", "office", "azure", "live.com", "msn"}, RuleName: "GEOSITE, microsoft", GrpName: "Microsoft"},
 		{Keywords: []string{"spotify"}, RuleName: "GEOSITE, spotify", GrpName: "Spotify"},
-		{Keywords: []string{"steam", "steampowered", "steamcommunity"}, RuleName: "GEOSITE, steam", GrpName: "Steam 游戏"},
 	}
 	for _, bm := range bizRules {
 		matched := false
 		for _, kw := range bm.Keywords {
-			if strings.Contains(kw, ".") {
-				if cleaned == kw || strings.HasSuffix(cleaned, "."+kw) {
-					matched = true
-					break
-				}
-			} else {
-				if strings.Contains(cleaned, kw) {
-					matched = true
-					break
-				}
+			if matchDomainLabel(cleaned, kw) {
+				matched = true
+				break
 			}
 		}
 		if matched {
@@ -2713,7 +2790,7 @@ func (s *Server) handleRuleOverrides(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
 		rawBody, err := io.ReadAll(r.Body)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeDecodeJSONError(w, err)
 			return
 		}
 		var req struct {
@@ -3098,7 +3175,10 @@ func (s *Server) handlePortableSubToggle(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		Enabled *bool `json:"enabled"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	nextVal := !s.subCenter.AuthGuard().Snapshot().Enabled
 	if req.Enabled != nil {
 		nextVal = *req.Enabled

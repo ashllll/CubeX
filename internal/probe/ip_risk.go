@@ -78,6 +78,9 @@ func (p *IPQualityProber) Inspect(ctx context.Context, proxyURL string) (*IPQual
 		return nil, fmt.Errorf("ip info query failed: %w", err)
 	}
 	defer netutil.DrainAndCloseBody(resp)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("ip info query returned HTTP %d", resp.StatusCode)
+	}
 	var geo struct {
 		IP      string `json:"ip"`
 		Country string `json:"country"`
@@ -90,12 +93,13 @@ func (p *IPQualityProber) Inspect(ctx context.Context, proxyURL string) (*IPQual
 	if err := json.NewDecoder(resp.Body).Decode(&geo); err != nil {
 		return nil, fmt.Errorf("decode geo response failed: %w", err)
 	}
-	// 2. Classify IP type & risk based on ISP/Org heuristics
+	// 2. Classify IP type & risk based on ISP/Org heuristics (unknown stays Unknown instead of Residential)
 	orgLower := strings.ToLower(geo.Org + " " + geo.ISP + " " + geo.ASNOrg)
-	ipType := "Residential"
-	riskScore := 10
-	riskLevel := "Clean"
+	ipType := "Unknown"
+	riskScore := 20
+	riskLevel := "Medium"
 	datacenterKeywords := []string{"amazon", "aws", "google", "cloud", "microsoft", "azure", "alibaba", "oracle", "digitalocean", "linode", "vultr", "ovh", "hetzner", "choopa", "m247", "datacenter", "hosting"}
+	residentialKeywords := []string{"telecom", "broadband", "comcast", "verizon", "at&t", "charter", "spectrum", "vodafone", "ntt", "softbank", "kddi", "cht", "hinet", "hkt", "hkbn", "singtel", "starhub", "residential"}
 	for _, kw := range datacenterKeywords {
 		if strings.Contains(orgLower, kw) {
 			ipType = "Datacenter"
@@ -104,11 +108,19 @@ func (p *IPQualityProber) Inspect(ctx context.Context, proxyURL string) (*IPQual
 			break
 		}
 	}
+	if ipType == "Unknown" {
+		for _, kw := range residentialKeywords {
+			if strings.Contains(orgLower, kw) {
+				ipType = "Residential"
+				riskScore = 5
+				riskLevel = "Clean"
+				break
+			}
+		}
+	}
 	features := []string{"Google Gemini", "GitHub Copilot"}
 	if ipType == "Residential" {
 		features = append(features, "OpenAI", "4K Streaming")
-		riskScore = 5
-		riskLevel = "Clean"
 	} else {
 		features = append(features, "跨境业务协同")
 	}

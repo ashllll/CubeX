@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"github.com/zyeyefyass/CubeX/internal/host"
 	"github.com/zyeyefyass/CubeX/internal/netenv"
@@ -261,13 +260,7 @@ func (s *Server) handleRosScript(w http.ResponseWriter, r *http.Request) {
 		targetIP = s.rosMgr.GetOutboundIP()
 	}
 	if targetIP == "" {
-		conn, err := net.Dial("udp", "8.8.8.8:80")
-		if err == nil {
-			if localAddr, ok := conn.LocalAddr().(*net.UDPAddr); ok {
-				targetIP = localAddr.IP.String()
-			}
-			conn.Close()
-		}
+		targetIP = detectOutboundIP()
 	}
 	if targetIP != "" && s.rosClient != nil {
 		s.rosClient.SetCubeXIP(targetIP)
@@ -359,8 +352,8 @@ func (s *Server) handleHostConfig(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, maskHostConfigResponse(s.hostMgr.GetConfig()))
 	case http.MethodPost, http.MethodPut:
 		var cfg host.HostConfig
-		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &cfg, false); err != nil {
+			writeDecodeJSONError(w, err)
 			return
 		}
 		restoreHostMaskedSecrets(&cfg, s.hostMgr.GetConfig())
@@ -368,14 +361,14 @@ func (s *Server) handleHostConfig(w http.ResponseWriter, r *http.Request) {
 			sendJSON(w, map[string]any{"error": err.Error()})
 			return
 		}
-		if cfg.Host != "" && cfg.User != "" && cfg.Port != 22 {
+		if cfg.Host != "" && cfg.User != "" {
 			plat := strings.ToLower(strings.TrimSpace(cfg.PlatformType))
 			if plat == "" {
 				if cached := s.hostMgr.GetCachedHostInfo(); cached != nil && cached.Connected {
 					plat = strings.ToLower(strings.TrimSpace(cached.PlatformID))
 				}
 			}
-			if plat == "routeros" {
+			if plat == "routeros" && cfg.Port != 22 {
 				portVal := cfg.Port
 				if portVal <= 0 {
 					portVal = 80
@@ -394,8 +387,8 @@ func (s *Server) handleHostConfig(w http.ResponseWriter, r *http.Request) {
 
 					"preserve_host_dhcp": cfg.PreserveHostDHCP,
 				})
-			} else if plat != "" && plat != "auto" && s.rosMgr != nil && s.rosMgr.IsConfigured() {
-				// Switching explicitly to another platform (iKuai/OpenWrt/Linux/fnOS/PVE) clears stale ros-config.json
+			} else if plat != "" && plat != "auto" && plat != "routeros" && s.rosMgr != nil && s.rosMgr.IsConfigured() {
+				// Switching explicitly to another platform (iKuai/OpenWrt/Linux/fnOS/PVE — including port 22 SSH) clears stale ros-config.json
 				_ = s.rosMgr.ClearConfig()
 			}
 		}
@@ -411,8 +404,8 @@ func (s *Server) handleHostTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var cfg host.HostConfig
-	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &cfg, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	restoreHostMaskedSecrets(&cfg, s.hostMgr.GetConfig())
@@ -441,7 +434,10 @@ func (s *Server) handleHostFirewallApply(w http.ResponseWriter, r *http.Request)
 		ConfirmMode       string `json:"confirm_mode"`
 		TTLSeconds        int    `json:"ttl_seconds"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	prevIRJSON := s.snapshotCurrentIRJSON()
 	if req.Mode == "" {
 		req.Mode = "permissive"
@@ -516,7 +512,10 @@ func (s *Server) handleROSApply(w http.ResponseWriter, r *http.Request) {
 		ConfirmMode string `json:"confirm_mode"`
 		TTLSeconds  int    `json:"ttl_seconds"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	prevIRJSON := s.snapshotCurrentIRJSON()
 
 	if s.hostMgr != nil && strings.TrimSpace(s.hostMgr.GetConfig().Host) != "" && s.rosMgr != nil {
@@ -565,7 +564,10 @@ func (s *Server) handleROSCleanAndReapply(w http.ResponseWriter, r *http.Request
 		ConfirmMode string `json:"confirm_mode"`
 		TTLSeconds  int    `json:"ttl_seconds"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	prevIRJSON := s.snapshotCurrentIRJSON()
 	// 1. 本端核心安全基线与双核规则自愈 (原按钮 2 核心功能全量合并入总线)
 	var localRemediations []string
@@ -725,7 +727,10 @@ func (s *Server) handleROSIpv6Setup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		WanInterface string `json:"wan_interface"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	res, err := s.rosMgr.SetupIPv6DualStack(req.WanInterface)
 	if err != nil {
 		sendJSON(w, map[string]any{"error": err.Error()})
@@ -740,8 +745,8 @@ func (s *Server) handleROSConfig(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, maskROSConfigResponse(s.rosMgr.GetConfig()))
 	case http.MethodPost, http.MethodPut:
 		var cfg map[string]string
-		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &cfg, false); err != nil {
+			writeDecodeJSONError(w, err)
 			return
 		}
 		if schema.IsMaskedSecret(cfg["password"]) {
@@ -961,8 +966,8 @@ func (s *Server) handleDeviceAlias(w http.ResponseWriter, r *http.Request) {
 		MAC  string `json:"mac"`
 		Name string `json:"name"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	if err := s.devMgr.SetAlias(req.IP, req.MAC, req.Name); err != nil {
@@ -1069,8 +1074,8 @@ func (s *Server) handleDeviceToggle(w http.ResponseWriter, r *http.Request) {
 		Mode      string `json:"mode,omitempty"`       // "proxy" | "media" | "direct" | "node"
 		BoundNode string `json:"bound_node,omitempty"` // specific proxy group / node when mode == "node"
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	if s.devMgr == nil {
@@ -1138,8 +1143,8 @@ func (s *Server) handleDeviceBatch(w http.ResponseWriter, r *http.Request) {
 		IPs           []string `json:"ips,omitempty"`
 		PreserveMedia bool     `json:"preserve_media,omitempty"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	if s.devMgr == nil {
@@ -1243,7 +1248,10 @@ func (s *Server) handleIkuaiSync(w http.ResponseWriter, r *http.Request) {
 		TTLSeconds  int    `json:"ttl_seconds"`
 	}
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
+			sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+			return
+		}
 	}
 	prevIRJSON := s.snapshotCurrentIRJSON()
 	logs, err := s.hostMgr.SyncHostBypass()
@@ -1270,7 +1278,10 @@ func (s *Server) handleHostBypassRemove(w http.ResponseWriter, r *http.Request) 
 		BackupDNS string `json:"backup_dns"`
 		TargetIP  string `json:"target_ip"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	platID, hostCfg, _ := s.resolveActiveHostPlatform()
 	rosConfigured := s.rosMgr != nil && strings.TrimSpace(s.rosMgr.GetConfig()["host"]) != ""
 	if platID == "routeros" || (platID != "ikuai" && platID != "openwrt" && !host.IsGenericRouterPlatform(platID) && rosConfigured) {
@@ -1339,25 +1350,10 @@ func (s *Server) handleIkuaiDockerParams(w http.ResponseWriter, r *http.Request)
 		cubexIP = s.rosMgr.GetOutboundIP()
 	}
 	if cubexIP == "" {
-		conn, err := net.Dial("udp", "8.8.8.8:80")
-		if err == nil {
-			if localAddr, ok := conn.LocalAddr().(*net.UDPAddr); ok {
-				cubexIP = localAddr.IP.String()
-			}
-			conn.Close()
-		}
-	}
-	if hostIP == "" && cubexIP != "" {
-		parts := strings.Split(cubexIP, ".")
-		if len(parts) == 4 {
-			hostIP = parts[0] + "." + parts[1] + "." + parts[2] + ".1"
-		}
+		cubexIP = detectOutboundIP()
 	}
 	if hostIP == "" {
 		hostIP = detectDefaultGateway()
-	}
-	if cubexIP == "" {
-		cubexIP = detectOutboundIP()
 	}
 	image := "fyasshole/cubex:latest"
 	imageFallback := "ghcr.io/zyeyefyass/cubex:latest"
@@ -1525,7 +1521,10 @@ func (s *Server) handleOpenWrtApply(w http.ResponseWriter, r *http.Request) {
 		TTLSeconds  int    `json:"ttl_seconds"`
 	}
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
+			sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+			return
+		}
 	}
 	prevIRJSON := s.snapshotCurrentIRJSON()
 	hostIP := ""
@@ -1645,8 +1644,8 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 	// 2. 爱快 iKuai
 	ikuaiTargetIP := ""
 	port := 443
-	user := "admin"
-	pass := "admin"
+	user := ""
+	pass := ""
 	if s.hostMgr != nil {
 		hostCfg := s.hostMgr.GetConfig()
 		if hostCfg.PlatformType == "ikuai" && hostCfg.Host != "" {
@@ -1658,6 +1657,12 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 	}
 	if ikuaiTargetIP == "" {
 		ikuaiTargetIP = strings.TrimSpace(os.Getenv("IKUAI_HOST"))
+		if user == "" {
+			user = strings.TrimSpace(os.Getenv("IKUAI_USER"))
+		}
+		if pass == "" {
+			pass = strings.TrimSpace(os.Getenv("IKUAI_PASS"))
+		}
 	}
 	ikuaiItem := TriadItem{
 		Name:     "爱快 iKuai 4.0/3.x",
@@ -1684,8 +1689,8 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 	// 3. iStoreOS / OpenWrt
 	owrtTargetIP := ""
 	owrtPort := 22
-	owrtUser := "root"
-	owrtPass := "password"
+	owrtUser := ""
+	owrtPass := ""
 	if s.hostMgr != nil {
 		hostCfg := s.hostMgr.GetConfig()
 		if hostCfg.PlatformType == "openwrt" && hostCfg.Host != "" {
@@ -1697,6 +1702,12 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 	}
 	if owrtTargetIP == "" {
 		owrtTargetIP = strings.TrimSpace(os.Getenv("OPENWRT_HOST"))
+		if owrtUser == "" {
+			owrtUser = strings.TrimSpace(os.Getenv("OPENWRT_USER"))
+		}
+		if owrtPass == "" {
+			owrtPass = strings.TrimSpace(os.Getenv("OPENWRT_PASS"))
+		}
 	}
 	openwrtItem := TriadItem{
 		Name:     "iStoreOS / OpenWrt",
@@ -1720,10 +1731,28 @@ func (s *Server) handleHostTriadMatrix(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	nodes["openwrt"] = openwrtItem
+	activePlat, _, _ := s.resolveActiveHostPlatform()
 	allGood := rosItem.Online && rosItem.FakeIPRoute
 	summary := "软路由协同策略路由状态正常，198.18.0.0/15 回指生效"
-	if !rosItem.Online {
-		summary = "主路由策略状态异常，请检查物理 ROS 联通性"
+	switch activePlat {
+	case "ikuai":
+		allGood = ikuaiItem.Online && ikuaiItem.FakeIPRoute
+		if allGood {
+			summary = "爱快 iKuai 策略回指状态正常，198.18.0.0/15 回指生效"
+		} else {
+			summary = "爱快 iKuai 策略回指待检查或主机不可达"
+		}
+	case "openwrt":
+		allGood = openwrtItem.Online && openwrtItem.FakeIPRoute
+		if allGood {
+			summary = "OpenWrt / iStoreOS 策略回指状态正常，198.18.0.0/15 回指生效"
+		} else {
+			summary = "OpenWrt / iStoreOS 策略回指待检查或主机不可达"
+		}
+	default:
+		if !rosItem.Online {
+			summary = "主路由策略状态异常，请检查物理 ROS 联通性"
+		}
 	}
 	if unifiMode {
 		unifiItem := TriadItem{
@@ -1758,8 +1787,8 @@ func (s *Server) handleHostTriadHeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var logs []string
-	// 1. Heal RouterOS
-	if s.rosMgr != nil {
+	// 1. Heal RouterOS (only when RouterOS patrol is active; skip in iKuai/OpenWrt/UniFi mode)
+	if s.shouldRunROSPatrol() && s.rosMgr != nil {
 		res, err := s.rosMgr.ApplyRouting("")
 		if err == nil && res != nil {
 			logs = append(logs, "✓ RouterOS table cubex 策略路由与 198.18.0.0/15 回指已刷新")

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
@@ -26,11 +25,13 @@ func (s *Server) handleHADrain(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Mode string `json:"mode"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	if req.Mode == "maintenance" {
 		s.isMaintenance.Store(true)
 		if s.rosMgr != nil {
@@ -159,11 +160,13 @@ func (s *Server) handleUpstreamUpgrade(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		ProviderID string `json:"provider_id"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	if req.ProviderID == "" {
 		sendJSON(w, map[string]any{"ok": false, "error": "provider_id required"})
 		return

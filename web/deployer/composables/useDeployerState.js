@@ -515,7 +515,18 @@ export function useDeployerState() {
     for (const evtName of ['phase', 'step', 'log', 'progress', 'verify', 'done', 'error']) {
       es.addEventListener(evtName, handleEvent)
     }
+    let sseErrorCount = 0
+    const MAX_SSE_RETRIES = 5
+    es.onopen = () => {
+      sseErrorCount = 0
+    }
     es.onerror = () => {
+      sseErrorCount += 1
+      const status = String(activeJob.value?.status || '').toLowerCase()
+      if (sseErrorCount >= MAX_SSE_RETRIES || !isBackendOnline.value || ['completed', 'failed', 'rolled_back', 'cancelled'].includes(status)) {
+        closeJobStream()
+        return
+      }
       refreshCurrentJob()
     }
   }

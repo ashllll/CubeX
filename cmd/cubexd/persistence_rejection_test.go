@@ -54,3 +54,56 @@ func TestRejectedSaveDoesNotScheduleReload(t *testing.T) {
 		t.Fatalf("failed save reached engine switch: %s", rec.Body.String())
 	}
 }
+
+func TestBackupImport_3MiBAcceptedAndOversizedReturns413(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CUBEX_STORE_DIR", root)
+	s := &Server{backupMgr: backup.NewManager(root)}
+
+	// 3 MiB JSON payload (> defaultJSONBodyBytes 2 MiB, < 32 MiB backup limit) must NOT be rejected with 413.
+	pad3M := strings.Repeat("a", 3<<20)
+	body3M := `{"note":"` + pad3M + `","ir":{}}`
+	rec3M := httptest.NewRecorder()
+	s.handleBackupImport(rec3M, httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/import", strings.NewReader(body3M)))
+	if rec3M.Code == http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 3 MiB backup import not to be rejected with 413, got 413: %s", rec3M.Body.String())
+	}
+
+	// Oversized (>32 MiB) payload must return HTTP 413 Request Entity Too Large.
+	pad33M := strings.Repeat("b", (32<<20)+1024)
+	body33M := `{"note":"` + pad33M + `"}`
+	rec33M := httptest.NewRecorder()
+	s.handleBackupImport(rec33M, httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/import", strings.NewReader(body33M)))
+	if rec33M.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected >32 MiB backup import to return 413, got %d: %s", rec33M.Code, rec33M.Body.String())
+	}
+}
+
+func TestDecodeJSONBody_Returns413OnMaxBytes(t *testing.T) {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"x":"`+strings.Repeat("z", 128)+`"}`))
+	var dst map[string]any
+	err := decodeJSONBody(rec, req, 32, &dst, false)
+	if !isMaxBytesErr(err) {
+		t.Fatalf("expected MaxBytesError, got %v", err)
+	}
+	writeDecodeJSONError(rec, err)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestConfigFakeIPFilter_OversizedReturns413(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CUBEX_STORE_DIR", root)
+	mgr := engine.NewManager(root, schema.NewDefaultIR())
+	mgr.Stop()
+	s := &Server{engMgr: mgr}
+
+	big := `{"custom_domains":["` + strings.Repeat("a", (1<<20)+1024) + `.example.com"]}`
+	rec := httptest.NewRecorder()
+	s.handleConfigFakeIPFilter(rec, httptest.NewRequest(http.MethodPost, "/api/v1/config/fake-ip-filter", strings.NewReader(big)))
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected >1 MiB fake-ip-filter POST to return 413, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

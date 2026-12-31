@@ -306,7 +306,7 @@ func (a *ikuaiLinkAdapter) Probe(ctx context.Context, req HostLinkRequest, deps 
 				"kernel":              stat.Version,
 				"hostname":            stat.SysName,
 				"uptime":              stat.Uptime,
-				"cpu_cores":           4,
+				"cpu_cores":           0,
 				"cpu_load":            stat.CPULoad,
 				"memory_used":         stat.MemoryUsed,
 				"memory_total":        stat.MemoryTot,
@@ -322,7 +322,7 @@ func (a *ikuaiLinkAdapter) Probe(ctx context.Context, req HostLinkRequest, deps 
 				Uptime:             stat.Uptime,
 				IPForward:          true,
 				FirewallConfigured: true,
-				CPUCores:           4,
+				CPUCores:           0,
 				CPULoad:            stat.CPULoad,
 				MemoryUsed:         stat.MemoryUsed,
 				MemoryTotal:        stat.MemoryTot,
@@ -534,10 +534,13 @@ func (a *openwrtLinkAdapter) Apply(ctx context.Context, req HostLinkRequest, dep
 		return nil, fmt.Errorf("OpenWrt 一键自愈与加固失败: %w", err)
 	}
 	fwLogs, fwErr := client.ApplyFirewall()
-	if fwErr == nil {
-		logs = append(logs, fwLogs...)
-	} else {
-		logs = append(logs, fmt.Sprintf("[OPENWRT] ⚠️ 防火墙规则附加警告: %v", fwErr))
+	logs = append(logs, fwLogs...)
+	if fwErr != nil {
+		logs = append(logs, fmt.Sprintf("[OPENWRT] ⚠️ 防火墙规则附加失败: %v", fwErr))
+		return &FirewallResult{
+			Success: false,
+			Logs:    append([]string{"[OPENWRT] 成功连接 OpenWrt 主路由", fmt.Sprintf("[OPENWRT] 探测到 CubeX 宿主直连 IP 为: %s", req.CubexIP)}, logs...),
+		}, fmt.Errorf("OpenWrt 防火墙规则应用失败: %w", fwErr)
 	}
 	return &FirewallResult{
 		Success: true,
@@ -556,8 +559,11 @@ func (a *openwrtLinkAdapter) Sync(ctx context.Context, req HostLinkRequest, deps
 	}
 	logs, err := client.ApplyBypass(req.CubexIP)
 	if err == nil {
-		fwLogs, _ := client.ApplyFirewall()
+		fwLogs, fwErr := client.ApplyFirewall()
 		logs = append(logs, fwLogs...)
+		if fwErr != nil {
+			err = fmt.Errorf("OpenWrt 防火墙同步失败: %w", fwErr)
+		}
 	}
 	return logs, err
 }
@@ -632,16 +638,18 @@ func (a *openwrtLinkAdapter) OpenWrtApply(ctx context.Context, req HostLinkReque
 	client := a.newClient(cfg, cfg.Port)
 	bypassLogs, err1 := client.ApplyBypass(req.CubexIP)
 	fwLogs, err2 := client.ApplyFirewall()
-	ipv6Logs, _ := client.ApplyIPv6Hardening()
+	ipv6Logs, err3 := client.ApplyIPv6Hardening()
 	allLogs := append([]string{}, bypassLogs...)
 	allLogs = append(allLogs, fwLogs...)
 	allLogs = append(allLogs, ipv6Logs...)
-	success := err1 == nil && err2 == nil
+	success := err1 == nil && err2 == nil && err3 == nil
 	errMsg := ""
 	if err1 != nil {
 		errMsg = err1.Error()
 	} else if err2 != nil {
 		errMsg = err2.Error()
+	} else if err3 != nil {
+		errMsg = err3.Error()
 	}
 	return &OpenWrtApplyResult{Success: success, Logs: allLogs, Error: errMsg, CubexIP: req.CubexIP}, nil
 }

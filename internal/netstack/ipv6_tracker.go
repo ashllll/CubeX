@@ -111,12 +111,7 @@ func (t *ipv6PrefixTracker) scheduleLocked() {
 		t.debounceTimer = time.AfterFunc(t.debounceDelay, t.fireDebouncedEvent)
 		return
 	}
-	if !t.debounceTimer.Stop() {
-		select {
-		case <-t.debounceTimer.C:
-		default:
-		}
-	}
+	t.debounceTimer.Stop()
 	t.debounceTimer.Reset(t.debounceDelay)
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/netenv"
 	"github.com/zyeyefyass/CubeX/internal/netutil"
@@ -286,7 +287,7 @@ func (s *Server) handleTelemetryTraffic(w http.ResponseWriter, r *http.Request) 
 					UploadTotal   int64      `json:"uploadTotal"`
 					Connections   []struct{} `json:"connections"`
 				}
-				if json.NewDecoder(resp.Body).Decode(&connResp) == nil {
+				if json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&connResp) == nil {
 					connCount = len(connResp.Connections)
 					downloadTotal = connResp.DownloadTotal
 					uploadTotal = connResp.UploadTotal
@@ -323,7 +324,8 @@ func (s *Server) handleTelemetryTraffic(w http.ResponseWriter, r *http.Request) 
 func (s *Server) startTrafficCollector() {
 	var samplerOnce sync.Once
 	streamTransport := &http.Transport{
-		DisableKeepAlives: true,
+		DisableKeepAlives:     true,
+		ResponseHeaderTimeout: 10 * time.Second,
 	}
 	streamClient := &http.Client{
 		Transport: streamTransport,
@@ -433,7 +435,7 @@ func (s *Server) startTrafficCollector() {
 										UploadTotal   int64                    `json:"uploadTotal"`
 										Connections   []traffic.ConnectionMeta `json:"connections"`
 									}
-									if json.NewDecoder(r.Body).Decode(&cr) == nil {
+									if json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&cr) == nil {
 										s.recordTrafficSample(cr.UploadTotal, cr.DownloadTotal)
 										s.liveConnCount.Store(int32(len(cr.Connections)))
 										if s.monthlyLedger != nil && len(cr.Connections) > 0 {
@@ -521,13 +523,7 @@ func (s *Server) startConntrackSweeper() {
 		if s.shouldRunROSPatrol() {
 			targetIP := s.rosMgr.GetOutboundIP()
 			if targetIP == "" {
-				conn, err := net.Dial("udp", "8.8.8.8:80")
-				if err == nil {
-					if localAddr, ok := conn.LocalAddr().(*net.UDPAddr); ok {
-						targetIP = localAddr.IP.String()
-					}
-					conn.Close()
-				}
+				targetIP = detectOutboundIP()
 			}
 			if targetIP != "" {
 				if restored := s.rosMgr.EnsureFakeIPRoute(targetIP); restored {
@@ -558,13 +554,7 @@ func (s *Server) startConntrackSweeper() {
 			if s.shouldRunROSPatrol() {
 				targetIP := s.rosMgr.GetOutboundIP()
 				if targetIP == "" {
-					conn, err := net.Dial("udp", "8.8.8.8:80")
-					if err == nil {
-						if localAddr, ok := conn.LocalAddr().(*net.UDPAddr); ok {
-							targetIP = localAddr.IP.String()
-						}
-						conn.Close()
-					}
+					targetIP = detectOutboundIP()
 				}
 				if targetIP != "" {
 					// 1. Route guard every 30s: ensure route exists
@@ -1037,7 +1027,7 @@ func (s *Server) GetTelemetry() (map[string]any, error) {
 					UploadTotal   int64      `json:"uploadTotal"`
 					Connections   []struct{} `json:"connections"`
 				}
-				if json.NewDecoder(resp.Body).Decode(&connResp) == nil {
+				if json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&connResp) == nil {
 					connCount = len(connResp.Connections)
 					downloadTotal = connResp.DownloadTotal
 					uploadTotal = connResp.UploadTotal
@@ -1176,27 +1166,62 @@ func (s *Server) handleSubQualityMatrix(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleFullHealthAudit(w http.ResponseWriter, r *http.Request) {
 	activeEngine := s.engMgr.GetActiveEngine()
+	coreReady := s.engMgr.IsCoreReady()
+	faultStatus := s.engMgr.GetEngineFaultStatus()
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 	rssMB := float64(m.Alloc) / 1024 / 1024
 	ir := s.engMgr.GetIR()
-	totalProxies := len(ir.Proxies)
-	totalSubs := len(ir.Subscriptions)
+	totalProxies := 0
+	totalSubs := 0
+	if ir != nil {
+		totalProxies = len(ir.Proxies)
+		totalSubs = len(ir.Subscriptions)
+	}
+	score := 100
 	var checks []map[string]any
+	coreStatus := "PASS"
+	coreDesc := fmt.Sprintf("当前活跃: %s, 堆内存: %.2f MB, 协程数: %d", activeEngine, rssMB, runtime.NumGoroutine())
+	if !coreReady || faultStatus.CircuitBroken {
+		coreStatus = "FAIL"
+		score -= 40
+		coreDesc = fmt.Sprintf("核心未就绪或熔断 (活跃: %s, ready=%v, circuit_broken=%v)", activeEngine, coreReady, faultStatus.CircuitBroken)
+	}
 	checks = append(checks, map[string]any{
 		"name":   "双核守护与活跃引擎",
-		"status": "PASS",
-		"desc":   fmt.Sprintf("当前活跃: %s, 堆内存: %.2f MB, 协程数: %d", activeEngine, rssMB, runtime.NumGoroutine()),
+		"status": coreStatus,
+		"desc":   coreDesc,
 	})
+	secReport := security.RunSecurityAudit(ir)
+	dnsStatus := "PASS"
+	dnsDesc := fmt.Sprintf("安全防泄露评分 %d/100", secReport.TotalScore)
+	if secReport.TotalScore < 70 {
+		dnsStatus = "FAIL"
+		score -= 25
+	} else if secReport.TotalScore < 100 {
+		dnsStatus = "WARN"
+		score -= 10
+	}
 	checks = append(checks, map[string]any{
 		"name":   "DNS 零泄露与安全解析",
-		"status": "PASS",
-		"desc":   "严格阻断未决明文泄漏，启用 SERVFAIL 保护与 Fake-IP 纯净调度",
+		"status": dnsStatus,
+		"desc":   dnsDesc,
 	})
+	routeStatus := "PASS"
+	routeDesc := "未启用外部主路由联动，仅本地网关/旁路运行"
+	if s.shouldRunROSPatrol() && s.rosMgr != nil {
+		if rep, err := s.rosMgr.InspectRouting(); err == nil && rep != nil && rep.AllOK {
+			routeDesc = "RouterOS 策略路由与 198.18.0.0/15 回指校验通过"
+		} else {
+			routeStatus = "WARN"
+			score -= 15
+			routeDesc = "RouterOS 策略路由待巡检或回指未完全就绪"
+		}
+	}
 	checks = append(checks, map[string]any{
 		"name":   "宿主策略路由 198.18 / table cubex",
-		"status": "PASS",
-		"desc":   "动态回指路由 198.18.0.0/15 与 FastTrack 旁路规则正常生效",
+		"status": routeStatus,
+		"desc":   routeDesc,
 	})
 	onlineCount := 0
 	s.delayCacheMu.RLock()
@@ -1206,17 +1231,37 @@ func (s *Server) handleFullHealthAudit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.delayCacheMu.RUnlock()
+	slaStatus := "PASS"
+	if totalProxies == 0 {
+		slaStatus = "WARN"
+		score -= 10
+	} else if onlineCount == 0 {
+		slaStatus = "FAIL"
+		score -= 25
+	}
 	checks = append(checks, map[string]any{
 		"name":   "节点 SLA 与多维质量矩阵",
-		"status": "PASS",
+		"status": slaStatus,
 		"desc":   fmt.Sprintf("托管节点 %d 个，在线低延迟节点 %d 个，订阅源 %d 个", totalProxies, onlineCount, totalSubs),
 	})
+	if score < 0 {
+		score = 0
+	}
+	grade := "A+ 全链路健康"
+	switch {
+	case score < 60:
+		grade = "D 存在严重故障"
+	case score < 80:
+		grade = "C 需要排查"
+	case score < 95:
+		grade = "B 存在告警项"
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"code": 0,
 		"data": map[string]any{
-			"overall_score": 100,
-			"health_grade":  "A+ 全链路健康",
+			"overall_score": score,
+			"health_grade":  grade,
 			"active_engine": activeEngine,
 			"rss_mb":        math.Round(rssMB*100) / 100,
 			"goroutines":    runtime.NumGoroutine(),

@@ -293,6 +293,7 @@ func (m *ConsoleAuthManager) SetPassword(currentPassword, newPassword string) er
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cfg.Enabled && m.cfg.PasswordHash != "" {
+		currentPassword = strings.TrimSpace(currentPassword)
 		if ok, _ := verifyPasswordHash(m.cfg.Salt, currentPassword, m.cfg.PasswordHash); !ok {
 			return fmt.Errorf("当前控制台密码不正确")
 		}
@@ -339,13 +340,19 @@ func (m *ConsoleAuthManager) CreateSession() (string, error) {
 			delete(m.sessions, k)
 		}
 	}
-	if len(m.sessions) >= maxActiveSessions {
-		for k := range m.sessions {
-			delete(m.sessions, k)
-			if len(m.sessions) < maxActiveSessions {
-				break
+	for len(m.sessions) >= maxActiveSessions {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, exp := range m.sessions {
+			if oldestKey == "" || exp.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = exp
 			}
 		}
+		if oldestKey == "" {
+			break
+		}
+		delete(m.sessions, oldestKey)
 	}
 	m.sessions[token] = now.Add(sessionTTL)
 	_ = m.saveSessionsLocked()
@@ -501,8 +508,8 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, defaultSmallJSONBodyBytes, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	if !s.authMgr.VerifyPasswordAndUpgrade(req.Password) {
@@ -573,8 +580,8 @@ func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 		CurrentPassword string `json:"current_password"`
 		NewPassword     string `json:"new_password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, defaultSmallJSONBodyBytes, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	if err := s.authMgr.SetPassword(req.CurrentPassword, req.NewPassword); err != nil {

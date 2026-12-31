@@ -247,7 +247,7 @@ NFT_EOF
         sed -i '/^# BEGIN CUBEX$/,/^# END CUBEX$/d' /etc/rc.local 2>/dev/null || true
         sed -i '/macvlan-shim/d' /etc/rc.local 2>/dev/null || true
         sed -i '/cubex.*ip route/d' /etc/rc.local 2>/dev/null || true
-        RC_TMP="/tmp/rc.local.cubex.$$"
+        RC_TMP=$(mktemp "${TMPDIR:-/tmp}/rc.local.cubex.XXXXXX") || exit 1
         grep -v '^exit 0$' /etc/rc.local > "$RC_TMP" 2>/dev/null || true
         cat << RCEOF >> "$RC_TMP"
 # BEGIN CUBEX

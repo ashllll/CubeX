@@ -972,11 +972,30 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 						if pwd, ok := pluginOpts["password"].(string); ok {
 							stlsMap["password"] = pwd
 						}
-						if ver, ok := pluginOpts["version"].(int); ok {
-							stlsMap["version"] = ver
-						} else {
-							stlsMap["version"] = 3
+						ver := 3
+						switch v := pluginOpts["version"].(type) {
+						case int:
+							if v > 0 {
+								ver = v
+							}
+						case int64:
+							if v > 0 {
+								ver = int(v)
+							}
+						case uint64:
+							if v > 0 {
+								ver = int(v)
+							}
+						case float64:
+							if v > 0 {
+								ver = int(v)
+							}
+						case string:
+							if parsed, pErr := strconv.Atoi(strings.TrimSpace(v)); pErr == nil && parsed > 0 {
+								ver = parsed
+							}
 						}
+						stlsMap["version"] = ver
 						stlsHost := p.Server
 						if h, ok := pluginOpts["host"].(string); ok && h != "" {
 							stlsHost = h
@@ -2192,6 +2211,17 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		routeRules = append(routeRules, map[string]any{
 			"domain_suffix": []string{"github.com", "githubusercontent.com", "docker.com", "docker.io", "ghcr.io"},
 			"outbound":      "GitHub & Docker",
+		})
+	}
+	if isGroupEnabled("Steam 游戏") {
+		routeRules = append(routeRules, map[string]any{
+			"domain_suffix": []string{
+				"xbox.com", "xboxlive.com", "xboxservices.com", "xboxab.com",
+				"mojang.com", "minecraft.net", "minecraftservices.com",
+				"bethesda.net", "bethesdagamestudios.com",
+				"ubisoft.com", "ubi.com", "uplay.com", "ubisoftconnect.com",
+			},
+			"outbound": "Steam 游戏",
 		})
 	}
 	if isGroupEnabled("Microsoft") {

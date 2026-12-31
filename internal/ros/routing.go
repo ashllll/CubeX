@@ -1579,9 +1579,10 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 			if host == targetIP && strings.Contains(comment, "CubeX") {
 				typ, _ := nw["type"].(string)
 				port, _ := nw["port"].(string)
-				if wantHTTPGet && typ == "http-get" && (port == "2026" || port == "2026/tcp") {
+				ctrlPortStr := strconv.Itoa(m.controlPort())
+				if wantHTTPGet && typ == "http-get" && (port == ctrlPortStr || port == ctrlPortStr+"/tcp") {
 					hasValidNetwatch = true
-				} else if !wantHTTPGet && typ == "tcp-conn" && (port == "2026" || port == "2026/tcp") {
+				} else if !wantHTTPGet && typ == "tcp-conn" && (port == ctrlPortStr || port == ctrlPortStr+"/tcp") {
 					hasValidNetwatch = true
 				} else if id != "" {
 					_ = m.DeleteROS("/tool/netwatch/" + id)
@@ -1593,21 +1594,22 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 			}
 		}
 	}
-	upScript := BuildNetwatchUpScriptWithOptions(targetIP, 2026, m.ShouldPreserveHostDHCP())
-	downScript := BuildNetwatchDownScriptWithOptions(targetIP, 2026, "223.5.5.5,119.29.29.29", 4, m.ShouldPreserveHostDHCP())
+	ctrlPort := m.controlPort()
+	upScript := BuildNetwatchUpScriptWithOptions(targetIP, ctrlPort, m.ShouldPreserveHostDHCP())
+	downScript := BuildNetwatchDownScriptWithOptions(targetIP, ctrlPort, "223.5.5.5,119.29.29.29", 4, m.ShouldPreserveHostDHCP())
 	if !hasValidNetwatch {
-		nwPayload, usedHTTPGet := BuildNetwatchPayload(targetIP, 2026, rosVer, downScript, upScript)
+		nwPayload, usedHTTPGet := BuildNetwatchPayload(targetIP, ctrlPort, rosVer, downScript, upScript)
 		if _, err := m.PutROS("/tool/netwatch", nwPayload); err == nil {
 			if usedHTTPGet {
-				res.Actions = append(res.Actions, fmt.Sprintf("已注入 Netwatch HTTP-GET 端到端真活性哨兵 (3s/1.5s 直探 %s:2026/api/v1/health/dataplane + health.cubex.local 合成 DNS 防假活)", targetIP))
+				res.Actions = append(res.Actions, fmt.Sprintf("已注入 Netwatch HTTP-GET 端到端真活性哨兵 (3s/1.5s 直探 %s:%d/api/v1/health/dataplane + health.cubex.local 合成 DNS 防假活)", targetIP, ctrlPort))
 			} else {
-				res.Actions = append(res.Actions, fmt.Sprintf("检测到 ROS %s (<7.4)，已自动降级为兼容 TCP+合成哨兵探针 (%s:2026)", rosVer, targetIP))
+				res.Actions = append(res.Actions, fmt.Sprintf("检测到 ROS %s (<7.4)，已自动降级为兼容 TCP+合成哨兵探针 (%s:%d)", rosVer, targetIP, ctrlPort))
 			}
 		} else if usedHTTPGet {
 			// Legacy ROS v7.1-7.3 rejected http-get parameters: gracefully fall back to tcp-conn + synthetic script
-			fallbackPayload, _ := BuildNetwatchPayload(targetIP, 2026, "7.1", downScript, upScript)
+			fallbackPayload, _ := BuildNetwatchPayload(targetIP, ctrlPort, "7.1", downScript, upScript)
 			if _, fbErr := m.PutROS("/tool/netwatch", fallbackPayload); fbErr == nil {
-				res.Actions = append(res.Actions, fmt.Sprintf("当前 ROS 版本不支持 http-get Netwatch，已自动兼容回退为 TCP+合成探针 (%s:2026)", targetIP))
+				res.Actions = append(res.Actions, fmt.Sprintf("当前 ROS 版本不支持 http-get Netwatch，已自动兼容回退为 TCP+合成探针 (%s:%d)", targetIP, ctrlPort))
 			}
 		}
 	} else {
@@ -1631,7 +1633,7 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 				}
 			}
 		}
-		res.Actions = append(res.Actions, fmt.Sprintf("Netwatch 端到端合成 DNS 哨兵已就绪 (%s:2026 · /api/v1/health/dataplane + health.cubex.local)", targetIP))
+		res.Actions = append(res.Actions, fmt.Sprintf("Netwatch 端到端合成 DNS 哨兵已就绪 (%s:%d · /api/v1/health/dataplane + health.cubex.local)", targetIP, ctrlPort))
 	}
 	// 7. Clean up Stale Non-FIB Tables & Inactive NAT rules
 	for _, n := range existingNats {
@@ -2382,9 +2384,10 @@ func (m *routingModule) GenerateWinBoxScript(targetIP string) string {
 	sb.WriteString("/ipv6 firewall filter add chain=forward protocol=tcp dst-port=853 action=reject reject-with=tcp-reset comment=\"CubeX Block Rogue IPv6 DoT 853\"\n\n")
 	sb.WriteString("# 11. 注入 Netwatch 端到端合成 DNS 真活性哨兵 (ROS v7.4+ 优先 http-get 直探 /api/v1/health/dataplane，旧版自动回退)\n")
 	sb.WriteString("/tool/netwatch remove [find comment~\"CubeX\"]\n")
-	downScriptEsc := escapeROSQuotedString(BuildNetwatchDownScriptWithOptions(targetIP, 2026, "223.5.5.5,119.29.29.29", 4, m.ShouldPreserveHostDHCP()))
-	upScriptEsc := escapeROSQuotedString(BuildNetwatchUpScriptWithOptions(targetIP, 2026, m.ShouldPreserveHostDHCP()))
-	sb.WriteString(fmt.Sprintf(":do { /tool/netwatch add host=%s port=2026 type=http-get http-status-min=200 http-status-max=299 interval=3s timeout=1500ms comment=\"CubeX-HA-Failover\" down-script=\"%s\" up-script=\"%s\" } on-error={ /tool/netwatch add host=%s port=2026 type=tcp-conn interval=2s timeout=1s comment=\"CubeX-HA-Failover\" down-script=\"%s\" up-script=\"%s\" }\n\n", targetIP, downScriptEsc, upScriptEsc, targetIP, downScriptEsc, upScriptEsc))
+	ctrlPort := m.controlPort()
+	downScriptEsc := escapeROSQuotedString(BuildNetwatchDownScriptWithOptions(targetIP, ctrlPort, "223.5.5.5,119.29.29.29", 4, m.ShouldPreserveHostDHCP()))
+	upScriptEsc := escapeROSQuotedString(BuildNetwatchUpScriptWithOptions(targetIP, ctrlPort, m.ShouldPreserveHostDHCP()))
+	sb.WriteString(fmt.Sprintf(":do { /tool/netwatch add host=%s port=%d type=http-get http-status-min=200 http-status-max=299 interval=3s timeout=1500ms comment=\"CubeX-HA-Failover\" down-script=\"%s\" up-script=\"%s\" } on-error={ /tool/netwatch add host=%s port=%d type=tcp-conn interval=2s timeout=1s comment=\"CubeX-HA-Failover\" down-script=\"%s\" up-script=\"%s\" }\n\n", targetIP, ctrlPort, downScriptEsc, upScriptEsc, targetIP, ctrlPort, downScriptEsc, upScriptEsc))
 	sb.WriteString(":put \"==========================================================\"\n")
 	sb.WriteString(":put \"✅ CubeX RouterOS 防火墙与策略路由已全自动配置完毕！\"\n")
 	sb.WriteString(":put \"==========================================================\"\n")

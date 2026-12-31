@@ -261,13 +261,15 @@ func (m *Manager) reapDrainingSlot(targetSlot string) {
 		m.flushConnectionsDirect(dr.clashURL, dr.clashSecret, 200*time.Millisecond)
 	}
 	stopSpecificProcess(dr.proc, dr.done, dr.binName, HotSwitchGracePeriod)
-	m.mbbMu.Lock()
-	curActiveTun := m.activeTunIface
-	m.mbbMu.Unlock()
-	if runtime.GOOS == "linux" && dr.tunIface != "" && dr.tunIface != curActiveTun {
+	if runtime.GOOS == "linux" && dr.tunIface != "" {
 		conntrackExecMu.Lock()
-		_ = exec.Command(ipBin(), "route", "del", dr.poolCIDR, "dev", dr.tunIface).Run()
-		_ = exec.Command(ipBin(), "link", "del", dr.tunIface).Run()
+		m.mbbMu.Lock()
+		curActiveTun := m.activeTunIface
+		m.mbbMu.Unlock()
+		if dr.tunIface != curActiveTun {
+			_ = exec.Command(ipBin(), "route", "del", dr.poolCIDR, "dev", dr.tunIface).Run()
+			_ = exec.Command(ipBin(), "link", "del", dr.tunIface).Run()
+		}
 		conntrackExecMu.Unlock()
 	}
 	if len(dr.ports) > 0 {
@@ -831,16 +833,18 @@ func (m *Manager) finishDrainingSlot(gen uint64) {
 		m.flushConnectionsDirect(dr.clashURL, dr.clashSecret, 200*time.Millisecond)
 	}
 	stopSpecificProcess(dr.proc, dr.done, dr.binName, HotSwitchGracePeriod)
-	m.mbbMu.Lock()
-	curActiveTun := m.activeTunIface
-	m.mbbMu.Unlock()
 	if runtime.GOOS == "linux" {
+		// Single lock order across route updates: conntrackExecMu -> m.mbbMu.
 		conntrackExecMu.Lock()
+		m.mbbMu.Lock()
+		curActiveTun := m.activeTunIface
+		stopping := m.stoppingFlag.Load()
+		m.mbbMu.Unlock()
 		if dr.tunIface != "" && dr.tunIface != curActiveTun {
 			_ = exec.Command(ipBin(), "route", "del", dr.poolCIDR, "dev", dr.tunIface).Run()
 			_ = exec.Command(ipBin(), "link", "del", dr.tunIface).Run()
 		}
-		if !m.stoppingFlag.Load() && curActiveTun != "" {
+		if !stopping && curActiveTun != "" {
 			// 旧槽彻底退场后，将完整 198.18.0.0/15 超网归口到当前活跃槽位，配合 parse-pure-ip 兜底长寿命连接
 			_ = exec.Command(ipBin(), "route", "replace", "198.18.0.0/15", "dev", curActiveTun).Run()
 		}

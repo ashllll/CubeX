@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/zyeyefyass/CubeX/internal/config"
+	"github.com/zyeyefyass/CubeX/internal/schema"
 )
 
 // Copilot stores and persists the AI provider configuration used by the settings UI.
@@ -70,6 +71,8 @@ func (c *Copilot) GetConfig() map[string]any {
 }
 
 // SaveConfig updates and persists the AI configuration.
+// Masked secret placeholders are ignored so UI round-trips never corrupt stored keys.
+// Set "clear_api_key": true to explicitly remove the stored API key.
 func (c *Copilot) SaveConfig(v any) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -77,14 +80,22 @@ func (c *Copilot) SaveConfig(v any) error {
 	if err != nil {
 		return err
 	}
-	var incoming CopilotConfig
+	var incoming struct {
+		CopilotConfig
+		ClearAPIKey bool `json:"clear_api_key"`
+	}
 	if err := json.Unmarshal(data, &incoming); err != nil {
 		return err
 	}
 	if incoming.Provider != "" {
 		c.config.Provider = incoming.Provider
 	}
-	if incoming.APIKey != "" && incoming.APIKey != "****" && !strings.Contains(incoming.APIKey, "****") {
+	if incoming.ClearAPIKey {
+		c.config.APIKey = ""
+	} else if trimmedKey := strings.TrimSpace(incoming.APIKey); trimmedKey != "" &&
+		trimmedKey != "****" &&
+		!strings.Contains(trimmedKey, "****") &&
+		!schema.IsMaskedSecret(trimmedKey) {
 		c.config.APIKey = incoming.APIKey
 	}
 	if incoming.Model != "" {
@@ -111,9 +122,11 @@ func (c *Copilot) loadConfig() {
 }
 
 func (c *Copilot) saveConfigLocked() error {
-	_ = os.MkdirAll(filepath.Dir(c.configFile), 0755)
-	data, _ := json.MarshalIndent(c.config, "", "  ")
-	if err := config.WriteFileAtomic(c.configFile, data, 0600); err != nil {
+	data, err := json.MarshalIndent(c.config, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := schema.WriteFileAtomicSecure(c.configFile, data); err != nil {
 		log.Printf("[AI] Failed to save config: %v", err)
 		return err
 	}

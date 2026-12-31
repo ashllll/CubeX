@@ -8,9 +8,9 @@ queries (including synthetic sentinel health.cubex.local -> 127.0.20.26) while
 driving 10 consecutive Mihomo <-> sing-box round-trip hot swaps.
 
 HARD SAFETY REDLINE:
-- Explicitly refuses protected production hosts (10.0.0.7 / 10.0.0.1 / 10.0.0.3 / etc.).
+- Explicitly refuses protected production hosts configured via CUBEX_CHAOS_FORBIDDEN_IPS / CUBEX_CHAOS_FORBIDDEN_TOKENS.
 - Strictly direct domestic networking (ignores HTTP_PROXY / HTTPS_PROXY / ALL_PROXY).
-- Only runs against localhost or isolated testbed targets (e.g. CT 110).
+- Only runs against localhost or isolated testbed targets.
 """
 import argparse
 import http.client
@@ -27,22 +27,22 @@ import urllib.error
 import urllib.request
 
 FORBIDDEN_IPS = {
-    "10.0.0.1",
-    "10.0.0.3",
-    "10.0.0.4",
-    "10.0.0.7",
-    "10.0.0.8",
-    "10.0.0.9",
-    "10.0.0.12",
-    "10.0.0.13",
+    item.strip()
+    for item in os.environ.get("CUBEX_CHAOS_FORBIDDEN_IPS", "").split(",")
+    if item.strip()
 }
+FORBIDDEN_TOKENS = tuple(
+    item.strip().lower()
+    for item in os.environ.get("CUBEX_CHAOS_FORBIDDEN_TOKENS", "").split(",")
+    if item.strip()
+)
 
 
 def assert_safe_target(target_ip: str) -> None:
     ip = (target_ip or "").strip()
     if not ip:
         raise SystemExit("REFUSED: --target-ip is required (no default target allowed).")
-    if ip in FORBIDDEN_IPS or any(tok in ip.lower() for tok in ("ct107", "10.0.0.7", "vm101", "vm103", "vm104")):
+    if ip in FORBIDDEN_IPS or any(tok in ip.lower() for tok in FORBIDDEN_TOKENS):
         raise SystemExit(f"REFUSED: target {ip!r} is a protected production node! Aborting immediately.")
 
 

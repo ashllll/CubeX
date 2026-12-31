@@ -71,8 +71,10 @@ func (m *UserOverrideManager) UpdateSpec(spec UserOverrideSpec) error {
 		ForceGroupRules:    NormalizeForceGroupRules(spec.ForceGroupRules),
 	}
 	m.mu.Lock()
-	m.current = cleaned
-	err := m.saveToDiskLocked()
+	err := m.saveCandidateLocked(cleaned)
+	if err == nil {
+		m.current = cleaned
+	}
 	m.mu.Unlock()
 	return err
 }
@@ -297,8 +299,8 @@ func (m *UserOverrideManager) loadFromDisk() error {
 	return nil
 }
 
-func (m *UserOverrideManager) saveToDiskLocked() error {
-	data, err := json.MarshalIndent(m.current, "", "  ")
+func (m *UserOverrideManager) saveCandidateLocked(spec UserOverrideSpec) error {
+	data, err := json.MarshalIndent(spec, "", "  ")
 	if err != nil {
 		return err
 	}

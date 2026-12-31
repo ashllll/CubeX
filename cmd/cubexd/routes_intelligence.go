@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"runtime"
@@ -261,11 +262,13 @@ func (s *Server) handleProxyBurstSpeedtest(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Node string `json:"node"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	nodeName := strings.TrimSpace(req.Node)
 	if nodeName == "" {
 		nodeName = strings.TrimSpace(r.URL.Query().Get("node"))
@@ -501,13 +504,12 @@ func (s *Server) handleGroupBandwidthProbe(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Group string `json:"group"`
 		Force bool   `json:"force"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		sendJSON(w, map[string]any{"ok": false, "error": "请求参数格式错误"})
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	groupName := strings.TrimSpace(req.Group)
@@ -650,7 +652,7 @@ func (s *Server) handleTelemetryConnectionsTree(w http.ResponseWriter, r *http.R
 					UploadTotal   int64             `json:"uploadTotal"`
 					Connections   []json.RawMessage `json:"connections"`
 				}
-				if json.NewDecoder(resp.Body).Decode(&cr) == nil {
+				if json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&cr) == nil {
 					rawConns = cr.Connections
 					downTotal = cr.DownloadTotal
 					upTotal = cr.UploadTotal
@@ -823,13 +825,12 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 		sendJSON(w, map[string]any{"ok": false, "error": "user override manager not initialized"})
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req struct {
 		Target   string `json:"target"`
 		Outbound string `json:"outbound"` // "PROXIES", "DIRECT", "REJECT", "CLEAR"
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		sendJSON(w, map[string]any{"ok": false, "error": "invalid json: " + err.Error()})
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	target := normalizeOverrideDomainTarget(req.Target)
@@ -957,37 +958,27 @@ func (s *Server) handleProxyIPPerspective(w http.ResponseWriter, r *http.Request
 	// Quadrant 2: Bandwidth & Throughput
 	bwMbps := float64(stat.PeakBandwidthKbps) / 1000.0
 	unmeasured := (stat.SampledBytes == 0)
-	// Quadrant 3: IP, ASN & Location extraction from node tags and metadata
+	// Quadrant 3: Best-effort region tag inference from node name (never fabricate measured ASN/ISP)
 	lowerName := strings.ToLower(nodeName)
-	region := "国际"
+	region := "未知（待实测）"
 	regionCode := "UN"
-	isp := "Cloud Transit Tier-1"
-	asn := "AS13335"
+	isp := "未实测"
+	asn := "N/A"
 	if strings.Contains(lowerName, "香港") || strings.Contains(lowerName, "hk") {
-		region = "中国香港"
+		region = "中国香港 (标签推断)"
 		regionCode = "HK"
-		isp = "HKBN / HKT Broadband"
-		asn = "AS9269"
 	} else if strings.Contains(lowerName, "日本") || strings.Contains(lowerName, "jp") || strings.Contains(lowerName, "tokyo") {
-		region = "日本东京"
+		region = "日本 (标签推断)"
 		regionCode = "JP"
-		isp = "NTT Communications"
-		asn = "AS2914"
 	} else if strings.Contains(lowerName, "美国") || strings.Contains(lowerName, "us") {
-		region = "美国加州"
+		region = "美国 (标签推断)"
 		regionCode = "US"
-		isp = "Cogent / Hurricane Electric"
-		asn = "AS6939"
 	} else if strings.Contains(lowerName, "新加坡") || strings.Contains(lowerName, "sg") {
-		region = "新加坡"
+		region = "新加坡 (标签推断)"
 		regionCode = "SG"
-		isp = "Singtel"
-		asn = "AS7473"
 	} else if strings.Contains(lowerName, "台湾") || strings.Contains(lowerName, "tw") {
-		region = "中国台湾"
+		region = "中国台湾 (标签推断)"
 		regionCode = "TW"
-		isp = "Chunghwa Telecom"
-		asn = "AS3462"
 	}
 	// Quadrant 4: Cleanliness & Native/Residential Risk Assessment
 	ipType := "Hosting"

@@ -488,6 +488,9 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 		})
 	}
 	srv.mdnsResponder = mdns.NewResponder(mdns.DefaultHostname, srv.resolveListenPort(), nil)
+	if srv.rosMgr != nil {
+		srv.rosMgr.SetControlPortProvider(srv.resolveListenPort)
+	}
 	srv.mdnsResponder.Start(context.Background(), SafeGo)
 	if srv.commitConfirmMgr != nil {
 		srv.commitConfirmMgr.Start()
@@ -627,7 +630,8 @@ func (w *LogBufferWriter) Write(p []byte) (n int, err error) {
 		}
 		level := "INFO"
 		lower := strings.ToLower(line)
-		isBenign := strings.Contains(lower, "operation was canceled") ||
+		isEnginePipe := module == "SINGBOX" || module == "MIHOMO"
+		isBenign := isEnginePipe && (strings.Contains(lower, "operation was canceled") ||
 			strings.Contains(lower, "context canceled") ||
 			strings.Contains(lower, "context deadline exceeded") ||
 			strings.Contains(lower, "i/o timeout") ||
@@ -641,7 +645,7 @@ func (w *LogBufferWriter) Write(p []byte) (n int, err error) {
 			strings.Contains(lower, "connection download closed") ||
 			strings.Contains(lower, "connection upload closed") ||
 			strings.Contains(lower, "missing fakeip record") ||
-			strings.Contains(lower, "default interface changed by monitor")
+			strings.Contains(lower, "default interface changed by monitor"))
 		isLifecycleInfo := strings.Contains(lower, "shutting down") ||
 			strings.Contains(lower, "shutdown complete") ||
 			strings.Contains(lower, "service stopped") ||
@@ -985,18 +989,17 @@ func (s *Server) syncAdblockToEngines() {
 		return
 	}
 	cfg := s.adblockMgr.GetFilterConfig()
-	ir := s.engMgr.GetIR()
-	if ir != nil {
+	if _, _, err := s.mutateIR(ConfigApplyPersistOnly, 0, func(ir *schema.ConfigIR) error {
 		ir.AdBlockEnabled = cfg.Enabled
 		ir.AdBlockWhitelist = cfg.WhitelistDomains
-		if err := s.applyConfigIR(ir); err != nil {
-			log.Printf("[Engine] persist IR before reload: %v", err)
-			return
-		}
-		SafeGo("AdBlockSyncReload", func() {
-			_, _ = s.reloadActiveEngine()
-		})
+		return nil
+	}); err != nil {
+		log.Printf("[Engine] persist IR before reload: %v", err)
+		return
 	}
+	SafeGo("AdBlockSyncReload", func() {
+		_, _ = s.reloadActiveEngine()
+	})
 }
 
 // shouldRunROSPatrol returns true only when RouterOS credentials are configured
@@ -1026,18 +1029,17 @@ func (s *Server) syncDNSRewriteToEngines() {
 		return
 	}
 	cfg := s.dnsRewriteMgr.GetConfig()
-	ir := s.engMgr.GetIR()
-	if ir != nil {
+	if _, _, err := s.mutateIR(ConfigApplyPersistOnly, 0, func(ir *schema.ConfigIR) error {
 		ir.DNSRewriteEnabled = cfg.Enabled
 		ir.DNSRewrites = cfg.Rules
-		if err := s.applyConfigIR(ir); err != nil {
-			log.Printf("[Engine] persist IR before reload: %v", err)
-			return
-		}
-		SafeGo("DNSRewriteSyncReload", func() {
-			_, _ = s.reloadActiveEngine()
-		})
+		return nil
+	}); err != nil {
+		log.Printf("[Engine] persist IR before reload: %v", err)
+		return
 	}
+	SafeGo("DNSRewriteSyncReload", func() {
+		_, _ = s.reloadActiveEngine()
+	})
 }
 
 func maskHostConfigResponse(cfg host.HostConfig) host.HostConfig {
@@ -1156,8 +1158,12 @@ func parseAdblockIntercept(msg string) (domain, clientIP, rule string, ok bool) 
 		if spaceIdx := strings.LastIndex(leftPart, " "); spaceIdx != -1 {
 			leftPart = leftPart[spaceIdx+1:]
 		}
-		if colonIdx := strings.LastIndex(leftPart, ":"); colonIdx != -1 {
+		if host, _, splitErr := net.SplitHostPort(leftPart); splitErr == nil {
+			clientIP = host
+		} else if colonIdx := strings.LastIndex(leftPart, ":"); colonIdx != -1 && !strings.Contains(leftPart, "[") {
 			clientIP = leftPart[:colonIdx]
+		} else {
+			clientIP = strings.Trim(leftPart, "[]")
 		}
 		rightPart := strings.TrimSpace(msg[arrowIdx+5:])
 		targetPart := rightPart
@@ -1311,25 +1317,23 @@ func syncUserOverridesOnBoot(cfgIR *schema.ConfigIR, uoMgr *compiler.UserOverrid
 
 // syncManagersFromIR synchronizes authoritative sidecar managers (user_overrides.json, dns_rewrite.json)
 // from an explicitly restored or rolled-back ConfigIR snapshot before applying the IR.
+// Nil UserOverrides / DNSRewrites fields preserve existing sidecar state instead of wiping it.
 func (s *Server) syncManagersFromIR(ir *schema.ConfigIR) {
 	if s == nil || ir == nil {
 		return
 	}
-	if s.userOverrideMgr != nil {
-		var spec compiler.UserOverrideSpec
-		if ir.UserOverrides != nil {
-			spec = compiler.UserOverrideSpec{
-				ForceDirectDomains: ir.UserOverrides.ForceDirectDomains,
-				ForceProxyDomains:  ir.UserOverrides.ForceProxyDomains,
-				ForceRejectDomains: ir.UserOverrides.ForceRejectDomains,
-				ForceGroupRules:    ir.UserOverrides.ForceGroupRules,
-			}
+	if s.userOverrideMgr != nil && ir.UserOverrides != nil {
+		spec := compiler.UserOverrideSpec{
+			ForceDirectDomains: ir.UserOverrides.ForceDirectDomains,
+			ForceProxyDomains:  ir.UserOverrides.ForceProxyDomains,
+			ForceRejectDomains: ir.UserOverrides.ForceRejectDomains,
+			ForceGroupRules:    ir.UserOverrides.ForceGroupRules,
 		}
 		if err := s.userOverrideMgr.UpdateSpec(spec); err != nil {
 			log.Printf("[UserOverrides] failed to sync restored IR overrides: %v", err)
 		}
 	}
-	if s.dnsRewriteMgr != nil {
+	if s.dnsRewriteMgr != nil && ir.DNSRewrites != nil {
 		rules := make([]schema.DNSRewriteRule, len(ir.DNSRewrites))
 		copy(rules, ir.DNSRewrites)
 		if err := s.dnsRewriteMgr.SaveConfig(dnsrewrite.Config{

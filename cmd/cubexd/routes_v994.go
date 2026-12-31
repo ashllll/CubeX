@@ -122,9 +122,8 @@ func (s *Server) handleConfigFakeIPFilter(w http.ResponseWriter, r *http.Request
 			BuiltinEnabled *bool    `json:"builtin_enabled"`
 			CustomDomains  []string `json:"custom_domains"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			sendJSON(w, map[string]any{"error": "invalid json: " + err.Error()})
+		if err := decodeJSONBody(w, r, 1<<20, &req, false); err != nil {
+			writeDecodeJSONError(w, err)
 			return
 		}
 		normalized, err := schema.NormalizeFakeIPDomains(req.CustomDomains)
@@ -134,13 +133,17 @@ func (s *Server) handleConfigFakeIPFilter(w http.ResponseWriter, r *http.Request
 			return
 		}
 		builtinEnabled := ir.DNS.IsFakeIPBuiltinEnabled()
-		if req.BuiltinEnabled != nil {
-			builtinEnabled = *req.BuiltinEnabled
-		}
-		ir.DNS.SetFakeIPBuiltinEnabled(builtinEnabled)
-		ir.DNS.FakeIPFilter = normalized
-		ir.UpdatedAt = time.Now()
-		if err := s.UpdateIRAndReload(ir, 50*time.Millisecond); err != nil {
+		if _, _, err := s.mutateIR(ConfigApplyDebouncedReload, 50*time.Millisecond, func(cur *schema.ConfigIR) error {
+			be := cur.DNS.IsFakeIPBuiltinEnabled()
+			if req.BuiltinEnabled != nil {
+				be = *req.BuiltinEnabled
+			}
+			cur.DNS.SetFakeIPBuiltinEnabled(be)
+			cur.DNS.FakeIPFilter = normalized
+			cur.UpdatedAt = time.Now()
+			builtinEnabled = be
+			return nil
+		}); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			sendJSON(w, map[string]any{"error": "failed to persist IR: " + err.Error()})
 			return
@@ -770,6 +773,10 @@ func (s *Server) handleSystemBackupImport(w http.ResponseWriter, r *http.Request
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	if strings.HasPrefix(ct, "multipart/form-data") {
 		if err := r.ParseMultipartForm(backup.MaxBackupUploadBytes); err != nil {
+			if isMaxBytesErr(err) {
+				sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+				return
+			}
 			w.WriteHeader(http.StatusBadRequest)
 			sendJSON(w, map[string]any{"ok": false, "error": "invalid multipart upload: " + err.Error()})
 			return
@@ -804,6 +811,10 @@ func (s *Server) handleSystemBackupImport(w http.ResponseWriter, r *http.Request
 	defer s.subSyncMu.Unlock()
 	restoredItems, err := backup.ImportConfigTarGz(s.workDir, stream, backup.MaxBackupUploadBytes)
 	if err != nil {
+		if isMaxBytesErr(err) {
+			sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+			return
+		}
 		w.WriteHeader(http.StatusBadRequest)
 		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -846,15 +857,12 @@ func (s *Server) handleSystemBackupImport(w http.ResponseWriter, r *http.Request
 			return
 		}
 		restoredIR.NormalizeDefaults()
-		if s.userOverrideMgr != nil && !restoredSet["user_overrides.json"] {
-			var spec compiler.UserOverrideSpec
-			if restoredIR.UserOverrides != nil {
-				spec = compiler.UserOverrideSpec{
-					ForceDirectDomains: restoredIR.UserOverrides.ForceDirectDomains,
-					ForceProxyDomains:  restoredIR.UserOverrides.ForceProxyDomains,
-					ForceRejectDomains: restoredIR.UserOverrides.ForceRejectDomains,
-					ForceGroupRules:    restoredIR.UserOverrides.ForceGroupRules,
-				}
+		if s.userOverrideMgr != nil && !restoredSet["user_overrides.json"] && restoredIR.UserOverrides != nil {
+			spec := compiler.UserOverrideSpec{
+				ForceDirectDomains: restoredIR.UserOverrides.ForceDirectDomains,
+				ForceProxyDomains:  restoredIR.UserOverrides.ForceProxyDomains,
+				ForceRejectDomains: restoredIR.UserOverrides.ForceRejectDomains,
+				ForceGroupRules:    restoredIR.UserOverrides.ForceGroupRules,
 			}
 			_ = s.userOverrideMgr.UpdateSpec(spec)
 		}
@@ -863,7 +871,7 @@ func (s *Server) handleSystemBackupImport(w http.ResponseWriter, r *http.Request
 				rwCfg := s.dnsRewriteMgr.GetConfig()
 				restoredIR.DNSRewriteEnabled = rwCfg.Enabled
 				restoredIR.DNSRewrites = rwCfg.Rules
-			} else {
+			} else if restoredIR.DNSRewrites != nil {
 				rules := make([]schema.DNSRewriteRule, len(restoredIR.DNSRewrites))
 				copy(rules, restoredIR.DNSRewrites)
 				_ = s.dnsRewriteMgr.SaveConfig(dnsrewrite.Config{

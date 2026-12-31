@@ -114,12 +114,23 @@ func (m *Manager) GetConfig() Config {
 	return copied
 }
 
-// SaveConfig updates and saves the DNS rewrite configuration.
+func (m *Manager) saveCandidateLocked(candidate Config) error {
+	data, err := json.MarshalIndent(candidate, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := schema.WriteFileAtomicSecure(m.filePath, data); err != nil {
+		return err
+	}
+	m.cfg = candidate
+	return nil
+}
+
+// SaveConfig updates and saves the DNS rewrite configuration atomically.
 func (m *Manager) SaveConfig(cfg Config) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.cfg = cfg
-	return m.saveLocked()
+	return m.saveCandidateLocked(cfg)
 }
 
 // ReloadFromDisk reloads dns_rewrite.json from disk into memory.
@@ -140,8 +151,9 @@ func (m *Manager) IsEnabled() bool {
 func (m *Manager) SetEnabled(enabled bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.cfg.Enabled = enabled
-	return m.saveLocked()
+	cand := m.cfg
+	cand.Enabled = enabled
+	return m.saveCandidateLocked(cand)
 }
 
 // GetAllRules returns all configured rewrite rules.
@@ -230,8 +242,8 @@ func (m *Manager) AddRule(domain string, rType schema.DNSRewriteType, target, co
 		Enabled:   true,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
-	m.cfg.Rules = append(m.cfg.Rules, newRule)
-	if err := m.saveLocked(); err != nil {
+	cand := Config{Enabled: m.cfg.Enabled, Rules: append(append([]schema.DNSRewriteRule(nil), m.cfg.Rules...), newRule)}
+	if err := m.saveCandidateLocked(cand); err != nil {
 		return nil, err
 	}
 	return &newRule, nil
@@ -246,20 +258,21 @@ func (m *Manager) UpdateRule(id, domain string, rType schema.DNSRewriteType, tar
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	cand := Config{Enabled: m.cfg.Enabled, Rules: append([]schema.DNSRewriteRule(nil), m.cfg.Rules...)}
 	found := false
-	for i := range m.cfg.Rules {
-		if m.cfg.Rules[i].ID == id {
+	for i := range cand.Rules {
+		if cand.Rules[i].ID == id {
 			// Check domain collision with other rules
-			for j := range m.cfg.Rules {
-				if j != i && strings.EqualFold(m.cfg.Rules[j].Domain, domain) {
+			for j := range cand.Rules {
+				if j != i && strings.EqualFold(cand.Rules[j].Domain, domain) {
 					return fmt.Errorf("another rule for domain %s already exists", domain)
 				}
 			}
-			m.cfg.Rules[i].Domain = domain
-			m.cfg.Rules[i].Type = rType
-			m.cfg.Rules[i].Target = target
-			m.cfg.Rules[i].Comment = comment
-			m.cfg.Rules[i].Enabled = enabled
+			cand.Rules[i].Domain = domain
+			cand.Rules[i].Type = rType
+			cand.Rules[i].Target = target
+			cand.Rules[i].Comment = comment
+			cand.Rules[i].Enabled = enabled
 			found = true
 			break
 		}
@@ -267,7 +280,7 @@ func (m *Manager) UpdateRule(id, domain string, rType schema.DNSRewriteType, tar
 	if !found {
 		return fmt.Errorf("rule %s not found", id)
 	}
-	return m.saveLocked()
+	return m.saveCandidateLocked(cand)
 }
 
 // DeleteRule removes a rewrite rule by ID.
@@ -284,18 +297,20 @@ func (m *Manager) DeleteRule(id string) error {
 	if idx == -1 {
 		return fmt.Errorf("rule %s not found", id)
 	}
-	m.cfg.Rules = append(m.cfg.Rules[:idx], m.cfg.Rules[idx+1:]...)
-	return m.saveLocked()
+	rules := append([]schema.DNSRewriteRule(nil), m.cfg.Rules...)
+	cand := Config{Enabled: m.cfg.Enabled, Rules: append(rules[:idx], rules[idx+1:]...)}
+	return m.saveCandidateLocked(cand)
 }
 
 // ToggleRule enables or disables a single rewrite rule.
 func (m *Manager) ToggleRule(id string, enabled bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	cand := Config{Enabled: m.cfg.Enabled, Rules: append([]schema.DNSRewriteRule(nil), m.cfg.Rules...)}
 	found := false
-	for i := range m.cfg.Rules {
-		if m.cfg.Rules[i].ID == id {
-			m.cfg.Rules[i].Enabled = enabled
+	for i := range cand.Rules {
+		if cand.Rules[i].ID == id {
+			cand.Rules[i].Enabled = enabled
 			found = true
 			break
 		}
@@ -303,13 +318,12 @@ func (m *Manager) ToggleRule(id string, enabled bool) error {
 	if !found {
 		return fmt.Errorf("rule %s not found", id)
 	}
-	return m.saveLocked()
+	return m.saveCandidateLocked(cand)
 }
 
 // ResetDefaults restores the default Google Play rules.
 func (m *Manager) ResetDefaults() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.cfg = DefaultConfig()
-	return m.saveLocked()
+	return m.saveCandidateLocked(DefaultConfig())
 }

@@ -567,10 +567,9 @@ func (s *Server) handleFamilyScenes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	var req schema.FamilyScenesConfig
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
 	s.subSyncMu.Lock()

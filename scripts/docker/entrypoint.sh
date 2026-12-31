@@ -12,6 +12,27 @@ is_mountpoint() {
     awk -v mp="$_imp_target" '$2 == mp { found=1; exit 0 } END { exit(found ? 0 : 1) }' /proc/mounts 2>/dev/null
 }
 
+# POSIX non-clobbering directory copy: never overwrites existing destination files
+# (safe on BusyBox where cp -rn may be unsupported or fail) and fails closed on copy errors.
+copy_missing_tree() {
+    _cmt_src="$1"
+    _cmt_dst="$2"
+    mkdir -p "$_cmt_dst" || return 1
+    for _cmt_entry in "$_cmt_src"/* "$_cmt_src"/.[!.]* "$_cmt_src"/..?*; do
+        [ -e "$_cmt_entry" ] || [ -L "$_cmt_entry" ] || continue
+        _cmt_name="${_cmt_entry##*/}"
+        _cmt_target="${_cmt_dst}/${_cmt_name}"
+        if [ -d "$_cmt_entry" ] && [ ! -L "$_cmt_entry" ]; then
+            if [ -e "$_cmt_target" ] && [ ! -d "$_cmt_target" ]; then
+                continue
+            fi
+            (copy_missing_tree "$_cmt_entry" "$_cmt_target") || return 1
+        elif [ ! -e "$_cmt_target" ] && [ ! -L "$_cmt_target" ]; then
+            cp -pP "$_cmt_entry" "$_cmt_target" || return 1
+        fi
+    done
+}
+
 STORE_ROOT="${CUBEX_STORE_DIR:-/app/store}"
 USE_SINGLE_STORE=0
 if [ -n "${CUBEX_STORE_DIR:-}" ] || [ "${CUBEX_STORAGE_MODE:-}" = "single_store" ]; then
@@ -35,18 +56,46 @@ if [ "$USE_SINGLE_STORE" = "1" ]; then
     # Non-destructive migration if user mounted both legacy /app/data and new /app/store
     if [ ! -f "${STORE_ROOT}/data/config.ir.json" ] && [ -f "/app/data/config.ir.json" ]; then
         echo "📦 [CubeX] Migrating existing /app/data & /app/etc into unified ${STORE_ROOT}..."
-        cp -rn /app/data/* "${STORE_ROOT}/data/" 2>/dev/null || cp -r /app/data/* "${STORE_ROOT}/data/" 2>/dev/null || true
-        cp -rn /app/etc/* "${STORE_ROOT}/etc/" 2>/dev/null || cp -r /app/etc/* "${STORE_ROOT}/etc/" 2>/dev/null || true
+        copy_missing_tree /app/data "${STORE_ROOT}/data" || {
+            echo "❌ [CubeX] Migration copy from /app/data failed; aborting to prevent data loss" >&2
+            exit 1
+        }
+        if [ -d /app/etc ] && [ ! -L /app/etc ]; then
+            copy_missing_tree /app/etc "${STORE_ROOT}/etc" || {
+                echo "❌ [CubeX] Migration copy from /app/etc failed; aborting to prevent data loss" >&2
+                exit 1
+            }
+        fi
     fi
 
-    if ! is_mountpoint "/app/data" && [ ! -L "/app/data" ]; then
-        cp -rn /app/data/* "${STORE_ROOT}/data/" 2>/dev/null || true
-        rm -rf /app/data 2>/dev/null && ln -s "${STORE_ROOT}/data" /app/data 2>/dev/null || mkdir -p /app/data
-    fi
-    if ! is_mountpoint "/app/etc" && [ ! -L "/app/etc" ]; then
-        cp -rn /app/etc/* "${STORE_ROOT}/etc/" 2>/dev/null || true
-        rm -rf /app/etc 2>/dev/null && ln -s "${STORE_ROOT}/etc" /app/etc 2>/dev/null || mkdir -p /app/etc
-    fi
+    safe_migrate_link() {
+        _sml_src="$1"
+        _sml_dst="$2"
+        if is_mountpoint "$_sml_src" || [ -L "$_sml_src" ]; then
+            return 0
+        fi
+        if [ -d "$_sml_src" ]; then
+            if [ -n "$(ls -A "$_sml_src" 2>/dev/null)" ]; then
+                if ! copy_missing_tree "$_sml_src" "$_sml_dst"; then
+                    echo "❌ [CubeX] Failed to copy ${_sml_src} into ${_sml_dst}; preserving ${_sml_src}" >&2
+                    return 1
+                fi
+            fi
+            rm -rf "$_sml_src" && ln -s "$_sml_dst" "$_sml_src" || mkdir -p "$_sml_src"
+        else
+            ln -s "$_sml_dst" "$_sml_src" 2>/dev/null || mkdir -p "$_sml_src"
+        fi
+    }
+    safe_migrate_link "/app/data" "${STORE_ROOT}/data" || exit 1
+    safe_migrate_link "/app/etc" "${STORE_ROOT}/etc" || exit 1
+
+    json_escape() {
+        printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\r\n'
+    }
+    _mf_port="${CUBEX_PORT:-2026}"
+    case "$_mf_port" in
+        ''|*[!0-9]*) _mf_port=2026 ;;
+    esac
 
     _mf_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "unknown")
     _mf_ver=$(awk -F '"' '/"version":/ { print $4; exit }' /app/meta.json 2>/dev/null || echo "unknown")
@@ -71,55 +120,66 @@ if [ "$USE_SINGLE_STORE" = "1" ]; then
         [ -n "${CUBEX_NETWORK_MODE:-}" ] || [ -z "$_mf_old_net" ] || _mf_net="$_mf_old_net"
     fi
     if [ ! -f "$_mf_path" ] || [ "$_mf_cur_ver" != "$_mf_ver" ]; then
-        cat > "${_mf_path}.tmp" <<EOF
+        _mf_tmp=$(mktemp "${_mf_path}.XXXXXX") || exit 1
+        cat > "$_mf_tmp" <<EOF
 {
   "schema_version": "10.0",
-  "version": "${_mf_ver}",
-  "platform_id": "${_mf_plat}",
-  "deploy_method": "${_mf_method}",
-  "install_dir": "${_mf_idir}",
+  "version": "$(json_escape "$_mf_ver")",
+  "platform_id": "$(json_escape "$_mf_plat")",
+  "deploy_method": "$(json_escape "$_mf_method")",
+  "install_dir": "$(json_escape "$_mf_idir")",
   "storage_mode": "single_store",
-  "store_dir": "${STORE_ROOT}",
-  "data_dir": "${STORE_ROOT}/data",
-  "etc_dir": "${STORE_ROOT}/etc",
-  "listen_port": ${CUBEX_PORT:-2026},
-  "network_mode": "${_mf_net}",
-  "installed_at": "${_mf_inst_at}",
-  "updated_at": "${_mf_ts}"
+  "store_dir": "$(json_escape "$STORE_ROOT")",
+  "data_dir": "$(json_escape "${STORE_ROOT}/data")",
+  "etc_dir": "$(json_escape "${STORE_ROOT}/etc")",
+  "listen_port": ${_mf_port},
+  "network_mode": "$(json_escape "$_mf_net")",
+  "installed_at": "$(json_escape "$_mf_inst_at")",
+  "updated_at": "$(json_escape "$_mf_ts")"
 }
 EOF
-        mv -f "${_mf_path}.tmp" "$_mf_path" 2>/dev/null || true
+        mv -f "$_mf_tmp" "$_mf_path" 2>/dev/null || rm -f "$_mf_tmp"
     fi
 else
     export CUBEX_STORAGE_MODE="legacy_dual"
+    json_escape() {
+        printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\r\n'
+    }
+    _mf_port="${CUBEX_PORT:-2026}"
+    case "$_mf_port" in
+        ''|*[!0-9]*) _mf_port=2026 ;;
+    esac
     _mf_ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "unknown")
     _mf_ver=$(awk -F '"' '/"version":/ { print $4; exit }' /app/meta.json 2>/dev/null || echo "unknown")
     _mf_path="/app/data/install.manifest.json"
     if [ ! -f "$_mf_path" ] && [ -d /app/data ]; then
-        cat > "${_mf_path}.tmp" <<EOF
+        _mf_tmp=$(mktemp "${_mf_path}.XXXXXX") || exit 1
+        cat > "$_mf_tmp" <<EOF
 {
   "schema_version": "10.0",
-  "version": "${_mf_ver}",
-  "platform_id": "${CUBEX_HOST_PLATFORM:-docker}",
-  "deploy_method": "${CUBEX_DEPLOY_METHOD:-container}",
+  "version": "$(json_escape "$_mf_ver")",
+  "platform_id": "$(json_escape "${CUBEX_HOST_PLATFORM:-docker}")",
+  "deploy_method": "$(json_escape "${CUBEX_DEPLOY_METHOD:-container}")",
   "install_dir": "/app",
   "storage_mode": "legacy_dual",
   "data_dir": "/app/data",
   "etc_dir": "/app/etc",
-  "listen_port": ${CUBEX_PORT:-2026},
-  "network_mode": "${CUBEX_NETWORK_MODE:-host}",
-  "installed_at": "${_mf_ts}",
-  "updated_at": "${_mf_ts}"
+  "listen_port": ${_mf_port},
+  "network_mode": "$(json_escape "${CUBEX_NETWORK_MODE:-host}")",
+  "installed_at": "$(json_escape "$_mf_ts")",
+  "updated_at": "$(json_escape "$_mf_ts")"
 }
 EOF
-        mv -f "${_mf_path}.tmp" "$_mf_path" 2>/dev/null || true
+        mv -f "$_mf_tmp" "$_mf_path" 2>/dev/null || rm -f "$_mf_tmp"
     fi
 fi
 
 # 1. Initialize /app/etc if empty or missing critical geodata / rules
 if [ ! -f "/app/etc/config.yaml" ] && [ ! -f "/app/etc/config.json" ]; then
     echo "📦 [CubeX] Initializing /app/etc from defaults..."
-    cp -rn /app/defaults/etc/* /app/etc/ 2>/dev/null || cp -r /app/defaults/etc/* /app/etc/ 2>/dev/null || true
+    if [ -d "/app/defaults/etc" ]; then
+        copy_missing_tree /app/defaults/etc /app/etc || echo "⚠️ [CubeX] Warning: partial default copy into /app/etc failed; existing files preserved" >&2
+    fi
 fi
 
 # Always ensure dual-engine rulesets (Mihomo .mrs + sing-box .srs) and geodata exist in /app/etc
@@ -149,7 +209,9 @@ fi
 # 2. Initialize /app/data if empty
 if [ ! -f "/app/data/config.ir.json" ]; then
     echo "📦 [CubeX] Initializing /app/data from defaults..."
-    cp -rn /app/defaults/data/* /app/data/ 2>/dev/null || cp -r /app/defaults/data/* /app/data/ 2>/dev/null || true
+    if [ -d "/app/defaults/data" ]; then
+        copy_missing_tree /app/defaults/data /app/data || echo "⚠️ [CubeX] Warning: partial default copy into /app/data failed; existing files preserved" >&2
+    fi
 fi
 
 # 2.5 Adaptive Memory Tiering (cgroups v2/v1 + /proc/meminfo -> <512MB / 1GB / 2GB / 4GB+)

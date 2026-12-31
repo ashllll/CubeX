@@ -620,10 +620,12 @@ MIGRATE_EOF
         msg "${BLUE}🌐 正在由 PVE 宿主机拉取完整发布包 (${PVE_ARCH} 双内核 + 105套规则集 + 控制面)...${NC}"
         cubex_resolve_latest_tag "${CUSTOM_VER:-}"
         ZIP_NAME="CubeX-${REL_TAG}-linux-${PVE_ARCH}.zip"
-        TMP_ZIP="/tmp/${ZIP_NAME}"
-        rm -f "$TMP_ZIP"
+        PVE_DL_TMP=$(mktemp -d "${TMPDIR:-/tmp}/cubex-pve-dl.XXXXXX") || exit 1
+        TMP_ZIP="${PVE_DL_TMP}/${ZIP_NAME}"
         if cubex_download_with_mirrors "https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/${ZIP_NAME}" "$TMP_ZIP" "zip_is_valid" "1200" "1"; then
             CHOSEN_ZIP="$TMP_ZIP"
+        else
+            rm -rf "$PVE_DL_TMP" 2>/dev/null || true
         fi
     fi
 

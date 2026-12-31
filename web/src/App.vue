@@ -5252,7 +5252,7 @@ const logStreamPaused = ref(false)
 const logFilterLevel = ref('ALL') // 'ALL' | 'INFO' | 'WARN' | 'ERROR'
 const logFilterModule = ref('ALL')
 const logSearchQuery = ref('')
-const githubPatToken = ref(localStorage.getItem('cubex_github_pat') || '')
+const githubPatToken = ref(typeof sessionStorage !== 'undefined' ? (sessionStorage.getItem('cubex_github_pat') || '') : '')
 const creatingGithubIssue = ref(false)
 const logContainerRef = ref(null)
 const filteredLogs = computed(() => {
@@ -8688,7 +8688,6 @@ const defaultRuleMap = {
   ],
   gemini: [
     'GEOSITE, google-gemini',
-    'GEOSITE, google-deepmind',
     'DOMAIN, antigravity-unleash.goog',
     'DOMAIN, antigravity.dev',
     'DOMAIN-SUFFIX, antigravity.dev',

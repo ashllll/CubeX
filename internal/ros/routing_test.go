@@ -112,7 +112,7 @@ func TestSubnetAdaptiveRouterIPMatch(t *testing.T) {
 }
 
 func TestBuildNetwatchAntiFlappingScripts(t *testing.T) {
-	downScript := BuildNetwatchDownScript("10.0.0.7", 2026, "223.5.5.5,119.29.29.29", 4)
+	downScript := BuildNetwatchDownScript("192.0.2.7", 2026, "223.5.5.5,119.29.29.29", 4)
 	if downScript == "" {
 		t.Fatal("BuildNetwatchDownScript returned empty string")
 	}
@@ -132,7 +132,7 @@ func TestBuildNetwatchAntiFlappingScripts(t *testing.T) {
 		t.Error("downScript missing synthetic DNS sentinel health.cubex.local check")
 	}
 
-	upScript := BuildNetwatchUpScript("10.0.0.7", 2026)
+	upScript := BuildNetwatchUpScript("192.0.2.7", 2026)
 	if upScript == "" {
 		t.Fatal("BuildNetwatchUpScript returned empty string")
 	}

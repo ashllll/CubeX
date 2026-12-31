@@ -440,6 +440,52 @@ func TestFrontDispatcher_IdleAndHalfCloseDeadlines(t *testing.T) {
 	}
 }
 
+func TestFrontDispatcher_HalfClosePreservesSlowResponse(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen slow reply server: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.Copy(io.Discard, c)
+		// Pause silently longer than halfCloseTimeout (80ms) before replying (within idleTimeout 500ms).
+		time.Sleep(150 * time.Millisecond)
+		_, _ = c.Write([]byte("OK_AFTER_PAUSE"))
+	}()
+
+	disp := NewFrontDispatcher()
+	disp.idleTimeout = 500 * time.Millisecond
+	disp.halfCloseTimeout = 80 * time.Millisecond
+	if err := disp.StartWithAddrs("", "127.0.0.1:0", ""); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	defer disp.Close()
+	disp.SetUpstreams("", ln.Addr().String(), "")
+	_, mixedAddr, _ := disp.LocalAddrs()
+
+	conn, err := net.DialTimeout("tcp", mixedAddr, time.Second)
+	if err != nil {
+		t.Fatalf("dial slow reply: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("REQUEST\n")); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.CloseWrite()
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	got, err := io.ReadAll(conn)
+	if err != nil || string(got) != "OK_AFTER_PAUSE" {
+		t.Fatalf("slow response after client CloseWrite was truncated: got %q err=%v", string(got), err)
+	}
+}
+
 type transientErrListener struct {
 	mu      sync.Mutex
 	calls   int

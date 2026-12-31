@@ -118,6 +118,24 @@ func (s *Server) applyConfigIRMode(ir *schema.ConfigIR, mode ConfigApplyMode, de
 	return (ConfigApply{Persistence: configApplyPersistence{writer: s.engMgr}, Engine: engine, Debounce: delay}).Apply(ir, mode)
 }
 
+// mutateIR serializes read-modify-write IR updates under s.subSyncMu to prevent lost updates.
+func (s *Server) mutateIR(mode ConfigApplyMode, delay time.Duration, mutate func(ir *schema.ConfigIR) error) (*schema.ConfigIR, any, error) {
+	if s == nil || s.engMgr == nil {
+		return nil, nil, fmt.Errorf("engine manager not initialized")
+	}
+	s.subSyncMu.Lock()
+	defer s.subSyncMu.Unlock()
+	ir := s.engMgr.GetIR()
+	if ir == nil {
+		return nil, nil, fmt.Errorf("IR not initialized")
+	}
+	if err := mutate(ir); err != nil {
+		return nil, nil, err
+	}
+	res, err := s.applyConfigIRMode(ir, mode, delay)
+	return ir, res, err
+}
+
 func (s *Server) reloadActiveEngine() (any, error) {
 	return s.reloadEngineTarget("")
 }
