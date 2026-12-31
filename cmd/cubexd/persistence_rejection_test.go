@@ -12,6 +12,7 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/backup"
 	"github.com/zyeyefyass/CubeX/internal/engine"
 	"github.com/zyeyefyass/CubeX/internal/schema"
+	"github.com/zyeyefyass/CubeX/internal/themes"
 )
 
 func TestInvalidBackupLeavesCurrentIRIntact(t *testing.T) {
@@ -105,5 +106,41 @@ func TestConfigFakeIPFilter_OversizedReturns413(t *testing.T) {
 	s.handleConfigFakeIPFilter(rec, httptest.NewRequest(http.MethodPost, "/api/v1/config/fake-ip-filter", strings.NewReader(big)))
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected >1 MiB fake-ip-filter POST to return 413, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestThemeImport_OversizedContentLengthAndStreamReturn413(t *testing.T) {
+	tm, err := themes.NewManagerFromWorkDir(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewManagerFromWorkDir: %v", err)
+	}
+	s := &Server{themeMgr: tm}
+
+	// 1. Standard non-multipart upload declaring Content-Length > 35 MiB must short-circuit with HTTP 413 (not 400).
+	reqCL := httptest.NewRequest(http.MethodPost, "/api/v1/themes/import", strings.NewReader("tiny"))
+	reqCL.ContentLength = themes.MaxPackageSizeBytes + 1
+	recCL := httptest.NewRecorder()
+	s.handleThemeImport(recCL, reqCL)
+	if recCL.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected Content-Length > 35 MiB raw theme upload to return 413, got %d: %s", recCL.Code, recCL.Body.String())
+	}
+
+	// 2. Chunked / unknown Content-Length (-1) stream exceeding 35 MiB must also return HTTP 413 via MaxBytesReader.
+	reqChunked := httptest.NewRequest(http.MethodPost, "/api/v1/themes/import", strings.NewReader(strings.Repeat("x", int(themes.MaxPackageSizeBytes)+1024)))
+	reqChunked.ContentLength = -1
+	recChunked := httptest.NewRecorder()
+	s.handleThemeImport(recChunked, reqChunked)
+	if recChunked.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected chunked > 35 MiB raw theme upload to return 413, got %d: %s", recChunked.Code, recChunked.Body.String())
+	}
+
+	// 3. System backup import declaring Content-Length > MaxBackupUploadBytes must also short-circuit with HTTP 413.
+	sBackup := &Server{workDir: t.TempDir()}
+	reqBackupCL := httptest.NewRequest(http.MethodPost, "/api/v1/system/backup/import", strings.NewReader("tiny"))
+	reqBackupCL.ContentLength = backup.MaxBackupUploadBytes + 1
+	recBackupCL := httptest.NewRecorder()
+	sBackup.handleSystemBackupImport(recBackupCL, reqBackupCL)
+	if recBackupCL.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected Content-Length > 16 MiB backup upload to return 413, got %d: %s", recBackupCL.Code, recBackupCL.Body.String())
 	}
 }

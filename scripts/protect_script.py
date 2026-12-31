@@ -35,8 +35,10 @@ else
     _RUNNER="sh"
 fi
 
-_TMP_SCRIPT="/tmp/._cubex_run_$$.sh"
-trap 'rm -f "$_TMP_SCRIPT" 2>/dev/null' EXIT INT TERM
+_TMP_SCRIPT=$(mktemp "${{{{TMPDIR:-/tmp}}}}/._cubex_run.XXXXXX") || exit 1
+trap 'rm -f "$_TMP_SCRIPT" 2>/dev/null || true' EXIT
+trap 'rm -f "$_TMP_SCRIPT" 2>/dev/null || true; trap - EXIT INT TERM; exit 130' INT
+trap 'rm -f "$_TMP_SCRIPT" 2>/dev/null || true; trap - EXIT INT TERM; exit 143' TERM
 
 if command -v base64 >/dev/null 2>&1 && command -v gunzip >/dev/null 2>&1; then
     echo "$_CUBEX_PAYLOAD" | base64 -d | gunzip > "$_TMP_SCRIPT"

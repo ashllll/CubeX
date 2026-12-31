@@ -2827,6 +2827,15 @@ EOF
             ZIP_NAME="CubeX-${REL_TAG}-linux-${TARGET_ARCH}.zip"
             ZIP_URL="https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/${ZIP_NAME}"
             TMP_DL_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cubex-native.XXXXXX") || { msg "${RED}❌ 无法创建临时目录${NC}"; exit 1; }
+            CLEANUP_LINUX_PKG_TMP() {
+                if [ -n "${TMP_DL_DIR:-}" ]; then
+                    rm -rf "$TMP_DL_DIR" 2>/dev/null || true
+                    TMP_DL_DIR=""
+                fi
+            }
+            trap CLEANUP_LINUX_PKG_TMP EXIT
+            trap 'CLEANUP_LINUX_PKG_TMP; trap - EXIT INT TERM; exit 130' INT
+            trap 'CLEANUP_LINUX_PKG_TMP; trap - EXIT INT TERM; exit 143' TERM
             TMP_ZIP="${TMP_DL_DIR}/${ZIP_NAME}"
 
             msg "${CYAN}   -> 正在通过国内多级高速镜像源下载并校验 ${ZIP_NAME}...${NC}"
@@ -2849,7 +2858,8 @@ EOF
                     fi
                 fi
                 if [ "$_pl_verified" -ne 1 ]; then
-                    rm -rf "$TMP_DL_DIR" 2>/dev/null || true
+                    CLEANUP_LINUX_PKG_TMP
+                    trap - EXIT INT TERM
                     msg "${RED}❌ 发布包解压校验失败或缺少核心文件（已保留现有服务与配置不变）${NC}"
                     exit 1
                 fi
@@ -2860,11 +2870,13 @@ EOF
                 pkill -x sing-box 2>/dev/null || killall sing-box 2>/dev/null || true
                 cubex_converge_single_store_links "$INSTALL_DIR" "$NATIVE_STORE_DIR" || true
                 cubex_extract_native_into_store "$TMP_ZIP" "$INSTALL_DIR" "$NATIVE_STORE_DIR"
-                rm -rf "$TMP_DL_DIR" 2>/dev/null || true
+                CLEANUP_LINUX_PKG_TMP
+                trap - EXIT INT TERM
                 NEED_DOWNLOAD=0
                 msg "${GREEN}✅ 完整归档已成功释放至 ${INSTALL_DIR} (单卷 store: ${NATIVE_STORE_DIR})${NC}"
             else
-                rm -rf "$TMP_DL_DIR" 2>/dev/null || true
+                CLEANUP_LINUX_PKG_TMP
+                trap - EXIT INT TERM
                 msg "${RED}❌ 完整离线包 (${ZIP_NAME}) 下载或 SHA256 校验失败！（已保留现有服务与配置不变）${NC}"
                 msg "${YELLOW}👉 国内无代理环境离线部署指引:${NC}"
                 msg "   1. 从 GitHub Releases（或国内镜像）下载完整发布包: ${BOLD}${ZIP_NAME}${NC}"
@@ -3449,7 +3461,9 @@ EOF
                 MOUNT_DIR=""
             fi
         }
-        trap CLEANUP_LXC_MOUNT EXIT INT TERM
+        trap CLEANUP_LXC_MOUNT EXIT
+        trap 'CLEANUP_LXC_MOUNT; trap - EXIT INT TERM; exit 130' INT
+        trap 'CLEANUP_LXC_MOUNT; trap - EXIT INT TERM; exit 143' TERM
 
         CUBEX_EXISTS=0
         if [ "$CT_CUR_STATUS" = "running" ]; then
@@ -3863,6 +3877,22 @@ MIGRATE_EOF
 
     msg "   -> ${BOLD}[5.4/5.4] 正在拉取并释放 CubeX ${CUSTOM_VER:-latest} 双核完整发布包 (${PVE_ARCH})...${NC}"
     CHOSEN_ZIP=""
+    PVE_DL_TMP=""
+    UNPACK_TMP=""
+    CLEANUP_PVE_PKG_TMP() {
+        if [ -n "${UNPACK_TMP:-}" ]; then
+            rm -rf "$UNPACK_TMP" 2>/dev/null || true
+            UNPACK_TMP=""
+        fi
+        if [ -n "${PVE_DL_TMP:-}" ]; then
+            rm -rf "$PVE_DL_TMP" 2>/dev/null || true
+            PVE_DL_TMP=""
+        fi
+    }
+    trap CLEANUP_PVE_PKG_TMP EXIT
+    trap 'CLEANUP_PVE_PKG_TMP; trap - EXIT INT TERM; exit 130' INT
+    trap 'CLEANUP_PVE_PKG_TMP; trap - EXIT INT TERM; exit 143' TERM
+
     if [ -n "${CUSTOM_PKG:-}" ]; then
         if [ ! -f "$CUSTOM_PKG" ] || [ ! -r "$CUSTOM_PKG" ] || ! zip_is_valid "$CUSTOM_PKG"; then
             msg "${RED}❌ 指定的离线发布包不存在、不可读或 CRC 校验损坏: ${CUSTOM_PKG}${NC}" >&2
@@ -3881,13 +3911,14 @@ MIGRATE_EOF
             CHOSEN_ZIP="$TMP_ZIP"
         else
             rm -rf "$PVE_DL_TMP" 2>/dev/null || true
+            PVE_DL_TMP=""
         fi
     fi
 
     UNPACKED_OK=0
     if [ -n "$CHOSEN_ZIP" ] && [ -s "$CHOSEN_ZIP" ]; then
         msg "${GREEN}✓ 宿主机完整发布包就绪 (${CHOSEN_ZIP})，执行宿主规范化解压与推入...${NC}"
-        UNPACK_TMP=$(mktemp -d "${TMPDIR:-/tmp}/cubex_unpack.XXXXXX") || exit 1
+        UNPACK_TMP=$(mktemp -d "${TMPDIR:-/tmp}/cubex_unpack.XXXXXX") || { CLEANUP_PVE_PKG_TMP; exit 1; }
         UNPACKED=0
         if command -v python3 >/dev/null 2>&1; then
             if python3 -c '
@@ -3972,11 +4003,14 @@ with zipfile.ZipFile(zpath, "r") as z:
                 fi
             fi
             pct exec "$CT_ID" -- sh -c 'ln -sf /opt/cubex/bin/cubex /usr/local/bin/cubex 2>/dev/null || true; [ -e /opt/CubeX ] || ln -s /opt/cubex /opt/CubeX 2>/dev/null || true'
-            rm -rf "$UNPACK_TMP"
             UNPACKED_OK=1
             msg "${GREEN}✓ 发布包直推完成 (免容器内部网络，零依赖解压)！${NC}"
         fi
+        rm -rf "$UNPACK_TMP" 2>/dev/null || true
+        UNPACK_TMP=""
     fi
+    CLEANUP_PVE_PKG_TMP
+    trap - EXIT INT TERM
 
     if [ "$UNPACKED_OK" -eq 0 ] && [ "${OFFLINE_MODE:-0}" -ne 1 ]; then
         msg "${RED}❌ 完整发布包 (CubeX-${REL_TAG:-latest}-linux-${PVE_ARCH}.zip) 下载或 SHA256 校验失败！（已中止写入，未损坏现有容器）${NC}"

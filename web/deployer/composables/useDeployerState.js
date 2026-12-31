@@ -522,7 +522,7 @@ export function useDeployerState() {
     }
     es.onerror = () => {
       sseErrorCount += 1
-      const status = String(activeJob.value?.status || '').toLowerCase()
+      const status = String(activeJob.value?.phase || activeJob.value?.status || '').toLowerCase()
       if (sseErrorCount >= MAX_SSE_RETRIES || !isBackendOnline.value || ['completed', 'failed', 'rolled_back', 'cancelled'].includes(status)) {
         closeJobStream()
         return

@@ -235,6 +235,69 @@ cubex_download_with_mirrors "https://github.com/zyeyefyass/CubeX/releases/downlo
             self.assertEqual(pve_safe_res.returncode, 0, pve_safe_res.stderr + pve_safe_res.stdout)
             self.assertTrue((pve_safe_out / "bin" / "cubexd").is_file())
 
+    def test_pve_download_and_unpack_tempdirs_cleaned_on_success_and_failure(self):
+        pve_text = PVE_SH.read_text(encoding="utf-8")
+        start_marker = '    CHOSEN_ZIP=""\n'
+        end_marker = '\n    if [ "$UNPACKED_OK" -eq 0 ] && [ "${OFFLINE_MODE:-0}" -ne 1 ]; then'
+        snippet = pve_text.split(start_marker, 1)[1].split(end_marker, 1)[0]
+        full_block = start_marker + snippet + "\n    CLEANUP_PVE_PKG_TMP\n    trap - EXIT INT TERM\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fixture_zip = tmp_path / "fixture.zip"
+            make_zip(fixture_zip)
+            user_pkg = tmp_path / "user-custom.zip"
+            make_zip(user_pkg)
+            sandbox_tmp = tmp_path / "tmp"
+            sandbox_tmp.mkdir()
+
+            def run_block(extra_env, pct_should_fail=False, pct_send_sigterm=False):
+                if pct_send_sigterm:
+                    pct_body = 'if [ "$1" = "exec" ]; then kill -TERM "$$"; fi; return 0'
+                elif pct_should_fail:
+                    pct_body = 'if [ "$1" = "push" ]; then return 1; fi; return 0'
+                else:
+                    pct_body = "return 0"
+                script = f"""
+set -e
+. "{COMMON_SH}"
+PVE_ARCH="amd64"
+CT_ID="107"
+cubex_resolve_latest_tag() {{ REL_TAG="v10.3.0"; }}
+cubex_download_with_mirrors() {{ cp "{fixture_zip}" "$2"; return 0; }}
+pct() {{
+    {pct_body}
+}}
+{full_block}
+printf 'POST_BLOCK_REACHED:%s\\n' "$UNPACKED_OK"
+"""
+                env = dict(os.environ, TMPDIR=str(sandbox_tmp), **extra_env)
+                return subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, env=env)
+
+            # 1. Online download success leaves zero cubex-pve-dl.* or cubex_unpack.* residue.
+            ok_res = run_block({"OFFLINE_MODE": "0"})
+            self.assertEqual(ok_res.returncode, 0, ok_res.stderr + ok_res.stdout)
+            self.assertIn("POST_BLOCK_REACHED:1", ok_res.stdout)
+            self.assertEqual(list(sandbox_tmp.iterdir()), [])
+
+            # 2. Mid-push failure under set -e still cleans up both temp dirs via EXIT trap.
+            fail_res = run_block({"OFFLINE_MODE": "0"}, pct_should_fail=True)
+            self.assertNotEqual(fail_res.returncode, 0)
+            self.assertNotIn("POST_BLOCK_REACHED", fail_res.stdout)
+            self.assertEqual(list(sandbox_tmp.iterdir()), [])
+
+            # 3. SIGTERM during '|| true'-guarded pct exec cleans up temp dirs AND aborts with exit 143 (never swallows signal).
+            term_res = run_block({"OFFLINE_MODE": "0"}, pct_send_sigterm=True)
+            self.assertEqual(term_res.returncode, 143, term_res.stderr + term_res.stdout)
+            self.assertNotIn("POST_BLOCK_REACHED", term_res.stdout)
+            self.assertEqual(list(sandbox_tmp.iterdir()), [])
+
+            # 4. Custom --pkg archive is never deleted while UNPACK_TMP is cleaned up.
+            pkg_res = run_block({"CUSTOM_PKG": str(user_pkg), "OFFLINE_MODE": "1"})
+            self.assertEqual(pkg_res.returncode, 0, pkg_res.stderr + pkg_res.stdout)
+            self.assertTrue(user_pkg.is_file())
+            self.assertEqual(list(sandbox_tmp.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

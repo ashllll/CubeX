@@ -274,7 +274,12 @@ case "$_ARCHIVE_LINE" in
 esac
 
 _TMP_WORK=$(mktemp -d "${TMPDIR:-/tmp}/cubex_istore_run.XXXXXX") || { istore_err "Error: failed to create temporary directory."; exit 1; }
-trap 'rm -rf "$_TMP_WORK" 2>/dev/null || true' EXIT INT TERM
+_CLEANUP_ISTORE_TMP() {
+    rm -rf "$_TMP_WORK" 2>/dev/null || true
+}
+trap _CLEANUP_ISTORE_TMP EXIT
+trap '_CLEANUP_ISTORE_TMP; trap - EXIT INT TERM; exit 130' INT
+trap '_CLEANUP_ISTORE_TMP; trap - EXIT INT TERM; exit 143' TERM
 
 _PAYLOAD_TGZ="${_TMP_WORK}/payload.tar.gz"
 tail -n +"$_ARCHIVE_LINE" "$_SELF_PATH" > "$_PAYLOAD_TGZ"

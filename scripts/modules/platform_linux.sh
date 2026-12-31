@@ -325,6 +325,15 @@ EOF
             ZIP_NAME="CubeX-${REL_TAG}-linux-${TARGET_ARCH}.zip"
             ZIP_URL="https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/${ZIP_NAME}"
             TMP_DL_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cubex-native.XXXXXX") || { msg "${RED}❌ 无法创建临时目录${NC}"; exit 1; }
+            CLEANUP_LINUX_PKG_TMP() {
+                if [ -n "${TMP_DL_DIR:-}" ]; then
+                    rm -rf "$TMP_DL_DIR" 2>/dev/null || true
+                    TMP_DL_DIR=""
+                fi
+            }
+            trap CLEANUP_LINUX_PKG_TMP EXIT
+            trap 'CLEANUP_LINUX_PKG_TMP; trap - EXIT INT TERM; exit 130' INT
+            trap 'CLEANUP_LINUX_PKG_TMP; trap - EXIT INT TERM; exit 143' TERM
             TMP_ZIP="${TMP_DL_DIR}/${ZIP_NAME}"
 
             msg "${CYAN}   -> 正在通过国内多级高速镜像源下载并校验 ${ZIP_NAME}...${NC}"
@@ -347,7 +356,8 @@ EOF
                     fi
                 fi
                 if [ "$_pl_verified" -ne 1 ]; then
-                    rm -rf "$TMP_DL_DIR" 2>/dev/null || true
+                    CLEANUP_LINUX_PKG_TMP
+                    trap - EXIT INT TERM
                     msg "${RED}❌ 发布包解压校验失败或缺少核心文件（已保留现有服务与配置不变）${NC}"
                     exit 1
                 fi
@@ -358,11 +368,13 @@ EOF
                 pkill -x sing-box 2>/dev/null || killall sing-box 2>/dev/null || true
                 cubex_converge_single_store_links "$INSTALL_DIR" "$NATIVE_STORE_DIR" || true
                 cubex_extract_native_into_store "$TMP_ZIP" "$INSTALL_DIR" "$NATIVE_STORE_DIR"
-                rm -rf "$TMP_DL_DIR" 2>/dev/null || true
+                CLEANUP_LINUX_PKG_TMP
+                trap - EXIT INT TERM
                 NEED_DOWNLOAD=0
                 msg "${GREEN}✅ 完整归档已成功释放至 ${INSTALL_DIR} (单卷 store: ${NATIVE_STORE_DIR})${NC}"
             else
-                rm -rf "$TMP_DL_DIR" 2>/dev/null || true
+                CLEANUP_LINUX_PKG_TMP
+                trap - EXIT INT TERM
                 msg "${RED}❌ 完整离线包 (${ZIP_NAME}) 下载或 SHA256 校验失败！（已保留现有服务与配置不变）${NC}"
                 msg "${YELLOW}👉 国内无代理环境离线部署指引:${NC}"
                 msg "   1. 从 GitHub Releases（或国内镜像）下载完整发布包: ${BOLD}${ZIP_NAME}${NC}"

@@ -768,6 +768,10 @@ func (s *Server) handleSystemBackupImport(w http.ResponseWriter, r *http.Request
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if r.ContentLength > backup.MaxBackupUploadBytes {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, backup.MaxBackupUploadBytes)
 	var stream io.Reader
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))

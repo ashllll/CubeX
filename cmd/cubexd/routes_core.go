@@ -825,7 +825,11 @@ func (s *Server) handleThemeImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "theme manager not initialized", http.StatusInternalServerError)
 		return
 	}
-	// Hard limit request body to 35 MB
+	// Hard limit request body to 35 MB (short-circuit oversized Content-Length before streaming/ImportTheme precheck)
+	if r.ContentLength > themes.MaxPackageSizeBytes {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, themes.MaxPackageSizeBytes)
 	var stream io.Reader
 	var size int64 = r.ContentLength
@@ -851,6 +855,10 @@ func (s *Server) handleThemeImport(w http.ResponseWriter, r *http.Request) {
 		size = header.Size
 	} else {
 		stream = r.Body
+	}
+	if size > themes.MaxPackageSizeBytes {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+		return
 	}
 	meta, err := s.themeMgr.ImportTheme(stream, size)
 	if err != nil {
