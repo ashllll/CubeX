@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -59,12 +60,20 @@ type ProxiesResponse struct {
 	Proxies map[string]ProxyEntry `json:"proxies"`
 }
 
+// VersionResponse 为 `/version` 响应体。
+type VersionResponse struct {
+	Meta    bool   `json:"meta"`
+	Premium bool   `json:"premium"`
+	Version string `json:"version"`
+}
+
 // Client 统一封装 Mihomo / sing-box Clash REST API 访问，强制规范化 BaseURL 并统一超时与鉴权。
 type Client struct {
-	BaseURL        string
-	Secret         string
-	SecretProvider func() string
-	HTTPClient     *http.Client
+	BaseURL          string
+	Secret           string
+	SecretProvider   func() string
+	EndpointProvider func() (baseURL, secret string)
+	HTTPClient       *http.Client
 }
 
 // NewClient 创建规范化的 Clash API 客户端（自动补全缺少的 http:// scheme 并截断尾部斜杠）。
@@ -79,8 +88,44 @@ func NewClient(baseURL, secret string, httpClient *http.Client) *Client {
 	}
 }
 
+// NewOneShotClient 创建禁用 Keep-Alive 复用的独立探针客户端，防止双槽切换/排空探测误复用旧槽长连接。
+func NewOneShotClient(baseURL, secret string, timeout time.Duration) *Client {
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	return NewClient(baseURL, secret, &http.Client{
+		Timeout:   timeout,
+		Transport: &http.Transport{DisableKeepAlives: true},
+	})
+}
+
+func (c *Client) resolveEndpoint() (baseURL, secret string) {
+	if c == nil {
+		return "", ""
+	}
+	if c.EndpointProvider != nil {
+		base, sec := c.EndpointProvider()
+		return config.NormalizeBaseURL(base), sec
+	}
+	base := config.NormalizeBaseURL(c.BaseURL)
+	sec := c.Secret
+	if c.SecretProvider != nil {
+		sec = c.SecretProvider()
+	}
+	return base, sec
+}
+
+// HasEndpoint reports whether the client has either a static BaseURL or a dynamic EndpointProvider.
+func (c *Client) HasEndpoint() bool {
+	if c == nil {
+		return false
+	}
+	return c.EndpointProvider != nil || strings.TrimSpace(c.BaseURL) != ""
+}
+
 func (c *Client) newRequest(ctx context.Context, method, path string, body []byte) (*http.Request, error) {
-	if c == nil || c.BaseURL == "" {
+	baseURL, secret := c.resolveEndpoint()
+	if baseURL == "" {
 		return nil, fmt.Errorf("clash api base url is empty")
 	}
 	var bodyReader *bytes.Reader
@@ -90,19 +135,15 @@ func (c *Client) newRequest(ctx context.Context, method, path string, body []byt
 	var req *http.Request
 	var err error
 	if bodyReader != nil {
-		req, err = http.NewRequestWithContext(ctx, method, c.BaseURL+path, bodyReader)
+		req, err = http.NewRequestWithContext(ctx, method, baseURL+path, bodyReader)
 	} else {
-		req, err = http.NewRequestWithContext(ctx, method, c.BaseURL+path, nil)
+		req, err = http.NewRequestWithContext(ctx, method, baseURL+path, nil)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
-	}
-	secret := c.Secret
-	if c.SecretProvider != nil {
-		secret = c.SecretProvider()
 	}
 	if secret != "" {
 		req.Header.Set("Authorization", "Bearer "+secret)
@@ -124,11 +165,66 @@ func (c *Client) GetConnections(ctx context.Context) (*ConnectionsResponse, erro
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status %d fetching connections", resp.StatusCode)
 	}
+	const maxConnectionsPayloadBytes = 32 << 20
+	lr := &io.LimitedReader{R: resp.Body, N: maxConnectionsPayloadBytes + 1}
 	var out ConnectionsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(lr).Decode(&out); err != nil {
+		return nil, err
+	}
+	if lr.N <= 0 {
+		return nil, fmt.Errorf("connections response exceeded %d bytes", maxConnectionsPayloadBytes)
+	}
+	return &out, nil
+}
+
+// GetVersion 查询当前内核版本标识（GET /version）。
+func (c *Client) GetVersion(ctx context.Context) (*VersionResponse, error) {
+	req, err := c.newRequest(ctx, http.MethodGet, "/version", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer netutil.DrainAndCloseBody(resp)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status %d fetching version", resp.StatusCode)
+	}
+	var out VersionResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out); err != nil {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// ReloadConfig 请求运行中的 Mihomo 内核进程内热重载指定配置文件（PUT /configs?force=...）。
+func (c *Client) ReloadConfig(ctx context.Context, configPath string, force bool) error {
+	if strings.TrimSpace(configPath) == "" {
+		return fmt.Errorf("reload config path is empty")
+	}
+	payload, err := json.Marshal(map[string]string{"path": configPath})
+	if err != nil {
+		return err
+	}
+	path := "/configs?force=false"
+	if force {
+		path = "/configs?force=true"
+	}
+	req, err := c.newRequest(ctx, http.MethodPut, path, payload)
+	if err != nil {
+		return err
+	}
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer netutil.DrainAndCloseBody(resp)
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("clash api reload config status %d: %s", resp.StatusCode, strings.TrimSpace(string(rawErr)))
+	}
+	return nil
 }
 
 // DeleteConnection 关闭指定 ID 的活跃连接。
@@ -229,7 +325,7 @@ func (c *Client) SwitchProxy(ctx context.Context, groupName, targetNode string) 
 
 // ProbeNodeDelay 通过 Clash API 对单个节点发起延迟测速。
 func (c *Client) ProbeNodeDelay(ctx context.Context, nodeName, probeURL string, timeout time.Duration) (int, bool) {
-	if c == nil || c.BaseURL == "" {
+	if !c.HasEndpoint() {
 		return 0, false
 	}
 	u := fmt.Sprintf("/proxies/%s/delay?url=%s&timeout=%d",

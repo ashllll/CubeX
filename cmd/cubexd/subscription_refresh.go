@@ -50,6 +50,7 @@ type subscriptionRefresher struct {
 	reload           func() error
 	reloadWithNotice func(map[string]any) error
 	scheduleProbe    func([]string)
+	isDraining       func() bool
 	gc               func()
 	logf             func(string, ...any)
 	now              func() time.Time
@@ -117,6 +118,9 @@ func (r *subscriptionRefresher) UpdateOne(ctx context.Context, id string, force 
 			r.unlock()
 		}
 	}()
+	if r.isDraining != nil && r.isDraining() {
+		return singleSubscriptionRefreshResult{Err: fmt.Errorf("controller is draining")}
+	}
 	return r.updateOneLocked(ctx, id, force)
 }
 
@@ -353,6 +357,9 @@ func (r *subscriptionRefresher) UpdateAll(ctx context.Context, autoOnly bool) (i
 			r.unlock()
 		}
 	}()
+	if r.isDraining != nil && r.isDraining() {
+		return 0, 0, nil, fmt.Errorf("controller is draining")
+	}
 	return r.updateAllLocked(ctx, autoOnly)
 }
 
@@ -596,6 +603,7 @@ func (s *Server) newSubscriptionRefresher() *subscriptionRefresher {
 			return s.reloadActiveEngineWithNotice("订阅更新已保存", resp)
 		},
 		scheduleProbe: s.scheduleBackgroundSubNodesProbe,
+		isDraining:    s.draining.Load,
 		gc: func() {
 			runtime.GC()
 			debug.FreeOSMemory()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/compiler"
 	"github.com/zyeyefyass/CubeX/internal/dataplane"
 	"github.com/zyeyefyass/CubeX/internal/engine"
 	"github.com/zyeyefyass/CubeX/internal/lifecycle"
@@ -12,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -60,7 +62,7 @@ func (s *Server) Run(listenAddr string, ln net.Listener, handoff bool) error {
 			BlockIPv6AAAA: !bootIR.Network.IPv6,
 		})
 	}
-	handler := recoveryMiddleware(gzipMiddleware(corsMiddleware(authMiddleware(s.authMgr, mux))))
+	handler := s.panelActivityMiddleware(recoveryMiddleware(gzipMiddleware(corsMiddleware(authMiddleware(s.authMgr, mux)))))
 	httpServer := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -192,12 +194,176 @@ func (s *Server) syncKernelFastPath(ir *schema.ConfigIR) {
 	})
 }
 
+// A boot-time sweep can precede the first switch. Give it the same
+// cancellation boundary as subsequent sweeps.
+func (s *Server) purgeContextForEpoch(seq uint64) context.Context {
+	s.rosPurgeEpochMu.Lock()
+	defer s.rosPurgeEpochMu.Unlock()
+	if s.draining.Load() || seq != s.rosPurgeSeq.Load() {
+		return nil
+	}
+	if s.rosPurgeCtx == nil {
+		s.rosPurgeCtx, s.rosPurgeCancel = context.WithCancel(context.Background())
+	}
+	return s.rosPurgeCtx
+}
+
+func (s *Server) beginServerSwitchFence() uint64 {
+	if s == nil {
+		return 0
+	}
+	s.rosPurgeEpochMu.Lock()
+	seq := s.rosPurgeSeq.Add(1)
+	prevCancel := s.rosPurgeCancel
+	ctx, cancel := context.WithCancel(context.Background())
+	s.rosPurgeCtx = ctx
+	s.rosPurgeCancel = cancel
+	s.rosPurgeEpochMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+	}
+	// Drain any in-flight RouterOS connection purge from superseded server switch calls before executing the new switch.
+	s.rosPurgeMu.Lock()
+	s.rosPurgeMu.Unlock()
+	return seq
+}
+
+func (s *Server) switchEngine(target schema.EngineType) (*engine.SwitchResult, uint64, error) {
+	srvSeq := s.beginServerSwitchFence()
+	var res *engine.SwitchResult
+	var err error
+	if s != nil && s.switchEngineFn != nil {
+		res, err = s.switchEngineFn(target)
+	} else {
+		res, err = s.engMgr.SwitchEngine(target)
+	}
+	if res != nil && res.SwitchEpoch == 0 {
+		res.SwitchEpoch = srvSeq
+	}
+	return res, srvSeq, err
+}
+
+func (s *Server) resolveDisjointSwitchFakeIPPools(res *engine.SwitchResult) (string, string, bool) {
+	if res == nil {
+		return "", "", false
+	}
+	fromEng := schema.NormalizeEngineType(res.FromEngine)
+	toEng := schema.NormalizeEngineType(res.ToEngine)
+	if fromEng == "" || toEng == "" || fromEng == toEng {
+		return "", "", false
+	}
+	oldRaw := strings.TrimSpace(res.OldFakeIPCIDR)
+	newRaw := strings.TrimSpace(res.NewFakeIPCIDR)
+	if oldRaw == "" && newRaw == "" {
+		fakeIPActive := true
+		cfgRange := ""
+		if s != nil && s.engMgr != nil {
+			if ir := s.engMgr.GetIR(); ir != nil {
+				fakeIPActive = ir.DNS.EnableFakeIP && !ir.Meta.ProxyPaused && ir.Meta.ProxyMode != schema.ModeDirect
+				cfgRange = ir.DNS.FakeIPRange
+			}
+		}
+		if fakeIPActive {
+			oldRaw = compiler.ResolveCoreFakeIPRange(cfgRange, fromEng)
+			newRaw = compiler.ResolveCoreFakeIPRange(cfgRange, toEng)
+		}
+	}
+	oldPfx, err1 := netip.ParsePrefix(oldRaw)
+	newPfx, err2 := netip.ParsePrefix(newRaw)
+	if err1 != nil || err2 != nil {
+		return "", "", false
+	}
+	oldPfx = oldPfx.Masked()
+	newPfx = newPfx.Masked()
+	if !oldPfx.Addr().Is4() || !newPfx.Addr().Is4() || oldPfx.Overlaps(newPfx) {
+		return "", "", false
+	}
+	return oldPfx.String(), newPfx.String(), true
+}
+
+func (s *Server) shouldScheduleROSPurgeAfterSwitch(res *engine.SwitchResult) bool {
+	if s == nil || s.rosMgr == nil || res == nil || !res.Success {
+		return false
+	}
+	if res.InPlaceReloaded || res.MBBUsed || res.MBBDraining {
+		return false
+	}
+	if s.engMgr != nil && s.engMgr.HasDrainingSlot() {
+		return false
+	}
+	_, _, disjoint := s.resolveDisjointSwitchFakeIPPools(res)
+	return disjoint
+}
+
+// purgeROSConnectionsForCompletedSwitch purges RouterOS Fake-IP connection tracking entries ONLY after
+// a classic non-MBB cross-engine stop-and-replace switch whose outgoing and incoming Fake-IP CIDRs are
+// provably disjoint, and binds the purge strictly to the originating switch epoch so rapid switch-backs
+// (A -> B -> A) or shared custom pools (e.g. 198.19.0.0/17) never delete active sessions.
+func (s *Server) purgeROSConnectionsForCompletedSwitch(srvSeq uint64, res *engine.SwitchResult) int {
+	if !s.shouldScheduleROSPurgeAfterSwitch(res) {
+		return 0
+	}
+	oldCIDR, newCIDR, disjoint := s.resolveDisjointSwitchFakeIPPools(res)
+	if !disjoint {
+		return 0
+	}
+	s.rosPurgeMu.RLock()
+	defer s.rosPurgeMu.RUnlock()
+	if srvSeq > 0 && s.rosPurgeSeq.Load() != srvSeq {
+		return 0
+	}
+	baseCtx := s.purgeContextForEpoch(srvSeq)
+	if baseCtx == nil {
+		return 0
+	}
+	if s.switchEngineFn == nil && s.engMgr != nil && res.SwitchEpoch > 0 {
+		engCtx, release, active := s.engMgr.AcquireEpochSideEffect(res.SwitchEpoch, res.ToEngine, 1500*time.Millisecond)
+		if !active {
+			return 0
+		}
+		defer release()
+		ctx, cancel := context.WithCancel(engCtx)
+		defer cancel()
+		stop := context.AfterFunc(baseCtx, cancel)
+		defer stop()
+		if baseCtx.Err() != nil {
+			return 0
+		}
+		return s.rosMgr.PurgeFakeIPConnectionsByCIDRsContext(
+			ctx,
+			[]string{oldCIDR},
+			[]string{newCIDR},
+			func() bool {
+				return (srvSeq == 0 || s.rosPurgeSeq.Load() == srvSeq) &&
+					!s.engMgr.HasDrainingSlot() &&
+					s.engMgr.IsSwitchEpochActive(res.SwitchEpoch, res.ToEngine)
+			},
+		)
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, 1500*time.Millisecond)
+	defer cancel()
+	return s.rosMgr.PurgeFakeIPConnectionsByCIDRsContext(
+		ctx,
+		[]string{oldCIDR},
+		[]string{newCIDR},
+		func() bool {
+			if srvSeq > 0 && s.rosPurgeSeq.Load() != srvSeq {
+				return false
+			}
+			if s.engMgr != nil && s.engMgr.HasDrainingSlot() {
+				return false
+			}
+			return true
+		},
+	)
+}
+
 func (s *Server) handleReloadConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	_, res, err := s.mutateIR(ConfigApplyReload, 0, func(ir *schema.ConfigIR) error {
+	appliedIR, res, err := s.mutateIR(ConfigApplyReload, 0, func(ir *schema.ConfigIR) error {
 		s.syncDevicePoliciesToIR(ir)
 		return nil
 	})
@@ -205,7 +371,10 @@ func (s *Server) handleReloadConfig(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"status": "error", "error": err.Error(), "result": res})
 		return
 	}
-	s.purgeConntrackForDirectBypass()
+	directMode := appliedIR != nil && (appliedIR.Meta.ProxyPaused || appliedIR.Meta.ProxyMode == schema.ModeDirect)
+	if directMode {
+		s.purgeConntrackForDirectBypass()
+	}
 	sendJSON(w, map[string]any{
 		"status":  "ok",
 		"message": "分流策略与配置已成功同步重载",
@@ -222,11 +391,7 @@ func (s *Server) handleHostHotRestart(w http.ResponseWriter, r *http.Request) {
 	if activeEng == "" {
 		activeEng = schema.EngineMihomo
 	}
-	res, err := s.engMgr.SwitchEngine(activeEng)
-	var purged int
-	if s.rosMgr != nil {
-		purged = s.rosMgr.PurgeStaleFakeIPConnections()
-	}
+	res, srvSeq, err := s.switchEngine(activeEng)
 	if err != nil {
 		sendJSON(w, map[string]any{
 			"success": false,
@@ -234,6 +399,7 @@ func (s *Server) handleHostHotRestart(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	purged := s.purgeROSConnectionsForCompletedSwitch(srvSeq, res)
 	var elapsed int64
 	if res != nil {
 		elapsed = res.ElapsedMs
@@ -309,10 +475,15 @@ func (s *Server) handleEngineSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 	var result *engine.SwitchResult
 	var err error
-	if s.coordinator != nil {
+	var srvSeq uint64
+	if s.coordinator != nil && s.switchEngineFn == nil {
+		srvSeq = s.beginServerSwitchFence()
 		result, err = s.coordinator.CoordinatedSwitchEngine(r.Context(), string(target))
+		if result != nil && result.SwitchEpoch == 0 {
+			result.SwitchEpoch = srvSeq
+		}
 	} else {
-		result, err = s.engMgr.SwitchEngine(target)
+		result, srvSeq, err = s.switchEngine(target)
 	}
 	if err != nil {
 		errSummary := summarizeTimelineErr(err)
@@ -325,10 +496,12 @@ func (s *Server) handleEngineSwitch(w http.ResponseWriter, r *http.Request) {
 		cost = result.TotalCostMs
 	}
 	telemetry.GetGlobalFlightRecorder().Record(telemetry.CatEngineSwitch, "INFO", fmt.Sprintf("内核已平滑切换至 %s（耗时 %dms），上网未中断", target, cost), cost)
-	if s.rosMgr != nil {
+	if s.shouldScheduleROSPurgeAfterSwitch(result) {
+		epochSnap := srvSeq
+		resSnap := result
 		SafeGo("SwitchEngineROSPurge", func() {
 			time.Sleep(150 * time.Millisecond)
-			if purged := s.rosMgr.PurgeStaleFakeIPConnections(); purged > 0 {
+			if purged := s.purgeROSConnectionsForCompletedSwitch(epochSnap, resSnap); purged > 0 {
 				s.logBuffer.Add("INFO", "ENGINE", fmt.Sprintf("双核无感切换调和: 已清理 RouterOS 连接跟踪表中 %d 条残留 Fake-IP 僵尸连接", purged))
 			}
 		})
@@ -463,7 +636,9 @@ func (s *Server) executeTimedDirectAutoRestore(epoch uint64, targetUntil int64) 
 	s.directAutoRestoreTimer = nil
 	s.directTimerMu.Unlock()
 
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		return
+	}
 	defer s.subSyncMu.Unlock()
 
 	// Recheck generation after acquiring lock in case user manually canceled/switched concurrently
@@ -538,7 +713,10 @@ func (s *Server) handleEngineMode(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unsupported proxy mode (allowed: rule, global, direct)", http.StatusBadRequest)
 		return
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	defer s.subSyncMu.Unlock()
 	ir := s.engMgr.GetIR()
 	if ir == nil {
@@ -676,7 +854,10 @@ func (s *Server) handleEnginePause(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	defer s.subSyncMu.Unlock()
 	ir := s.engMgr.GetIR()
 	if ir == nil {

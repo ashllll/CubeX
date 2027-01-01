@@ -51,6 +51,70 @@
       "pattern": "iptables\\s+-t\\s+nat\\s+-(?:I|A)\\s+PREROUTING\\s+(?:\\d+\\s+)?-p\\s+tcp\\s+--dport\\s+2026\\s+-j\\s+DNAT",
       "message": "An unconditional panel redirect accepts traffic outside LAN.",
       "fix_hint": "Match both incoming LAN device and destination LAN address."
+    },
+    {
+      "id": "CUBEX_UNGUARDED_RELOAD_TIMER",
+      "severity": "P1",
+      "extensions": [".go"],
+      "pattern": "\\boverrideReloadTimer\\s*=\\s*time\\.AfterFunc\\(",
+      "message": "Ad-hoc global reload timers bypass Server.subSyncMu and draining checks",
+      "fix_hint": "Route debounced engine reloads through Server.scheduleConfigReload under subSyncMu."
+    },
+    {
+      "id": "CUBEX_RAW_DRAIN_ROUTE_DEL_AFTER_STOP",
+      "severity": "P1",
+      "extensions": [".go"],
+      "pattern": "exec\\.Command\\(\\s*ipBin\\(\\)\\s*,\\s*\"route\"\\s*,\\s*\"del\"\\s*,\\s*dr\\.poolCIDR",
+      "message": "Deleting draining slot Fake-IP routes after process stop creates a local FIB routing blackhole",
+      "fix_hint": "Use detachDrainingSlotRoutesForOS before signaling the draining process."
+    },
+    {
+      "id": "CUBEX_UNGUARDED_SUBSYNCMU_LOCK",
+      "severity": "P1",
+      "extensions": [".go"],
+      "exclude_path_globs": ["*_test.go", "cmd/cubexd/server.go", "cmd/cubexd/subscription_refresh.go"],
+      "pattern": "\\bs\\.subSyncMu\\.Lock\\(\\)",
+      "message": "Direct s.subSyncMu.Lock() in config write handlers can mutate disk or memory after controller handoff sets draining",
+      "fix_hint": "Use s.acquireConfigWriteLock() or s.mutateIR() so draining controllers immediately reject late writes."
+    },
+    {
+      "id": "CUBEX_UNCANCELED_SWEEPER_ROS_PURGE",
+      "severity": "P1",
+      "extensions": [".go"],
+      "exclude_path_globs": ["*_test.go", "cmd/cubexd/routes_ha.go", "cmd/cubexd/lifecycle.go"],
+      "pattern": "\\.rosMgr\\.PurgeStaleFakeIPConnections\\(\\)",
+      "message": "Background patrol or boot RouterOS purges must bind to switch epoch, core-not-ready state, and cancelable rosPurgeCtx",
+      "fix_hint": "Use Server.purgeROSConntrackInSweeper() or PurgeFakeIPConnectionsByCIDRsContext with epoch and readiness guards."
+    },
+    {
+      "id": "CUBEX_STALE_CLASH_ENDPOINT",
+      "severity": "P1",
+      "extensions": [
+        ".go"
+      ],
+      "pattern": "\\b(?:adblockMgr|devMgr)\\.SetClashSecretProvider\\(|\\bClashAPISecretProvider:\\s*dynamicClashSecret\\b",
+      "message": "A live token may be sent to a stale endpoint after control port changes.",
+      "fix_hint": "Resolve both endpoint and secret from a single runtime snapshot."
+    },
+    {
+      "id": "CUBEX_RAW_HANDOFF_EQUALITY",
+      "severity": "P1",
+      "extensions": [
+        ".go"
+      ],
+      "pattern": "reflect\\.DeepEqual\\(\\s*m\\.runtimeIR\\s*,\\s*m\\.ir\\s*\\)",
+      "message": "Comparing raw snapshots can reject synchronized handoffs after a background probe.",
+      "fix_hint": "Use sameHandoffConfig to preserve policy differences and ignore probe metadata."
+    },
+    {
+      "id": "CUBEX_SWITCH_EPOCH_RELOAD",
+      "severity": "P1",
+      "extensions": [
+        ".go"
+      ],
+      "pattern": "\\bsrvSeq\\s*:?=\\s*s\\.rosPurgeSeq\\.Load\\(\\)",
+      "message": "Reading the latest epoch after switching can authorize a stale cleanup.",
+      "fix_hint": "Carry the original server fence returned by switchEngine."
     }
   ]
 }

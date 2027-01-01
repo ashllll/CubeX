@@ -295,7 +295,11 @@ func (s *Server) handleSubBatchAdd(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		w.WriteHeader(http.StatusConflict)
+		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	defer s.subSyncMu.Unlock()
 	ir := s.engMgr.GetIR()
 	addedCount := 0
@@ -351,6 +355,49 @@ func (s *Server) handleSubBatchAdd(w http.ResponseWriter, r *http.Request) {
 	sendJSON(w, resp)
 }
 
+func pruneRemovedGroupMembers(g *schema.StrategyGroup, removed map[string]bool, removedPrefix string, surviving map[string]bool) {
+	if g == nil || (len(removed) == 0 && removedPrefix == "") {
+		return
+	}
+	shouldRemove := func(name string) bool {
+		if surviving != nil && surviving[name] {
+			return false
+		}
+		return removed[name] || (removedPrefix != "" && strings.HasPrefix(name, removedPrefix))
+	}
+	filterOptional := func(items []string) []string {
+		if len(items) == 0 {
+			return items
+		}
+		out := make([]string, 0, len(items))
+		for _, name := range items {
+			if !shouldRemove(name) {
+				out = append(out, name)
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	}
+	newGrpProxies := make([]string, 0, len(g.Proxies))
+	for _, name := range g.Proxies {
+		if !shouldRemove(name) {
+			newGrpProxies = append(newGrpProxies, name)
+		}
+	}
+	g.Proxies = newGrpProxies
+	g.PinnedProxies = filterOptional(g.PinnedProxies)
+	g.AutoPrunedProxies = filterOptional(g.AutoPrunedProxies)
+	if shouldRemove(g.Now) {
+		if len(newGrpProxies) > 0 {
+			g.Now = newGrpProxies[0]
+		} else {
+			g.Now = ""
+		}
+	}
+}
+
 func (s *Server) handleSubDelete(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -367,39 +414,46 @@ func (s *Server) handleSubDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "id required", http.StatusBadRequest)
 		return
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	defer s.subSyncMu.Unlock()
 	ir := s.engMgr.GetIR()
-	newSubs := make([]schema.Subscription, 0)
+	newSubs := make([]schema.Subscription, 0, len(ir.Subscriptions))
+	var deletedSubName string
+	remainingSubNames := make(map[string]bool, len(ir.Subscriptions))
 	for _, sub := range ir.Subscriptions {
 		if sub.ID != req.ID {
 			newSubs = append(newSubs, sub)
+			if sub.Name != "" {
+				remainingSubNames[sub.Name] = true
+			}
+		} else {
+			deletedSubName = sub.Name
 		}
 	}
 	ir.Subscriptions = newSubs
 	// Remove proxies belonging to this sub
-	newProxies := make([]schema.ProxyNode, 0)
+	newProxies := make([]schema.ProxyNode, 0, len(ir.Proxies))
 	removedNames := make(map[string]bool)
+	survivingNames := make(map[string]bool, len(ir.Proxies))
 	for _, p := range ir.Proxies {
 		if p.SubID == req.ID {
 			removedNames[p.Name] = true
 		} else {
 			newProxies = append(newProxies, p)
+			survivingNames[p.Name] = true
 		}
 	}
 	ir.Proxies = newProxies
-	// Clean up groups
+	deletedPrefix := ""
+	if deletedSubName != "" && !remainingSubNames[deletedSubName] {
+		deletedPrefix = fmt.Sprintf("[%s]", deletedSubName)
+	}
+	// Clean up groups (including persisted strict-sensitive pins and auto-pruned records)
 	for i := range ir.Groups {
-		newGrpProxies := make([]string, 0)
-		for _, name := range ir.Groups[i].Proxies {
-			if !removedNames[name] {
-				newGrpProxies = append(newGrpProxies, name)
-			}
-		}
-		ir.Groups[i].Proxies = newGrpProxies
-		if removedNames[ir.Groups[i].Now] && len(newGrpProxies) > 0 {
-			ir.Groups[i].Now = newGrpProxies[0]
-		}
+		pruneRemovedGroupMembers(&ir.Groups[i], removedNames, deletedPrefix, survivingNames)
 	}
 	if err := s.applyConfigIR(ir); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -425,7 +479,10 @@ func (s *Server) handleSubToggle(w http.ResponseWriter, r *http.Request) {
 		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
 		return
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	defer s.subSyncMu.Unlock()
 	ir := s.engMgr.GetIR()
 	for i := range ir.Subscriptions {
@@ -508,7 +565,10 @@ func (s *Server) handleNodeAdd(w http.ResponseWriter, r *http.Request) {
 
 	}
 
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	defer s.subSyncMu.Unlock()
 	ir := s.engMgr.GetIR()
 	if ir == nil {
@@ -611,7 +671,11 @@ func (s *Server) handleNodeBatchAdd(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"ok": false, "error": "请至少提供一个有效的节点链接"})
 		return
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		w.WriteHeader(http.StatusConflict)
+		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	defer s.subSyncMu.Unlock()
 	ir := s.engMgr.GetIR()
 	addedCount := 0
@@ -700,7 +764,10 @@ func (s *Server) handleNodeDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "name required", http.StatusBadRequest)
 		return
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	ir := s.engMgr.GetIR()
 	newProxies := make([]schema.ProxyNode, 0)
 	for _, p := range ir.Proxies {
@@ -709,17 +776,9 @@ func (s *Server) handleNodeDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ir.Proxies = newProxies
+	removedNames := map[string]bool{req.Name: true}
 	for i := range ir.Groups {
-		newGrpProxies := make([]string, 0)
-		for _, name := range ir.Groups[i].Proxies {
-			if name != req.Name {
-				newGrpProxies = append(newGrpProxies, name)
-			}
-		}
-		ir.Groups[i].Proxies = newGrpProxies
-		if ir.Groups[i].Now == req.Name && len(newGrpProxies) > 0 {
-			ir.Groups[i].Now = newGrpProxies[0]
-		}
+		pruneRemovedGroupMembers(&ir.Groups[i], removedNames, "", nil)
 	}
 	err := s.UpdateIRAndReload(ir, 50*time.Millisecond)
 	s.subSyncMu.Unlock()
@@ -833,7 +892,10 @@ func (s *Server) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	defer s.subSyncMu.Unlock()
 	ir := s.engMgr.GetIR()
 	if ir == nil {
@@ -981,7 +1043,10 @@ func (s *Server) handleNodeToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reqSubID := strings.TrimSpace(req.SubID)
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		sendJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
 	ir := s.engMgr.GetIR()
 	if ir == nil {
 		s.subSyncMu.Unlock()
@@ -1107,7 +1172,10 @@ func (s *Server) handleGroupSelect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "group and node required", http.StatusBadRequest)
 		return
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	ir := s.engMgr.GetIR()
 	updated := false
 	for i := range ir.Groups {
@@ -1187,7 +1255,10 @@ func (s *Server) handleMinimalGroupsToggle(w http.ResponseWriter, r *http.Reques
 		writeDecodeJSONError(w, err)
 		return
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	ir := s.engMgr.GetIR()
 	ir.Meta.MinimalGroups = req.MinimalGroups
 	err := s.applyConfigIR(ir)
@@ -1230,7 +1301,10 @@ func (s *Server) handleGroupRuleToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	defer s.subSyncMu.Unlock()
 
 	ir := s.engMgr.GetIR()
@@ -1319,7 +1393,11 @@ func (s *Server) handleCustomGroupAdd(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"ok": false, "error": "业务分流名称不能为空"})
 		return
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		w.WriteHeader(http.StatusConflict)
+		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	ir := s.engMgr.GetIR()
 	for _, g := range ir.Groups {
 		if g.Name == req.Name {
@@ -1426,7 +1504,11 @@ func (s *Server) handleSubEdit(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"ok": false, "error": "订阅 ID 不能为空"})
 		return
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		w.WriteHeader(http.StatusConflict)
+		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	ir := s.engMgr.GetIR()
 	subIdx := -1
 	for i := range ir.Subscriptions {
@@ -1521,7 +1603,11 @@ func (s *Server) handleSubEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Re-acquire lock and re-read fresh IR before applying replacement
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		w.WriteHeader(http.StatusConflict)
+		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	ir = s.engMgr.GetIR()
 	subIdx = -1
 	for i := range ir.Subscriptions {
@@ -1599,11 +1685,16 @@ func (s *Server) handleCustomGroupDelete(w http.ResponseWriter, r *http.Request)
 		writeDecodeJSONError(w, err)
 		return
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	ir := s.engMgr.GetIR()
-	newGroups := make([]schema.StrategyGroup, 0)
+	newGroups := make([]schema.StrategyGroup, 0, len(ir.Groups))
+	removedGroup := map[string]bool{req.Name: true}
 	for _, g := range ir.Groups {
 		if g.Name != req.Name {
+			pruneRemovedGroupMembers(&g, removedGroup, "", nil)
 			newGroups = append(newGroups, g)
 		}
 	}
@@ -1735,7 +1826,11 @@ func (s *Server) handleSubRollback(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"ok": false, "error": "缺少订阅 ID"})
 		return
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		w.WriteHeader(http.StatusConflict)
+		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	defer s.subSyncMu.Unlock()
 	if s.subSnapshots == nil {
 		sendJSON(w, map[string]any{"ok": false, "error": "订阅快照服务未初始化"})
@@ -2261,21 +2356,22 @@ func (s *Server) handleProxyDelay(w http.ResponseWriter, r *http.Request) {
 	}
 	res := s.testNodeRealDelayFresh(*targetNode, clashPort, clashSecret)
 	// Re-read fresh IR under lock after the multi-second probe so concurrent edits are never overwritten.
-	s.subSyncMu.Lock()
-	if freshIR := s.engMgr.GetIR(); freshIR != nil {
-		for i := range freshIR.Proxies {
-			if freshIR.Proxies[i].Name == name {
-				freshIR.Proxies[i].Delay = res.Delay
-				freshIR.Proxies[i].DelayStatus = res.Status
-				freshIR.Proxies[i].DelayText = res.StatusText
-				if err := s.applyConfigIR(freshIR); err != nil && s.logBuffer != nil {
-					s.logBuffer.Add("WARN", "DELAY", "节点测速结果持久化失败: "+err.Error())
+	if lErr := s.acquireConfigWriteLock(); lErr == nil {
+		if freshIR := s.engMgr.GetIR(); freshIR != nil {
+			for i := range freshIR.Proxies {
+				if freshIR.Proxies[i].Name == name {
+					freshIR.Proxies[i].Delay = res.Delay
+					freshIR.Proxies[i].DelayStatus = res.Status
+					freshIR.Proxies[i].DelayText = res.StatusText
+					if err := s.applyConfigIR(freshIR); err != nil && s.logBuffer != nil {
+						s.logBuffer.Add("WARN", "DELAY", "节点测速结果持久化失败: "+err.Error())
+					}
+					break
 				}
-				break
 			}
 		}
+		s.subSyncMu.Unlock()
 	}
-	s.subSyncMu.Unlock()
 	sendJSON(w, map[string]any{
 		"ok":          true,
 		"name":        name,
@@ -2374,7 +2470,10 @@ subSpeedLoop:
 	if onlineCount > 0 {
 		avgDelay = int(totalDelay / int64(onlineCount))
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	latestIR := s.engMgr.GetIR()
 	for i := range latestIR.Proxies {
 		if req.ID != "" && latestIR.Proxies[i].SubID != req.ID {
@@ -2515,7 +2614,10 @@ proxiesSpeedLoop:
 	} else {
 		minDelay = 0
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	latestIR := s.engMgr.GetIR()
 	for i := range latestIR.Proxies {
 		if req.SubID != "" && latestIR.Proxies[i].SubID != req.SubID {
@@ -2986,7 +3088,11 @@ func (s *Server) handleFakeIPFilter(w http.ResponseWriter, r *http.Request) {
 		writeDecodeJSONError(w, err)
 		return
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		w.WriteHeader(http.StatusConflict)
+		sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
+		return
+	}
 	ir = s.engMgr.GetIR()
 	if ir == nil {
 		s.subSyncMu.Unlock()
@@ -3083,7 +3189,11 @@ func (s *Server) handleRuleOverrides(w http.ResponseWriter, r *http.Request) {
 		// Distinguish omitted fields (preserve existing) from explicit null or [] (clear).
 		var rawMap map[string]json.RawMessage
 		_ = json.Unmarshal(rawBody, &rawMap)
-		s.subSyncMu.Lock()
+		if err := s.acquireConfigWriteLock(); err != nil {
+			w.WriteHeader(http.StatusConflict)
+			sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 		spec := s.userOverrideMgr.GetSpec()
 		prevSpec := spec
 		if _, has := rawMap["force_direct_domains"]; has {
@@ -3222,18 +3332,20 @@ func cloneStrategyGroupsSnapshot(groups []schema.StrategyGroup) []schema.Strateg
 
 func computeStrategyGroupsDigest(groups []schema.StrategyGroup) string {
 	type sigItem struct {
-		Name    string   `json:"name"`
-		Type    string   `json:"type"`
-		Now     string   `json:"now"`
-		Proxies []string `json:"proxies"`
+		Name     string   `json:"name"`
+		Type     string   `json:"type"`
+		Strategy string   `json:"strategy,omitempty"`
+		Now      string   `json:"now"`
+		Proxies  []string `json:"proxies"`
 	}
 	items := make([]sigItem, 0, len(groups))
 	for _, g := range groups {
 		items = append(items, sigItem{
-			Name:    g.Name,
-			Type:    g.Type,
-			Now:     g.Now,
-			Proxies: g.Proxies,
+			Name:     g.Name,
+			Type:     g.Type,
+			Strategy: g.Strategy,
+			Now:      g.Now,
+			Proxies:  g.Proxies,
 		})
 	}
 	raw, err := json.Marshal(items)
@@ -3297,9 +3409,13 @@ func (s *Server) scheduleBackgroundSubNodesProbe(subIDs []string) {
 		}
 		_ = conn.Close()
 		var targets []schema.ProxyNode
+		wasHealthy := make(map[string]bool, len(ir.Proxies))
 		for _, p := range ir.Proxies {
 			if !p.Disabled && idSet[p.SubID] && p.Type != "direct" && p.Type != "block" && p.Type != "reject" && p.Server != "" && !schema.IsInformationalOrInvalidNode(p.Name) {
 				targets = append(targets, p)
+				if p.Delay > 0 && !schema.IsBrokenDelayStatus(p.DelayStatus) {
+					wasHealthy[p.Name] = true
+				}
 			}
 		}
 		if len(targets) == 0 {
@@ -3337,6 +3453,18 @@ func (s *Server) scheduleBackgroundSubNodesProbe(subIDs []string) {
 				default:
 				}
 				res := s.testNodeRealDelay(targetNode, clashPort, clashSecret)
+				// Transient jitter protection: a single failed background sample must not immediately
+				// demote a previously healthy node and trigger an unnecessary group re-sort/reload.
+				if wasHealthy[targetNode.Name] && schema.IsBrokenDelayStatus(res.Status) && !s.draining.Load() {
+					select {
+					case <-s.stopCh:
+						return
+					case <-time.After(250 * time.Millisecond):
+					}
+					if !s.draining.Load() {
+						res = s.testNodeRealDelay(targetNode, clashPort, clashSecret)
+					}
+				}
 				mu.Lock()
 				resultsByName[targetNode.Name] = res
 				mu.Unlock()
@@ -3352,7 +3480,9 @@ func (s *Server) scheduleBackgroundSubNodesProbe(subIDs []string) {
 			return
 		default:
 		}
-		s.subSyncMu.Lock()
+		if err := s.acquireConfigWriteLock(); err != nil {
+			return
+		}
 		latestIR := s.engMgr.GetIR()
 		if latestIR != nil && len(resultsByName) > 0 {
 			prevGroups := cloneStrategyGroupsSnapshot(latestIR.Groups)

@@ -33,12 +33,10 @@ func InjectQUICDegradationRule(
 func SelectAICompliantNodes(validNodes []string) []string {
 	var out []string
 	for _, n := range validNodes {
-		lower := strings.ToLower(n)
-		if strings.Contains(n, "香港") || strings.Contains(lower, "hk") ||
-			strings.Contains(n, "澳门") || strings.Contains(lower, "macau") ||
-			strings.Contains(n, "国内") || strings.Contains(lower, "china") || strings.Contains(n, "直连") {
+		if schema.IsRestrictedForSensitiveGroupNode(n) {
 			continue
 		}
+		lower := strings.ToLower(n)
 		if strings.Contains(n, "美") || strings.Contains(lower, "us") ||
 			strings.Contains(n, "日") || strings.Contains(lower, "jp") ||
 			strings.Contains(n, "新") || strings.Contains(lower, "sg") ||
@@ -68,9 +66,13 @@ func UpsertAICompliantGroup(groups []schema.StrategyGroup, validNodes []string) 
 	}
 	hasLiveMember := func(g schema.StrategyGroup) bool {
 		for _, m := range g.Proxies {
-			if live[m] {
-				return true
+			if !live[m] {
+				continue
 			}
+			if len(g.ExcludeKeywords) > 0 && schema.MatchesExcludeKeywords(m, g.ExcludeKeywords) {
+				continue
+			}
+			return true
 		}
 		return false
 	}
@@ -91,6 +93,15 @@ func UpsertAICompliantGroup(groups []schema.StrategyGroup, validNodes []string) 
 		return groups
 	}
 	if emptyIdx >= 0 {
+		if len(groups[emptyIdx].ExcludeKeywords) > 0 {
+			filtered := make([]string, 0, len(aiNodes))
+			for _, n := range aiNodes {
+				if !schema.MatchesExcludeKeywords(n, groups[emptyIdx].ExcludeKeywords) {
+					filtered = append(filtered, n)
+				}
+			}
+			aiNodes = filtered
+		}
 		groups[emptyIdx].Proxies = aiNodes
 		return groups
 	}

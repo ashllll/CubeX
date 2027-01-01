@@ -154,16 +154,58 @@ func SanitizeIR(ir *schema.ConfigIR) {
 	if !ir.Network.IPv6 {
 		ir.Proxies = FilterIPv6LiteralNodes(ir.Proxies)
 	}
-	// 2b. Auto-extract AI compliant nodes and inject/update "AI 专线" group
+	// 2b. Capture required sensitive groups and their originally configured members BEFORE ReconcilePolicyGroups
+	// collapses vanished custom pools, so UpsertAICompliantGroup can never silently inject external nodes into
+	// a required/custom-pool/rule-targeted sensitive group.
+	requiredSensitiveGroups, _, _ := collectRequiredSensitiveGroups(ir)
+	origRequiredMembers := make(map[string]map[string]bool, len(requiredSensitiveGroups))
+	for _, g := range ir.Groups {
+		if !requiredSensitiveGroups[g.Name] {
+			continue
+		}
+		allowed := make(map[string]bool, len(g.Proxies))
+		for _, m := range g.Proxies {
+			if trimmed := strings.TrimSpace(m); trimmed != "" && !schema.IsForbiddenSensitiveBuiltin(trimmed) {
+				allowed[trimmed] = true
+			}
+		}
+		origRequiredMembers[g.Name] = allowed
+	}
+	ir.Groups = ReconcilePolicyGroups(ir.Groups, ir.Proxies)
 	var validProxyNames []string
+	validConcreteMap := make(map[string]bool, len(ir.Proxies))
 	for _, p := range ir.Proxies {
+		pt := strings.ToLower(strings.TrimSpace(p.Type))
+		if pt == "direct" || pt == "block" || pt == "reject" {
+			continue
+		}
 		if p.Name != "" && !schema.IsInformationalOrInvalidNode(p.Name) {
 			validProxyNames = append(validProxyNames, p.Name)
+			validConcreteMap[p.Name] = true
 		}
 	}
 	ir.Groups = UpsertAICompliantGroup(ir.Groups, validProxyNames)
-	// 3. Reconcile Policy Groups (Clean dangling references & guard against empty outbounds)
-	ir.Groups = ReconcilePolicyGroups(ir.Groups, ir.Proxies)
+	if len(requiredSensitiveGroups) > 0 {
+		// Never allow UpsertAICompliantGroup to inject unconfigured external nodes into a required sensitive group.
+		for i := range ir.Groups {
+			name := ir.Groups[i].Name
+			if !requiredSensitiveGroups[name] {
+				continue
+			}
+			allowed := origRequiredMembers[name]
+			kept := make([]string, 0, len(ir.Groups[i].Proxies))
+			for _, m := range ir.Groups[i].Proxies {
+				if allowed[m] {
+					kept = append(kept, m)
+				}
+			}
+			ir.Groups[i].Proxies = kept
+			if len(kept) == 0 {
+				ir.Groups[i].Now = ""
+			}
+		}
+	}
+	ir.Groups = schema.SanitizeSensitiveGroupsGraph(ir.Groups, validConcreteMap)
 	// 4. Sanitize DNS (Anti-Recursive DNS Deadlock Guard)
 	SanitizeDNS(&ir.DNS)
 }
@@ -227,20 +269,30 @@ func ReconcilePolicyGroups(groups []schema.StrategyGroup, validNodes []schema.Pr
 			seenInGroup[member] = struct{}{}
 			kept = append(kept, member)
 		}
-		// 空池防崩兜底：若该组所有节点均被净化剔除，强制挂入 DIRECT 保证内核 100% 能启动
-		if len(kept) == 0 {
+		// 空池防崩兜底：普通组无有效成员时挂入 DIRECT 保证内核能启动；
+		// 敏感组 (AI / Gemini / Antigravity / OpenAI / Claude / TikTok) 严禁回退至 DIRECT！
+		if len(kept) == 0 && !schema.IsAIOrSensitiveGroupName(g.Name) {
 			kept = []string{"DIRECT"}
 		}
 		g.Proxies = kept
 		// 如果当前选中的 Now 节点已被剔除，自愈回退到第一个有效节点
 		if g.Now != "" {
-			if _, ok := validSet[g.Now]; !ok {
+			if len(kept) == 0 {
+				g.Now = ""
+			} else if _, ok := validSet[g.Now]; !ok {
 				g.Now = kept[0]
 			}
 		}
 		cleanedGroups = append(cleanedGroups, g)
 	}
-	return cleanedGroups
+	validConcreteMap := make(map[string]bool, len(validNodes))
+	for _, n := range validNodes {
+		nt := strings.ToLower(strings.TrimSpace(n.Type))
+		if nt != "direct" && nt != "block" && nt != "reject" && n.Name != "" && !schema.IsInformationalOrInvalidNode(n.Name) {
+			validConcreteMap[n.Name] = true
+		}
+	}
+	return schema.SanitizeSensitiveGroupsGraph(cleanedGroups, validConcreteMap)
 }
 
 // IsIPv6LiteralHost reports whether host is a pure IPv6 literal address

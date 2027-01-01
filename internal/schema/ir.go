@@ -689,26 +689,29 @@ func ExtractProxyDialerTarget(p ProxyNode) string {
 }
 
 type StrategyGroup struct {
-	Name            string   `json:"name" yaml:"name"`
-	Type            string   `json:"type" yaml:"type"` // select, urltest, fallback, loadbalance
-	Proxies         []string `json:"proxies" yaml:"proxies"`
-	Now             string   `json:"now" yaml:"now"` // currently active node
-	URL             string   `json:"url,omitempty" yaml:"url,omitempty"`
-	Interval        int      `json:"interval,omitempty" yaml:"interval,omitempty"`
-	Timeout         int      `json:"timeout,omitempty" yaml:"timeout,omitempty"`
-	Strategy        string   `json:"strategy,omitempty" yaml:"strategy,omitempty"`
-	Tolerance       int      `json:"tolerance,omitempty" yaml:"tolerance,omitempty"`
-	Icon            string   `json:"icon,omitempty" yaml:"icon,omitempty"`                         // openai, youtube, google, github, telegram, twitter, netflix, apple, microsoft, default
-	Category        string   `json:"category,omitempty" yaml:"category,omitempty"`                 // business / region
-	Region          string   `json:"region,omitempty" yaml:"region,omitempty"`                     // HK, TW, SG, JPKR, US, OTHERS
-	Policy          string   `json:"policy,omitempty" yaml:"policy,omitempty"`                     // auto, fallback, disaster
-	IsCustom        bool     `json:"is_custom,omitempty" yaml:"is_custom,omitempty"`               // whether user manually added this
-	Disabled        bool     `json:"disabled,omitempty" yaml:"disabled,omitempty"`                 // whether group is hidden/disabled
-	RuleDisabled    bool     `json:"rule_disabled,omitempty" yaml:"rule_disabled,omitempty"`       // whether rule routing for this group is temporarily bypassed
-	FilterKeywords  []string `json:"filter_keywords,omitempty" yaml:"filter_keywords,omitempty"`   // dynamic node filtering keywords
-	ExcludeKeywords []string `json:"exclude_keywords,omitempty" yaml:"exclude_keywords,omitempty"` // dynamic node exclusion keywords
-	FilterLogic     string   `json:"filter_logic,omitempty" yaml:"filter_logic,omitempty"`         // 'OR' (default), 'AND', or 'ALL'
-	FilterRegex     string   `json:"filter_regex,omitempty" yaml:"filter_regex,omitempty"`         // optional regex filter
+	Name                string   `json:"name" yaml:"name"`
+	Type                string   `json:"type" yaml:"type"` // select, urltest, fallback, loadbalance
+	Proxies             []string `json:"proxies" yaml:"proxies"`
+	Now                 string   `json:"now" yaml:"now"` // currently active node
+	URL                 string   `json:"url,omitempty" yaml:"url,omitempty"`
+	Interval            int      `json:"interval,omitempty" yaml:"interval,omitempty"`
+	Timeout             int      `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	Strategy            string   `json:"strategy,omitempty" yaml:"strategy,omitempty"`
+	Tolerance           int      `json:"tolerance,omitempty" yaml:"tolerance,omitempty"`
+	Icon                string   `json:"icon,omitempty" yaml:"icon,omitempty"`                                   // openai, youtube, google, github, telegram, twitter, netflix, apple, microsoft, default
+	Category            string   `json:"category,omitempty" yaml:"category,omitempty"`                           // business / region
+	Region              string   `json:"region,omitempty" yaml:"region,omitempty"`                               // HK, TW, SG, JPKR, US, OTHERS
+	Policy              string   `json:"policy,omitempty" yaml:"policy,omitempty"`                               // auto, fallback, disaster
+	IsCustom            bool     `json:"is_custom,omitempty" yaml:"is_custom,omitempty"`                         // whether user manually added this
+	Disabled            bool     `json:"disabled,omitempty" yaml:"disabled,omitempty"`                           // whether group is hidden/disabled
+	RuleDisabled        bool     `json:"rule_disabled,omitempty" yaml:"rule_disabled,omitempty"`                 // whether rule routing for this group is temporarily bypassed
+	FilterKeywords      []string `json:"filter_keywords,omitempty" yaml:"filter_keywords,omitempty"`             // dynamic node filtering keywords
+	ExcludeKeywords     []string `json:"exclude_keywords,omitempty" yaml:"exclude_keywords,omitempty"`           // dynamic node exclusion keywords
+	FilterLogic         string   `json:"filter_logic,omitempty" yaml:"filter_logic,omitempty"`                   // 'OR' (default), 'AND', or 'ALL'
+	FilterRegex         string   `json:"filter_regex,omitempty" yaml:"filter_regex,omitempty"`                   // optional regex filter
+	PinnedProxies       []string `json:"pinned_proxies,omitempty" yaml:"pinned_proxies,omitempty"`               // preserved configured scope for strict-sensitive groups across temporary outages
+	AutoPrunedProxies   []string `json:"auto_pruned_proxies,omitempty" yaml:"auto_pruned_proxies,omitempty"`     // pinned members auto-pruned during temporary regional exhaustion
+	BorrowedCrossRegion bool     `json:"borrowed_cross_region,omitempty" yaml:"borrowed_cross_region,omitempty"` // true when a regional auto/fallback group holds borrowed failover nodes due to 0 native nodes
 }
 
 type Rule struct {
@@ -1110,6 +1113,8 @@ func (ir *ConfigIR) Clone() *ConfigIR {
 			gCopy.Proxies = append([]string(nil), g.Proxies...)
 			gCopy.FilterKeywords = append([]string(nil), g.FilterKeywords...)
 			gCopy.ExcludeKeywords = append([]string(nil), g.ExcludeKeywords...)
+			gCopy.PinnedProxies = append([]string(nil), g.PinnedProxies...)
+			gCopy.AutoPrunedProxies = append([]string(nil), g.AutoPrunedProxies...)
 			cp.Groups[i] = gCopy
 		}
 	}

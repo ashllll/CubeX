@@ -128,7 +128,9 @@ func (s *Server) applyDevicePolicyWithSceneAndReload(ip, mac, mode, boundNode, s
 	reloaded := false
 	var reloadErr error
 	if s.engMgr != nil {
-		s.subSyncMu.Lock()
+		if err := s.acquireConfigWriteLock(); err != nil {
+			return false, err
+		}
 		ir := s.engMgr.GetIR()
 		var applyErr error
 		if ir != nil {
@@ -689,7 +691,11 @@ func (s *Server) handleFamilyScenes(w http.ResponseWriter, r *http.Request) {
 		writeDecodeJSONError(w, err)
 		return
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		w.WriteHeader(http.StatusConflict)
+		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	ir := s.engMgr.GetIR()
 	ir.FamilyScenes = &req
 	var affectedIoT, affectedNAS int

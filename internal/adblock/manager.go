@@ -124,6 +124,7 @@ type Manager struct {
 	lastCheck           time.Time
 	mihomoAPI           string
 	secretProvider      func() string
+	endpointProvider    func() (string, string)
 	queryCount          int
 	blockedCount        int
 	startTime           time.Time
@@ -913,6 +914,33 @@ func (m *Manager) SetClashSecretProvider(fn func() string) {
 	m.mu.Unlock()
 }
 
+// SetClashEndpointProvider registers a dynamic provider returning the live Clash API base URL and Bearer secret from one snapshot.
+func (m *Manager) SetClashEndpointProvider(fn func() (string, string)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.endpointProvider = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) resolveClashEndpoint() (baseURL, secret string) {
+	m.mu.RLock()
+	ep := m.endpointProvider
+	sp := m.secretProvider
+	staticBase := m.mihomoAPI
+	m.mu.RUnlock()
+	if ep != nil {
+		base, sec := ep()
+		return config.NormalizeBaseURL(base), sec
+	}
+	base := config.NormalizeBaseURL(staticBase)
+	if sp != nil {
+		secret = sp()
+	}
+	return base, secret
+}
+
 // FetchLiveRuleCount queries Mihomo's /providers/rules to get the exact rule counts.
 func (m *Manager) FetchLiveRuleCount() int {
 	getCached := func() int {
@@ -920,18 +948,17 @@ func (m *Manager) FetchLiveRuleCount() int {
 		defer m.mu.RUnlock()
 		return m.cachedRules
 	}
+	baseURL, sec := m.resolveClashEndpoint()
+	if baseURL == "" {
+		return getCached()
+	}
 	client := &http.Client{Timeout: 2 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, m.mihomoAPI+"/providers/rules", nil)
+	req, err := http.NewRequest(http.MethodGet, baseURL+"/providers/rules", nil)
 	if err != nil {
 		return getCached()
 	}
-	m.mu.RLock()
-	sp := m.secretProvider
-	m.mu.RUnlock()
-	if sp != nil {
-		if sec := sp(); sec != "" {
-			req.Header.Set("Authorization", "Bearer "+sec)
-		}
+	if sec != "" {
+		req.Header.Set("Authorization", "Bearer "+sec)
 	}
 	resp, err := client.Do(req)
 	if err != nil {

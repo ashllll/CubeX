@@ -15,16 +15,16 @@ func TestRegionAndBusinessGroupsSync(t *testing.T) {
 	ir.Proxies = []ProxyNode{
 		{Name: "DIRECT", Type: "direct"},
 		{Name: "REJECT", Type: "block"},
-		{Name: "🇭🇰 香港 01 [BGP]", Type: "ss", Server: "1.1.1.1", Port: 8388},
-		{Name: "🇭🇰 香港 02 [CN2 GIA]", Type: "ss", Server: "1.1.1.2", Port: 8388},
-		{Name: "🇹🇼 台湾 01 [Hinet]", Type: "ss", Server: "1.1.1.3", Port: 8388},
-		{Name: "🇸🇬 新加坡 01 [AWS]", Type: "ss", Server: "1.1.1.4", Port: 8388},
-		{Name: "[HHost-JP] 🇯🇵 cloud xtls-reality", Type: "vless", Server: "1.1.1.5", Port: 8388},
-		{Name: "[Mtice] 🇯🇵 日本东京 01", Type: "ss", Server: "1.1.1.6", Port: 8388},
-		{Name: "🇰🇷 韩国首尔 01", Type: "ss", Server: "1.1.1.7", Port: 8388},
-		{Name: "🇺🇸 美国洛杉矶 01", Type: "ss", Server: "1.1.1.8", Port: 8388},
-		{Name: "🇬🇧 英国伦敦 01", Type: "ss", Server: "1.1.1.9", Port: 8388},
-		{Name: "🇩🇪 德国法兰克福 01", Type: "ss", Server: "1.1.1.10", Port: 8388},
+		{Name: "🇭🇰 香港 01 [BGP]", Type: "ss", Server: "198.51.100.1", Port: 8388},
+		{Name: "🇭🇰 香港 02 [CN2 GIA]", Type: "ss", Server: "198.51.100.2", Port: 8388},
+		{Name: "🇹🇼 台湾 01 [Hinet]", Type: "ss", Server: "198.51.100.3", Port: 8388},
+		{Name: "🇸🇬 新加坡 01 [AWS]", Type: "ss", Server: "198.51.100.4", Port: 8388},
+		{Name: "[ProviderA-JP] 🇯🇵 cloud xtls-reality", Type: "vless", Server: "198.51.100.5", Port: 8388},
+		{Name: "[ProviderB] 🇯🇵 日本东京 01", Type: "ss", Server: "198.51.100.6", Port: 8388},
+		{Name: "🇰🇷 韩国首尔 01", Type: "ss", Server: "198.51.100.7", Port: 8388},
+		{Name: "🇺🇸 美国洛杉矶 01", Type: "ss", Server: "198.51.100.8", Port: 8388},
+		{Name: "🇬🇧 英国伦敦 01", Type: "ss", Server: "198.51.100.9", Port: 8388},
+		{Name: "🇩🇪 德国法兰克福 01", Type: "ss", Server: "198.51.100.10", Port: 8388},
 	}
 
 	SyncAllStrategyGroups(ir)

@@ -99,7 +99,7 @@ func NewServer(dir string, corePID int) (*Server, error) {
 	ros.SetLocalPanelVersion(version)
 	rosMgr := ros.NewManager(dir)
 	rosMgr.SetMixedPortProvider(func() int {
-		if ir := engMgr.GetIR(); ir != nil {
+		if ir := engMgr.GetRuntimeIR(); ir != nil {
 			return ir.Network.MixedPort
 		}
 		return 0
@@ -114,15 +114,18 @@ func NewServer(dir string, corePID int) (*Server, error) {
 		}
 		return compiler.BuildMihomo(ir)
 	})
-	dynamicClashSecret := func() string {
-		if ir := engMgr.GetIR(); ir != nil {
-			return ir.Network.ClashSecret
+	dynamicClashEndpoint := func() (string, string) {
+		clashPort := 0
+		clashSecret := ""
+		if ir := engMgr.GetRuntimeIR(); ir != nil {
+			clashPort = ir.Network.ClashAPIPort
+			clashSecret = ir.Network.ClashSecret
 		}
-		return ""
+		return config.ResolveClashAPIBase(clashPort), clashSecret
 	}
 	// Adblock & Domain Filter Manager
 	adblockMgr := adblock.NewManager(config.ResolveClashAPIBase(cfgIR.Network.ClashAPIPort))
-	adblockMgr.SetClashSecretProvider(dynamicClashSecret)
+	adblockMgr.SetClashEndpointProvider(dynamicClashEndpoint)
 	adblockMgr.InitStorage(dir)
 	filterCfg := adblockMgr.GetFilterConfig()
 	cfgIR.AdBlockEnabled = filterCfg.Enabled
@@ -139,7 +142,7 @@ func NewServer(dir string, corePID int) (*Server, error) {
 	aiCopilot := ai.NewCopilot(dir)
 	// LAN Device Discovery & Alias Manager
 	devMgr := device.NewManager(dir, rosMgr, config.ResolveClashAPIBase(cfgIR.Network.ClashAPIPort))
-	devMgr.SetClashSecretProvider(dynamicClashSecret)
+	devMgr.SetClashEndpointProvider(dynamicClashEndpoint)
 	devMgr.SetHostClientFetcher(func() []device.HostRouterDevice {
 		rows := hostMgr.FetchHostRouterClients(512)
 		if len(rows) == 0 {
@@ -237,6 +240,9 @@ func NewServer(dir string, corePID int) (*Server, error) {
 		},
 	}
 	srv.mcpServer = mcp.NewServer(srv, version)
+	if inherited {
+		srv.inheritedCore.Store(true)
+	}
 	srv.commitConfirmMgr = NewCommitConfirmManager(dir, srv.executeCommitConfirmRollback, nil)
 	srv.monthlyLedger = traffic.NewMonthlyLedger(dir)
 	srv.autoSyncGuard = sub.NewAutoSyncGuard()
@@ -266,8 +272,8 @@ func NewServer(dir string, corePID int) (*Server, error) {
 			srv.webhookMgr.EmitAsync(webhook.EventRegionFailover, "上游节点不可用", "区域故障转移，详见本地日志")
 		},
 		Core: engMgr, EWMA: srv.ewmaMgr, ClashAPIBase: clashAPIAddr, ClashAPISecret: clashSecret,
-		ClashAPISecretProvider: dynamicClashSecret,
-		ManagedGroups:          managedEWMA, LocalConnectivityCheck: func() bool {
+		ClashAPIEndpointProvider: dynamicClashEndpoint,
+		ManagedGroups:            managedEWMA, LocalConnectivityCheck: func() bool {
 			return probeWANConnectivity("223.5.5.5:53", 300*time.Millisecond)
 		},
 		FallbackGroups: func() []string {
@@ -321,9 +327,28 @@ func NewServer(dir string, corePID int) (*Server, error) {
 	return srv, nil
 }
 
+func (srv *Server) resolveColdBootROSPurgeTimeout() time.Duration {
+	if srv != nil && srv.coldBootROSPurgeTimeout > 0 {
+		return srv.coldBootROSPurgeTimeout
+	}
+	return 1200 * time.Millisecond
+}
+
+func (srv *Server) runColdBootROSPrePurge(inherited bool) {
+	if srv == nil || srv.rosMgr == nil || inherited || srv.inheritedCore.Load() {
+		return
+	}
+	if srv.shouldRunROSPatrol() {
+		if purged := srv.purgeROSConntrackInSweeper(); purged > 0 {
+			log.Printf("🧹 [ROS] Cold-boot pre-start: Purged %d stale conntrack entries\n", purged)
+		}
+	}
+}
+
 func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 	engMgr, rosMgr, hostMgr := srv.engMgr, srv.rosMgr, srv.hostMgr
 	if inherited {
+		srv.inheritedCore.Store(true)
 		engMgr.ActivateInherited()
 	}
 	dir := srv.workDir
@@ -431,36 +456,35 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 		if activeEng == "" {
 			activeEng = schema.EngineMihomo
 		}
-		if inherited {
+		if inherited || srv.inheritedCore.Load() {
 			log.Printf("[Engine] Inherited live %s (PID %d)", activeEng, engMgr.GetCurrentProcPID())
-		} else if _, err := engMgr.SwitchEngine(activeEng); err != nil {
-			// Early procd / container boot grace retry after brief backoff
-			select {
-			case <-srv.stopCh:
-				return
-			case <-time.After(2 * time.Second):
-			}
-			if _, retryErr := engMgr.SwitchEngine(activeEng); retryErr != nil {
-				log.Printf("[Engine] Auto-boot engine %s deferred notice: %v\n", activeEng, retryErr)
-			} else {
-				log.Printf("🚀 [Engine] Core engine %s successfully started after boot grace\n", activeEng)
-			}
 		} else {
-			log.Printf("🚀 [Engine] Core engine %s successfully started on boot\n", activeEng)
+			// Cold boot ONLY: purge lingering Fake-IP sessions from any previous crash BEFORE starting the live core.
+			srv.runColdBootROSPrePurge(false)
+			if _, err := engMgr.SwitchEngine(activeEng); err != nil {
+				// Early procd / container boot grace retry after brief backoff
+				select {
+				case <-srv.stopCh:
+					return
+				case <-time.After(2 * time.Second):
+				}
+				if _, retryErr := engMgr.SwitchEngine(activeEng); retryErr != nil {
+					log.Printf("[Engine] Auto-boot engine %s deferred notice: %v\n", activeEng, retryErr)
+				} else {
+					log.Printf("🚀 [Engine] Core engine %s successfully started after boot grace\n", activeEng)
+				}
+			} else {
+				log.Printf("🚀 [Engine] Core engine %s successfully started on boot\n", activeEng)
+			}
+			if srv.shouldRunROSPatrol() {
+				SafeGo("DaemonROSBoot", func() {
+					if err := rosMgr.RestoreRulesAfterBoot(); err == nil {
+						log.Println("🛡️ [ROS] Auto-boot: Restored DNS Hijack and Fake-IP backtrack routes")
+					}
+				})
+			}
 		}
-
 		srv.reconcileDirectPassthroughState()
-
-		if srv.shouldRunROSPatrol() {
-			SafeGo("DaemonROSBoot", func() {
-				if err := rosMgr.RestoreRulesAfterBoot(); err == nil {
-					log.Println("🛡️ [ROS] Auto-boot: Restored DNS Hijack and Fake-IP backtrack routes")
-				}
-				if purged := rosMgr.PurgeStaleFakeIPConnections(); purged > 0 {
-					log.Printf("🧹 [ROS] Auto-boot: Purged %d stale conntrack entries\n", purged)
-				}
-			})
-		}
 		if hostMgr != nil {
 			SafeGo("DaemonHostBoot", func() {
 				time.Sleep(10 * time.Second)
@@ -699,83 +723,92 @@ type delayFlightCall struct {
 }
 
 type Server struct {
-	liveUpgrade            func() error
-	handedOff              atomic.Bool
-	handoffMu              sync.Mutex
-	handoffListener        net.Listener
-	handoffSocketPath      string
-	listenAddr             string
-	standby                atomic.Bool
-	workDir                string
-	engMgr                 *engine.Manager
-	netCtrl                *netstack.Controller
-	rosClient              *netstack.RosClient
-	subCenter              *sub.Center
-	adblockMgr             *adblock.Manager
-	dnsRewriteMgr          *dnsrewrite.Manager
-	backupMgr              *backup.Manager
-	aiCopilot              *ai.Copilot
-	hostMgr                *host.Manager
-	rosMgr                 *ros.Manager
-	devMgr                 *device.Manager
-	themeMgr               *themes.Manager
-	diagEngine             *diagnostics.Engine
-	bbrMgr                 *netstack.BBRManager
-	authMgr                *ConsoleAuthManager
-	commitConfirmMgr       *CommitConfirmManager
-	mdnsResponder          *mdns.Responder
-	ewmaMgr                *probe.EWMAManager
-	ewmaSched              *probe.EWMAScheduler
-	switchHistory          *probe.SwitchHistoryRing
-	coordinator            *RuntimeCoordinator
-	upstreamReg            *upstream.Registry
-	autoSyncGuard          *sub.AutoSyncGuard
-	subSnapshots           *sub.SnapshotStore
-	subSyncMu              sync.Mutex
-	allowPrivateSubTargets bool // test-only seam for httptest loopback subscription mocks
-	subFailStreakMu        sync.Mutex
-	subFailStreak          map[string]int
-	webhookMgr             *webhook.Manager
-	wanHealer              *dataplane.WANHealer
-	userOverrideMgr        *compiler.UserOverrideManager
-	stallDetector          *probe.PassiveStallDetector
-	triangleEngine         *probe.TriangleEngine
-	bandwidthProber        *probe.BandwidthProber
-	bandwidthProbeMu       sync.Mutex
-	bandwidthInitOnce      sync.Once
-	traceSessMu            sync.Mutex
-	traceSess              *activeTraceSession
-	chainExitLastAt        map[string]time.Time
-	chainExitMu            sync.Mutex
-	staleFlowKiller        *dataplane.StaleFlowKiller
-	circuitBreaker         *probe.PassiveCircuitBreaker
-	failOpenCtrl           *dataplane.FailOpenController
-	memGuard               *perf.MemoryGuard
-	coreVerMu              sync.Mutex
-	coreVerCache           map[string]cachedCoreBinaryVer
-	configIRCacheMu        sync.Mutex
-	configIRCacheVer       uint64
-	configIRCacheData      []byte
-	securityRadarMu        sync.Mutex
-	securityRadarVer       uint64
-	securityRadarAt        time.Time
-	securityRadarData      *security.SecurityAuditReport
-	securityRadarBusy      bool
-	isMaintenance          atomic.Bool
-	directTimerMu          sync.Mutex
-	directAutoRestoreTimer *time.Timer
-	directTimerEpoch       uint64
-	draining               atomic.Bool
-	dataplaneSnapshot      atomic.Pointer[DataplaneHealthSnapshot]
-	logBuffer              *RingLogBuffer
-	liveUpSpeed            atomic.Int64
-	liveDownSpeed          atomic.Int64
-	liveConnCount          atomic.Int32
-	httpClient             *http.Client
-	trafficMu              sync.Mutex
-	trafficMonth           string
-	monthOutboundBytes     int64
-	monthInboundBytes      int64
+	liveUpgrade             func() error
+	liveUpgradeWithReq      func(r *http.Request, force bool) error
+	handedOff               atomic.Bool
+	handoffMu               sync.Mutex
+	handoffListener         net.Listener
+	handoffSocketPath       string
+	listenAddr              string
+	standby                 atomic.Bool
+	inheritedCore           atomic.Bool
+	coldBootROSPurgeTimeout time.Duration
+	rosPurgeMu              sync.RWMutex
+	rosPurgeEpochMu         sync.Mutex
+	rosPurgeSeq             atomic.Uint64
+	rosPurgeCtx             context.Context
+	rosPurgeCancel          context.CancelFunc
+	switchEngineFn          func(schema.EngineType) (*engine.SwitchResult, error)
+	workDir                 string
+	engMgr                  *engine.Manager
+	netCtrl                 *netstack.Controller
+	rosClient               *netstack.RosClient
+	subCenter               *sub.Center
+	adblockMgr              *adblock.Manager
+	dnsRewriteMgr           *dnsrewrite.Manager
+	backupMgr               *backup.Manager
+	aiCopilot               *ai.Copilot
+	hostMgr                 *host.Manager
+	rosMgr                  *ros.Manager
+	devMgr                  *device.Manager
+	themeMgr                *themes.Manager
+	diagEngine              *diagnostics.Engine
+	bbrMgr                  *netstack.BBRManager
+	authMgr                 *ConsoleAuthManager
+	commitConfirmMgr        *CommitConfirmManager
+	mdnsResponder           *mdns.Responder
+	ewmaMgr                 *probe.EWMAManager
+	ewmaSched               *probe.EWMAScheduler
+	switchHistory           *probe.SwitchHistoryRing
+	coordinator             *RuntimeCoordinator
+	upstreamReg             *upstream.Registry
+	autoSyncGuard           *sub.AutoSyncGuard
+	subSnapshots            *sub.SnapshotStore
+	subSyncMu               sync.Mutex
+	allowPrivateSubTargets  bool // test-only seam for httptest loopback subscription mocks
+	subFailStreakMu         sync.Mutex
+	subFailStreak           map[string]int
+	webhookMgr              *webhook.Manager
+	wanHealer               *dataplane.WANHealer
+	userOverrideMgr         *compiler.UserOverrideManager
+	stallDetector           *probe.PassiveStallDetector
+	triangleEngine          *probe.TriangleEngine
+	bandwidthProber         *probe.BandwidthProber
+	bandwidthProbeMu        sync.Mutex
+	bandwidthInitOnce       sync.Once
+	traceSessMu             sync.Mutex
+	traceSess               *activeTraceSession
+	chainExitLastAt         map[string]time.Time
+	chainExitMu             sync.Mutex
+	staleFlowKiller         *dataplane.StaleFlowKiller
+	circuitBreaker          *probe.PassiveCircuitBreaker
+	failOpenCtrl            *dataplane.FailOpenController
+	memGuard                *perf.MemoryGuard
+	coreVerMu               sync.Mutex
+	coreVerCache            map[string]cachedCoreBinaryVer
+	configIRCacheMu         sync.Mutex
+	configIRCacheVer        uint64
+	configIRCacheData       []byte
+	securityRadarMu         sync.Mutex
+	securityRadarVer        uint64
+	securityRadarAt         time.Time
+	securityRadarData       *security.SecurityAuditReport
+	securityRadarBusy       bool
+	isMaintenance           atomic.Bool
+	directTimerMu           sync.Mutex
+	directAutoRestoreTimer  *time.Timer
+	directTimerEpoch        uint64
+	draining                atomic.Bool
+	dataplaneSnapshot       atomic.Pointer[DataplaneHealthSnapshot]
+	logBuffer               *RingLogBuffer
+	liveUpSpeed             atomic.Int64
+	liveDownSpeed           atomic.Int64
+	liveConnCount           atomic.Int32
+	httpClient              *http.Client
+	trafficMu               sync.Mutex
+	trafficMonth            string
+	monthOutboundBytes      int64
+	monthInboundBytes       int64
 	// In-Flight Singleflight & Multi-Strategy Group Delay Cache
 	delayCacheMu          sync.RWMutex
 	delayCache            map[string]delayCacheEntry
@@ -789,6 +822,7 @@ type Server struct {
 	monthlyLedger         *traffic.MonthlyLedger
 	reloadTimerMu         sync.Mutex
 	reloadTimer           *time.Timer
+	reloadHook            func()
 	delaySaveMu           sync.Mutex
 	delaySaveTimer        *time.Timer
 	lastDiagnosticsSave   time.Time
@@ -797,6 +831,9 @@ type Server struct {
 	stopOnce              sync.Once
 	httpMu                sync.Mutex
 	httpServers           []*http.Server
+	panelConnMu           sync.Mutex
+	panelConns            map[net.Conn]panelConnMeta
+	activePanelRequests   atomic.Int64
 	activeRateOnce        sync.Once
 	activeRateTracker     *activeRateTracker
 	threeLightCfg         *threeLightProbeConfig
@@ -804,9 +841,170 @@ type Server struct {
 	deployerHandler       *deployer.HTTPHandler
 }
 
+type panelConnMeta struct {
+	nonLoopback bool
+	state       http.ConnState
+}
+
+func isNonLoopbackRemoteAddr(addr net.Addr) bool {
+	if addr == nil {
+		return false
+	}
+	raw := strings.TrimSpace(addr.String())
+	if raw == "" {
+		return false
+	}
+	host := raw
+	if h, _, err := net.SplitHostPort(raw); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if idx := strings.IndexByte(host, '%'); idx >= 0 {
+		host = host[:idx]
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return !strings.EqualFold(host, "localhost")
+	}
+	return !ip.IsLoopback()
+}
+
+func (s *Server) trackPanelConnState(conn net.Conn, state http.ConnState) {
+	if s == nil || conn == nil {
+		return
+	}
+	s.panelConnMu.Lock()
+	defer s.panelConnMu.Unlock()
+	switch state {
+	case http.StateClosed:
+		delete(s.panelConns, conn)
+	case http.StateHijacked:
+		// Hijacked connections (e.g. WebSockets) leave http.Server lifecycle management;
+		// activePanelRequests tracks the handler lifetime until return, so drop from panelConns
+		// to prevent permanent retention after the hijacked socket closes.
+		delete(s.panelConns, conn)
+	default:
+		if s.panelConns == nil {
+			s.panelConns = make(map[net.Conn]panelConnMeta)
+		}
+		prev, exists := s.panelConns[conn]
+		nonLo := prev.nonLoopback
+		if !exists {
+			nonLo = isNonLoopbackRemoteAddr(conn.RemoteAddr())
+		}
+		s.panelConns[conn] = panelConnMeta{
+			nonLoopback: nonLo,
+			state:       state,
+		}
+	}
+}
+
+func (s *Server) panelActivityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s != nil {
+			s.activePanelRequests.Add(1)
+			defer s.activePanelRequests.Add(-1)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type panelConnContextKey struct{}
+
+func withPanelConnContext(ctx context.Context, c net.Conn) context.Context {
+	if c == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, panelConnContextKey{}, c)
+}
+
+func panelConnFromRequest(r *http.Request) net.Conn {
+	if r == nil {
+		return nil
+	}
+	c, _ := r.Context().Value(panelConnContextKey{}).(net.Conn)
+	return c
+}
+
+func samePanelConn(a, b net.Conn) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	ra, rb := a.RemoteAddr(), b.RemoteAddr()
+	la, lb := a.LocalAddr(), b.LocalAddr()
+	if ra == nil || rb == nil || la == nil || lb == nil {
+		return false
+	}
+	return ra.Network() == rb.Network() &&
+		ra.String() == rb.String() &&
+		la.Network() == lb.Network() &&
+		la.String() == lb.String()
+}
+
+// hasActivePanelClients reports whether any HTTP request/SSE/WebSocket is currently in flight
+// or any non-loopback client holds an open panel TCP session.
+func (s *Server) hasActivePanelClients() bool {
+	return s.hasActivePanelClientsExcluding(nil, 0)
+}
+
+// hasActivePanelClientsExcluding checks for active panel sessions while excluding at most the
+// single initiating upgrade request and its underlying TCP socket. Any second concurrent request
+// or second external panel socket still reports busy.
+func (s *Server) hasActivePanelClientsExcluding(excludeConn net.Conn, excludeRequests int64) bool {
+	if s == nil {
+		return false
+	}
+	inFlight := s.activePanelRequests.Load()
+	if excludeRequests > 0 {
+		inFlight -= excludeRequests
+	}
+	if inFlight > 0 {
+		return true
+	}
+	s.panelConnMu.Lock()
+	defer s.panelConnMu.Unlock()
+	excludedOnce := false
+	for conn, meta := range s.panelConns {
+		if !excludedOnce && excludeConn != nil && samePanelConn(conn, excludeConn) {
+			excludedOnce = true
+			continue
+		}
+		if meta.nonLoopback || meta.state == http.StateActive {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) liveUpgradeFromRequest(r *http.Request, force bool) error {
+	if s == nil {
+		return fmt.Errorf("server not initialized")
+	}
+	if s.liveUpgradeWithReq != nil {
+		return s.liveUpgradeWithReq(r, force)
+	}
+	if s.liveUpgrade != nil {
+		return s.liveUpgrade()
+	}
+	return fmt.Errorf("live upgrade not configured")
+}
+
 func (s *Server) registerHTTPServer(srv *http.Server) {
 	if srv == nil {
 		return
+	}
+	if srv.ConnState == nil {
+		srv.ConnState = s.trackPanelConnState
+	}
+	prevConnCtx := srv.ConnContext
+	srv.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+		if prevConnCtx != nil {
+			ctx = prevConnCtx(ctx, c)
+		}
+		return withPanelConnContext(ctx, c)
 	}
 	s.httpMu.Lock()
 	s.httpServers = append(s.httpServers, srv)
@@ -832,12 +1030,14 @@ func (s *Server) shutdownHTTPServers(timeout time.Duration) {
 // Close gracefully stops the server background workers and sets draining
 func (s *Server) Close() {
 	s.draining.Store(true)
-	s.reloadTimerMu.Lock()
-	if s.reloadTimer != nil {
-		s.reloadTimer.Stop()
-		s.reloadTimer = nil
+	s.rosPurgeSeq.Add(1)
+	s.rosPurgeEpochMu.Lock()
+	if s.rosPurgeCancel != nil {
+		s.rosPurgeCancel()
+		s.rosPurgeCancel = nil
 	}
-	s.reloadTimerMu.Unlock()
+	s.rosPurgeEpochMu.Unlock()
+	s.cancelScheduledConfigReload()
 	s.delaySaveMu.Lock()
 	if s.delaySaveTimer != nil {
 		s.delaySaveTimer.Stop()
@@ -895,16 +1095,66 @@ func (s *Server) UpdateIRAndReload(ir *schema.ConfigIR, debounce time.Duration) 
 	return s.applyConfigIRDebounced(ir, debounce)
 }
 
+func (s *Server) cancelScheduledConfigReload() {
+	if s == nil {
+		return
+	}
+	s.reloadTimerMu.Lock()
+	if s.reloadTimer != nil {
+		s.reloadTimer.Stop()
+		s.reloadTimer = nil
+	}
+	s.reloadTimerMu.Unlock()
+}
+
+func (s *Server) hasPendingConfigReload() bool {
+	if s == nil {
+		return false
+	}
+	s.reloadTimerMu.Lock()
+	pending := s.reloadTimer != nil
+	s.reloadTimerMu.Unlock()
+	return pending
+}
+
+// scheduleConfigReload serializes debounced engine reloads under s.subSyncMu (preserving global
+// lock order s.subSyncMu -> s.reloadTimerMu) and drops superseded or draining callbacks.
 func (s *Server) scheduleConfigReload(debounce time.Duration) {
 	if debounce <= 0 {
 		debounce = 150 * time.Millisecond
 	}
 	s.reloadTimerMu.Lock()
 	defer s.reloadTimerMu.Unlock()
+	if s.draining.Load() {
+		if s.reloadTimer != nil {
+			s.reloadTimer.Stop()
+			s.reloadTimer = nil
+		}
+		return
+	}
 	if s.reloadTimer != nil {
 		s.reloadTimer.Stop()
 	}
-	s.reloadTimer = time.AfterFunc(debounce, func() {
+	var scheduled *time.Timer
+	scheduled = time.AfterFunc(debounce, func() {
+		if s.draining.Load() {
+			return
+		}
+		s.subSyncMu.Lock()
+		defer s.subSyncMu.Unlock()
+		s.reloadTimerMu.Lock()
+		current := !s.draining.Load() && s.reloadTimer == scheduled
+		if current {
+			s.reloadTimer = nil
+		}
+		s.reloadTimerMu.Unlock()
+		if !current {
+			return
+		}
+		if s.reloadHook != nil {
+			s.reloadHook()
+			return
+		}
 		if s.monthlyLedger != nil {
 			_ = s.monthlyLedger.Flush()
 		}
@@ -915,6 +1165,7 @@ func (s *Server) scheduleConfigReload(debounce time.Duration) {
 			debug.FreeOSMemory()
 		}
 	})
+	s.reloadTimer = scheduled
 }
 
 // SafeGo launches a function in a protected goroutine with automatic panic recovery.

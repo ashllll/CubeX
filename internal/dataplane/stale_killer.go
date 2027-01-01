@@ -43,6 +43,13 @@ func (sfk *StaleFlowKiller) SetSecretProvider(fn func() string) {
 	}
 }
 
+// SetEndpointProvider configures a dynamic provider returning the live Clash API base URL and Bearer secret from one snapshot.
+func (sfk *StaleFlowKiller) SetEndpointProvider(fn func() (string, string)) {
+	if sfk != nil && sfk.api != nil {
+		sfk.api.EndpointProvider = fn
+	}
+}
+
 func (sfk *StaleFlowKiller) deleteBatch(ctx context.Context, ids []string) int {
 	if len(ids) == 0 {
 		return 0
@@ -93,7 +100,7 @@ loop:
 
 // KillNodeConnections 精确杀死 chains 包含 targetNode 的所有活跃连接
 func (sfk *StaleFlowKiller) KillNodeConnections(ctx context.Context, targetNode string) (int, error) {
-	if sfk.api == nil || sfk.api.BaseURL == "" || targetNode == "" || targetNode == "DIRECT" || targetNode == "REJECT" {
+	if sfk == nil || !sfk.api.HasEndpoint() || targetNode == "" || targetNode == "DIRECT" || targetNode == "REJECT" {
 		return 0, nil
 	}
 	// 500ms 节点级别防抖，防止短时间内重入风暴，并定期清理超过 60s 的陈旧记录
@@ -128,7 +135,7 @@ func (sfk *StaleFlowKiller) KillNodeConnections(ctx context.Context, targetNode 
 
 // KillStalledConnections 扫描并关闭长时间有上行、0 下行的僵尸黑洞连接
 func (sfk *StaleFlowKiller) KillStalledConnections(ctx context.Context) (int, error) {
-	if sfk.api == nil || sfk.api.BaseURL == "" {
+	if sfk == nil || !sfk.api.HasEndpoint() {
 		return 0, nil
 	}
 	data, err := sfk.api.GetConnections(ctx)
@@ -155,7 +162,7 @@ func (sfk *StaleFlowKiller) KillStalledConnections(ctx context.Context) (int, er
 
 // KillClientConnections 立即斩断指定源 IP 设备的所有活跃代理连接 (0.1秒秒切生效)
 func (sfk *StaleFlowKiller) KillClientConnections(ctx context.Context, clientIP string) (int, error) {
-	if sfk.api == nil || sfk.api.BaseURL == "" || clientIP == "" || clientIP == "-" {
+	if sfk == nil || !sfk.api.HasEndpoint() || clientIP == "" || clientIP == "-" {
 		return 0, nil
 	}
 	data, err := sfk.api.GetConnections(ctx)

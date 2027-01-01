@@ -2,10 +2,14 @@ package adblock
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -159,5 +163,70 @@ func TestAutoUpdateScheduleHonorsIntervalDays(t *testing.T) {
 	}
 	if strings.TrimSpace(m.lastAutoUpdateDate) == "" {
 		t.Fatal("lastAutoUpdateDate should remain inspectable")
+	}
+}
+
+func TestFetchLiveRuleCountHotRebindEndpointAndEmptyBoundary(t *testing.T) {
+	var oldMu, newMu sync.Mutex
+	var oldAuths, newAuths []string
+
+	oldSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		oldMu.Lock()
+		oldAuths = append(oldAuths, r.Header.Get("Authorization"))
+		oldMu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"providers": map[string]any{"ads": map[string]any{"ruleCount": 101}},
+		})
+	}))
+	defer oldSrv.Close()
+
+	newSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		newMu.Lock()
+		newAuths = append(newAuths, r.Header.Get("Authorization"))
+		newMu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"providers": map[string]any{"ads": map[string]any{"ruleCount": 202}},
+		})
+	}))
+	defer newSrv.Close()
+
+	curBase, curSecret := oldSrv.URL, "secret-v1"
+	m := NewManager(oldSrv.URL)
+	m.SetClashEndpointProvider(func() (string, string) {
+		return curBase, curSecret
+	})
+
+	if cnt := m.FetchLiveRuleCount(); cnt != 101 {
+		t.Fatalf("phase1 count = %d, want 101", cnt)
+	}
+
+	// Hot-rebind to newSrv with new secret.
+	oldMu.Lock()
+	oldAuths = nil
+	oldMu.Unlock()
+	curBase, curSecret = strings.TrimPrefix(newSrv.URL, "http://")+"/", "secret-v2"
+
+	if cnt := m.FetchLiveRuleCount(); cnt != 202 {
+		t.Fatalf("phase2 count = %d, want 202", cnt)
+	}
+
+	// Empty base from provider must NOT fall back to stale startup mihomoAPI.
+	curBase, curSecret = "", "secret-v3"
+	if cnt := m.FetchLiveRuleCount(); cnt != 202 {
+		t.Fatalf("phase3 cached count = %d, want 202", cnt)
+	}
+
+	oldMu.Lock()
+	leaked := append([]string(nil), oldAuths...)
+	oldMu.Unlock()
+	if len(leaked) != 0 {
+		t.Fatalf("oldSrv received auth headers after rebind: %v", leaked)
+	}
+
+	newMu.Lock()
+	gotNew := append([]string(nil), newAuths...)
+	newMu.Unlock()
+	if len(gotNew) != 1 || gotNew[0] != "Bearer secret-v2" {
+		t.Fatalf("unexpected newSrv auths: %v", gotNew)
 	}
 }

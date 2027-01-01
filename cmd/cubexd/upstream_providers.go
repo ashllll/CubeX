@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/zyeyefyass/CubeX/internal/dataplane"
@@ -162,6 +163,7 @@ func (s *Server) handleUpstreamUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		ProviderID string `json:"provider_id"`
+		Force      bool   `json:"force"`
 	}
 	if err := decodeJSONBody(w, r, 4<<20, &req, true); isMaxBytesErr(err) {
 		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
@@ -171,11 +173,12 @@ func (s *Server) handleUpstreamUpgrade(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"ok": false, "error": "provider_id required"})
 		return
 	}
+	force := req.Force || r.URL.Query().Get("force") == "1" || strings.EqualFold(r.URL.Query().Get("force"), "true")
 	// 代理至 rosMgr 传统升级总线，同时支持四维插件化升级
 	switch req.ProviderID {
 	case "control_plane", "control.cubexd":
 		if s.shouldUseLiveUpgradeDirectly() {
-			if err := s.liveUpgrade(); err != nil {
+			if err := s.liveUpgradeFromRequest(r, force); err != nil {
 				sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
 				return
 			}

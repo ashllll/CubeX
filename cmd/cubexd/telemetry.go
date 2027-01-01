@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/compiler"
 	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/netenv"
 	"github.com/zyeyefyass/CubeX/internal/netutil"
@@ -83,7 +84,7 @@ func (s *Server) resolveClashAPIBaseAndSecret() (string, string) {
 	clashPort := 0
 	clashSecret := ""
 	if s != nil && s.engMgr != nil {
-		if ir := s.engMgr.GetIR(); ir != nil {
+		if ir := s.engMgr.GetRuntimeIR(); ir != nil {
 			clashPort = ir.Network.ClashAPIPort
 			clashSecret = ir.Network.ClashSecret
 		}
@@ -94,7 +95,7 @@ func (s *Server) resolveClashAPIBaseAndSecret() (string, string) {
 func (s *Server) resolveMixedProxyAddr() string {
 	mixedPort := 0
 	if s != nil && s.engMgr != nil {
-		if ir := s.engMgr.GetIR(); ir != nil {
+		if ir := s.engMgr.GetRuntimeIR(); ir != nil {
 			mixedPort = ir.Network.MixedPort
 		}
 	}
@@ -104,7 +105,7 @@ func (s *Server) resolveMixedProxyAddr() string {
 func (s *Server) resolveMixedProxyURL() string {
 	mixedPort := 0
 	if s != nil && s.engMgr != nil {
-		if ir := s.engMgr.GetIR(); ir != nil {
+		if ir := s.engMgr.GetRuntimeIR(); ir != nil {
 			mixedPort = ir.Network.MixedPort
 		}
 	}
@@ -574,27 +575,98 @@ func (s *Server) HandlePassiveStallCheck(ctx context.Context, activeConns int, u
 
 // from the RouterOS connection tracking table to keep the kernel network stack clean.
 
-func (s *Server) startConntrackSweeper() {
-	SafeGo("ConntrackSweeper", func() {
-		// Initial purge 5 seconds after boot
-		time.Sleep(5 * time.Second)
-		if s.shouldRunROSPatrol() {
-			targetIP := s.rosMgr.GetOutboundIP()
-			if targetIP == "" {
-				targetIP = detectOutboundIP()
+func (s *Server) shouldPurgeROSConntrackInSweeper() bool {
+	if s == nil || s.rosMgr == nil || s.inheritedCore.Load() || s.draining.Load() {
+		return false
+	}
+	if s.engMgr != nil && (s.engMgr.IsCoreReady() || s.engMgr.IsSwitching() || s.engMgr.HasDrainingSlot()) {
+		return false
+	}
+	return true
+}
+
+func (s *Server) purgeROSConntrackInSweeper() int {
+	if !s.shouldPurgeROSConntrackInSweeper() {
+		return 0
+	}
+	s.rosPurgeMu.RLock()
+	defer s.rosPurgeMu.RUnlock()
+	if !s.shouldPurgeROSConntrackInSweeper() {
+		return 0
+	}
+	startSrvSeq := s.rosPurgeSeq.Load()
+	var startEngEpoch uint64
+	if s.engMgr != nil {
+		startEngEpoch = s.engMgr.CurrentSwitchEpoch()
+	}
+	baseCtx := s.purgeContextForEpoch(startSrvSeq)
+	if baseCtx == nil {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, s.resolveColdBootROSPurgeTimeout())
+	defer cancel()
+	return s.rosMgr.PurgeFakeIPConnectionsByCIDRsContext(
+		ctx,
+		[]string{compiler.DefaultFakeIPSupernet},
+		nil,
+		func() bool {
+			if s.rosPurgeSeq.Load() != startSrvSeq {
+				return false
 			}
-			if targetIP != "" {
-				if restored := s.rosMgr.EnsureFakeIPRoute(targetIP); restored {
-					s.logBuffer.Add("INFO", "ROS", "RouterOS 宿主启动守护: 自动补齐 198.18.0.0/15 回指路由")
-				}
-				purgedConns := s.rosMgr.PurgeStaleFakeIPConnections()
-				purgedRoutes := s.rosMgr.PurgeConflictingFakeIPRoutes(targetIP)
-				if purgedConns > 0 || purgedRoutes > 0 {
-					s.logBuffer.Add("INFO", "ROS", fmt.Sprintf("RouterOS 宿主启动自愈巡检: 已清算 %d 条僵尸连接与 %d 条失效回指路由", purgedConns, purgedRoutes))
-				}
-				s.rosMgr.AdaptHostMemoryWatermark()
+			if s.engMgr != nil && s.engMgr.CurrentSwitchEpoch() != startEngEpoch {
+				return false
+			}
+			return s.shouldPurgeROSConntrackInSweeper()
+		},
+	)
+}
+
+func (s *Server) runROSPatrolSweepOnce(label string, deepInspect, sweepConntrack bool) {
+	if s == nil || !s.shouldRunROSPatrol() {
+		return
+	}
+	targetIP := s.rosMgr.GetOutboundIP()
+	if targetIP == "" {
+		targetIP = detectOutboundIP()
+	}
+	if targetIP == "" {
+		return
+	}
+	if restored := s.rosMgr.EnsureFakeIPRoute(targetIP); restored {
+		if label == "startup" {
+			s.logBuffer.Add("INFO", "ROS", "RouterOS 宿主启动守护: 自动补齐 198.18.0.0/15 回指路由")
+		} else {
+			s.logBuffer.Add("WARN", "ROS", "RouterOS 路由常驻看门狗: 检测到 198.18.0.0/15 回指路由丢失，已全自动 0 秒自愈恢复！")
+		}
+	}
+	if deepInspect {
+		if restored, _ := s.rosMgr.EnsureBridgeDAIProtection(targetIP); restored {
+			s.logBuffer.Add("INFO", "ROS", "RouterOS 7.25+ 安全守护: 自动补齐 veth-cubex trusted=true 与 trusted-arp=true 信任标志")
+		}
+		if rep, err := s.rosMgr.InspectRouting(); err == nil && rep != nil && !rep.AllOK {
+			s.logBuffer.Add("WARN", "ROS", "RouterOS 策略路由异常: 自动执行规则自愈...")
+			_ = s.rosMgr.RestoreRulesAfterBoot()
+		}
+	}
+	if sweepConntrack {
+		purgedConns := s.purgeROSConntrackInSweeper()
+		purgedRoutes := s.rosMgr.PurgeConflictingFakeIPRoutes(targetIP)
+		if purgedConns > 0 || purgedRoutes > 0 {
+			if label == "startup" {
+				s.logBuffer.Add("INFO", "ROS", fmt.Sprintf("RouterOS 宿主启动自愈巡检: 已清算 %d 条僵尸连接与 %d 条失效回指路由", purgedConns, purgedRoutes))
+			} else {
+				s.logBuffer.Add("INFO", "ROS", fmt.Sprintf("RouterOS 宿主 10分钟静默周期自愈: 已清算 %d 条僵尸连接与 %d 条失效回指路由", purgedConns, purgedRoutes))
 			}
 		}
+		s.rosMgr.AdaptHostMemoryWatermark()
+	}
+}
+
+func (s *Server) startConntrackSweeper() {
+	SafeGo("ConntrackSweeper", func() {
+		// Initial patrol 5 seconds after boot (never purges Fake-IP conntrack when core was inherited or is live/draining)
+		time.Sleep(5 * time.Second)
+		s.runROSPatrolSweepOnce("startup", false, true)
 		// Authoritative consolidated RouterOS Watchdog: 30s route guard & 60s deep self-healing
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
@@ -609,37 +681,7 @@ func (s *Server) startConntrackSweeper() {
 				}
 			}
 			loopCount++
-			if s.shouldRunROSPatrol() {
-				targetIP := s.rosMgr.GetOutboundIP()
-				if targetIP == "" {
-					targetIP = detectOutboundIP()
-				}
-				if targetIP != "" {
-					// 1. Route guard every 30s: ensure route exists
-					if restored := s.rosMgr.EnsureFakeIPRoute(targetIP); restored {
-						s.logBuffer.Add("WARN", "ROS", "RouterOS 路由常驻看门狗: 检测到 198.18.0.0/15 回指路由丢失，已全自动 0 秒自愈恢复！")
-					}
-					// 2. ROS 7.25 DAI trust guard & deep routing inspection every 60s (30s * 2)
-					if loopCount%2 == 0 {
-						if restored, _ := s.rosMgr.EnsureBridgeDAIProtection(targetIP); restored {
-							s.logBuffer.Add("INFO", "ROS", "RouterOS 7.25+ 安全守护: 自动补齐 veth-cubex trusted=true 与 trusted-arp=true 信任标志")
-						}
-						if rep, err := s.rosMgr.InspectRouting(); err == nil && rep != nil && !rep.AllOK {
-							s.logBuffer.Add("WARN", "ROS", "RouterOS 策略路由异常: 自动执行规则自愈...")
-							_ = s.rosMgr.RestoreRulesAfterBoot()
-						}
-					}
-					// 3. Conntrack sweeper and memory optimization every 10 minutes (30s * 20)
-					if loopCount%20 == 0 {
-						purgedConns := s.rosMgr.PurgeStaleFakeIPConnections()
-						purgedRoutes := s.rosMgr.PurgeConflictingFakeIPRoutes(targetIP)
-						if purgedConns > 0 || purgedRoutes > 0 {
-							s.logBuffer.Add("INFO", "ROS", fmt.Sprintf("RouterOS 宿主 10分钟静默周期自愈: 已清算 %d 条僵尸连接与 %d 条失效回指路由", purgedConns, purgedRoutes))
-						}
-						s.rosMgr.AdaptHostMemoryWatermark()
-					}
-				}
-			}
+			s.runROSPatrolSweepOnce("periodic", loopCount%2 == 0, loopCount%20 == 0)
 		}
 	})
 }
@@ -1140,7 +1182,9 @@ func (s *Server) SetDeviceMode(ip, mode string) error {
 }
 
 func (s *Server) TriggerSelfHeal() (string, error) {
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		return "", err
+	}
 	ir := s.engMgr.GetIR()
 	result := security.AutoRemediateAll(ir)
 	if err := s.applyConfigIR(ir); err != nil {

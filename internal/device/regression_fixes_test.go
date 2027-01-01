@@ -1,9 +1,13 @@
 package device
 
 import (
+	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -158,5 +162,82 @@ func TestSetPolicyReleasesLockBeforeRouterOSSync(t *testing.T) {
 	syncIdx := strings.Index(body, "SetClientProxy")
 	if unlockIdx < 0 || syncIdx < 0 || unlockIdx > syncIdx {
 		t.Fatalf("SetPolicy must release m.mu before SetClientProxy: unlock=%d sync=%d", unlockIdx, syncIdx)
+	}
+}
+
+func TestGetDevicesHotRebindEndpointAndEmptyBoundary(t *testing.T) {
+	var oldMu, newMu sync.Mutex
+	var oldAuths, newAuths []string
+
+	oldSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		oldMu.Lock()
+		oldAuths = append(oldAuths, r.Header.Get("Authorization"))
+		oldMu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"connections": []map[string]any{
+				{"metadata": map[string]any{"sourceIP": "198.51.100.31"}},
+			},
+		})
+	}))
+	defer oldSrv.Close()
+
+	newSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		newMu.Lock()
+		newAuths = append(newAuths, r.Header.Get("Authorization"))
+		newMu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"connections": []map[string]any{
+				{"metadata": map[string]any{"sourceIP": "203.0.113.32"}},
+			},
+		})
+	}))
+	defer newSrv.Close()
+
+	curBase, curSecret := oldSrv.URL, "secret-v1"
+	mgr := NewManager(t.TempDir(), nil, oldSrv.URL)
+	mgr.SetClashEndpointProvider(func() (string, string) {
+		return curBase, curSecret
+	})
+
+	hasIP := func(devs []Device, want string) bool {
+		for _, d := range devs {
+			if d.IP == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	if devs := mgr.GetDevices(); !hasIP(devs, "198.51.100.31") {
+		t.Fatalf("phase1 expected 198.51.100.31 in %+v", devs)
+	}
+
+	// Hot-rebind to newSrv with new secret.
+	oldMu.Lock()
+	oldAuths = nil
+	oldMu.Unlock()
+	curBase, curSecret = strings.TrimPrefix(newSrv.URL, "http://")+"/", "secret-v2"
+
+	devs2 := mgr.GetDevices()
+	if !hasIP(devs2, "203.0.113.32") || hasIP(devs2, "198.51.100.31") {
+		t.Fatalf("phase2 expected only 203.0.113.32 from newSrv, got %+v", devs2)
+	}
+
+	// Empty base from provider must NOT fall back to stale startup clashURL.
+	curBase, curSecret = "", "secret-v3"
+	_ = mgr.GetDevices()
+
+	oldMu.Lock()
+	leaked := append([]string(nil), oldAuths...)
+	oldMu.Unlock()
+	if len(leaked) != 0 {
+		t.Fatalf("oldSrv received auth headers after rebind: %v", leaked)
+	}
+
+	newMu.Lock()
+	gotNew := append([]string(nil), newAuths...)
+	newMu.Unlock()
+	if len(gotNew) != 1 || gotNew[0] != "Bearer secret-v2" {
+		t.Fatalf("unexpected newSrv auths: %v", gotNew)
 	}
 }

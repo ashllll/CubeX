@@ -35,12 +35,40 @@ func newRoutingModule(rest routingREST, device routingDevice) *routingModule {
 	return &routingModule{rest: rest, device: device}
 }
 
+// routingContextREST is an optional context-aware extension implemented by restTransport.
+type routingContextREST interface {
+	GetContext(ctx context.Context, path string, errorLimit int64) ([]byte, error)
+	DeleteContext(ctx context.Context, path string) error
+}
+
 func (m *routingModule) QueryROS(path string) ([]byte, error) { return m.rest.Get(path, 1024) }
+func (m *routingModule) QueryROSContext(ctx context.Context, path string) ([]byte, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if cr, ok := m.rest.(routingContextREST); ok {
+			return cr.GetContext(ctx, path, 1024)
+		}
+	}
+	return m.rest.Get(path, 1024)
+}
 func (m *routingModule) PutROS(path string, body any) ([]byte, error) {
 	return m.rest.Put(path, body)
 }
 func (m *routingModule) PatchROS(path string, body any) error { return m.rest.Patch(path, body) }
 func (m *routingModule) DeleteROS(path string) error          { return m.rest.Delete(path) }
+func (m *routingModule) DeleteROSContext(ctx context.Context, path string) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if cr, ok := m.rest.(routingContextREST); ok {
+			return cr.DeleteContext(ctx, path)
+		}
+	}
+	return m.rest.Delete(path)
+}
 func (m *routingModule) PostROS(path string, body any) ([]byte, error) {
 	return m.rest.Post(path, body)
 }
@@ -87,6 +115,19 @@ func (m *Manager) PurgeConflictingFakeIPRoutes(targetIP string) int {
 
 func (m *Manager) PurgeStaleFakeIPConnections() int {
 	return m.routing.PurgeStaleFakeIPConnections()
+}
+
+func (m *Manager) PurgeFakeIPConnectionsByPrefixes(prefixes ...string) int {
+	return m.routing.PurgeFakeIPConnectionsByPrefixes(prefixes...)
+}
+
+func (m *Manager) PurgeFakeIPConnectionsByCIDRsContext(
+	ctx context.Context,
+	includeCIDRs []string,
+	excludeCIDRs []string,
+	shouldContinue func() bool,
+) int {
+	return m.routing.PurgeFakeIPConnectionsByCIDRsContext(ctx, includeCIDRs, excludeCIDRs, shouldContinue)
 }
 
 func (m *Manager) CleanAndReapplyRouting(targetIP string) (*ApplyResult, error) {

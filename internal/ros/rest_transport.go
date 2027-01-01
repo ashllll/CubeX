@@ -54,10 +54,27 @@ func (t *restTransport) getHTTPClient() *http.Client {
 }
 
 func (t *restTransport) request(method, apiPath string, body any, readSuccess bool, errorLimit int64) ([]byte, error) {
-	return t.requestWithTimeout(method, apiPath, body, readSuccess, errorLimit, 0)
+	return t.requestWithContext(context.Background(), method, apiPath, body, readSuccess, errorLimit, 0)
 }
 
 func (t *restTransport) requestWithTimeout(method, apiPath string, body any, readSuccess bool, errorLimit int64, timeoutOverride time.Duration) ([]byte, error) {
+	return t.requestWithContext(context.Background(), method, apiPath, body, readSuccess, errorLimit, timeoutOverride)
+}
+
+func (t *restTransport) requestWithContext(
+	baseCtx context.Context,
+	method, apiPath string,
+	body any,
+	readSuccess bool,
+	errorLimit int64,
+	timeoutOverride time.Duration,
+) ([]byte, error) {
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	if err := baseCtx.Err(); err != nil {
+		return nil, err
+	}
 	cfg := t.config()
 	schemes := ResolveROSSchemeCandidates(cfg.Port, cfg.Scheme)
 	var payload []byte
@@ -71,6 +88,9 @@ func (t *restTransport) requestWithTimeout(method, apiPath string, body any, rea
 	client := t.getHTTPClient()
 	var lastErr error
 	for i, sch := range schemes {
+		if err := baseCtx.Err(); err != nil {
+			return nil, err
+		}
 		url, err := BuildROSURLWithScheme(cfg.Host, cfg.Port, sch, apiPath)
 		if err != nil {
 			return nil, err
@@ -79,7 +99,7 @@ func (t *restTransport) requestWithTimeout(method, apiPath string, body any, rea
 		if body != nil {
 			reader = bytes.NewReader(payload)
 		}
-		req, err := http.NewRequest(method, url, reader)
+		req, err := http.NewRequestWithContext(baseCtx, method, url, reader)
 		if err != nil {
 			return nil, err
 		}
@@ -170,6 +190,9 @@ func (t *restTransport) PostWithTimeout(path string, body any, timeout time.Dura
 func (t *restTransport) Get(path string, errorLimit int64) ([]byte, error) {
 	return t.request(http.MethodGet, path, nil, true, errorLimit)
 }
+func (t *restTransport) GetContext(ctx context.Context, path string, errorLimit int64) ([]byte, error) {
+	return t.requestWithContext(ctx, http.MethodGet, path, nil, true, errorLimit, 0)
+}
 func (t *restTransport) Patch(path string, body any) error {
 	if body == nil {
 		body = json.RawMessage("null")
@@ -182,6 +205,10 @@ func (t *restTransport) Put(path string, body any) ([]byte, error) {
 }
 func (t *restTransport) Delete(path string) error {
 	_, err := t.request(http.MethodDelete, path, nil, false, 1024)
+	return err
+}
+func (t *restTransport) DeleteContext(ctx context.Context, path string) error {
+	_, err := t.requestWithContext(ctx, http.MethodDelete, path, nil, false, 1024, 0)
 	return err
 }
 func (t *restTransport) Post(path string, body any) ([]byte, error) {

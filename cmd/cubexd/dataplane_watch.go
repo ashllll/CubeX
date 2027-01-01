@@ -90,7 +90,7 @@ func (s *Server) startDataplaneHealthLoop(ctx context.Context) {
 			clashPort := 9090
 			clashSecret := ""
 			dnsPort := 53
-			if ir := s.engMgr.GetIR(); ir != nil {
+			if ir := s.engMgr.GetRuntimeIR(); ir != nil {
 				if ir.Network.ClashAPIPort > 0 {
 					clashPort = ir.Network.ClashAPIPort
 				}

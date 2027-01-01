@@ -218,17 +218,18 @@ type Runtime struct {
 }
 
 type Config struct {
-	Core                   Core
-	EWMA                   *probe.EWMAManager
-	ClashAPIBase           string
-	ClashAPISecret         string
-	ClashAPISecretProvider func() string
-	ManagedGroups          []string
-	FallbackGroups         func() []string
-	LocalConnectivityCheck func() bool
-	RegionAlert            func()
-	Log                    LogSink
-	Telemetry              TelemetrySink
+	Core                     Core
+	EWMA                     *probe.EWMAManager
+	ClashAPIBase             string
+	ClashAPISecret           string
+	ClashAPISecretProvider   func() string
+	ClashAPIEndpointProvider func() (string, string)
+	ManagedGroups            []string
+	FallbackGroups           func() []string
+	LocalConnectivityCheck   func() bool
+	RegionAlert              func()
+	Log                      LogSink
+	Telemetry                TelemetrySink
 }
 
 func New(cfg Config) *Runtime {
@@ -238,6 +239,9 @@ func New(cfg Config) *Runtime {
 	}
 	if cfg.ClashAPISecretProvider != nil {
 		r.StaleFlowKiller.SetSecretProvider(cfg.ClashAPISecretProvider)
+	}
+	if cfg.ClashAPIEndpointProvider != nil {
+		r.StaleFlowKiller.SetEndpointProvider(cfg.ClashAPIEndpointProvider)
 	}
 	handlers := NewHandlers(Adapters{
 		Core: cfg.Core, Scheduler: nil, StaleFlowCleaner: r.StaleFlowKiller,
@@ -254,6 +258,9 @@ func New(cfg Config) *Runtime {
 	if cfg.ClashAPISecretProvider != nil {
 		r.WANHealer.SetSecretProvider(cfg.ClashAPISecretProvider)
 	}
+	if cfg.ClashAPIEndpointProvider != nil {
+		r.WANHealer.SetEndpointProvider(cfg.ClashAPIEndpointProvider)
+	}
 	handlers.adapters.WANConnectionHealer = r.WANHealer
 	breaker := probe.NewPassiveCircuitBreaker(5, 5*time.Minute, handlers.onTrip, handlers.onRecover)
 	handlers.adapters.CircuitBreaker = breaker
@@ -266,8 +273,9 @@ func New(cfg Config) *Runtime {
 	}
 	r.EWMAScheduler = probe.NewEWMAScheduler(probe.SchedulerConfig{
 		ClashAPIBase: cfg.ClashAPIBase, ClashAPISecret: cfg.ClashAPISecret,
-		ClashAPISecretProvider: cfg.ClashAPISecretProvider,
-		TickInterval:           15 * time.Second, MaxConcurrency: 4, ManagedGroups: managed,
+		ClashAPISecretProvider:   cfg.ClashAPISecretProvider,
+		ClashAPIEndpointProvider: cfg.ClashAPIEndpointProvider,
+		TickInterval:             15 * time.Second, MaxConcurrency: 4, ManagedGroups: managed,
 		FallbackGroups: cfg.FallbackGroups,
 		ReadinessCheck: readiness, StartupGrace: 30 * time.Second,
 	}, cfg.EWMA, handlers.onSwitch)

@@ -79,6 +79,7 @@ type Manager struct {
 	rosMgr            *ros.Manager
 	clashURL          string
 	secretProvider    func() string
+	endpointProvider  func() (string, string)
 	mu                sync.RWMutex
 	store             DeviceStore
 	httpClient        *http.Client
@@ -168,6 +169,16 @@ func (m *Manager) SetClashSecretProvider(fn func() string) {
 	}
 	m.mu.Lock()
 	m.secretProvider = fn
+	m.mu.Unlock()
+}
+
+// SetClashEndpointProvider registers a dynamic provider returning the live Clash API base URL and Bearer secret from one snapshot.
+func (m *Manager) SetClashEndpointProvider(fn func() (string, string)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.endpointProvider = fn
 	m.mu.Unlock()
 }
 
@@ -571,6 +582,7 @@ func (m *Manager) GetDevices() []Device {
 	clashURL := m.clashURL
 	httpClient := m.httpClient
 	secretProvider := m.secretProvider
+	endpointProvider := m.endpointProvider
 	m.mu.RUnlock()
 	deviceMap := make(map[string]*Device) // key: IP
 	macToIP := make(map[string]string)
@@ -753,45 +765,55 @@ func (m *Manager) GetDevices() []Device {
 		}
 	}
 	// 4. Inject active connections client IPs from Clash
-	req, err := http.NewRequest(http.MethodGet, clashURL+"/connections", nil)
-	if err == nil {
+	var reqBase, reqSecret string
+	if endpointProvider != nil {
+		base, sec := endpointProvider()
+		reqBase, reqSecret = config.NormalizeBaseURL(base), sec
+	} else {
+		reqBase = config.NormalizeBaseURL(clashURL)
 		if secretProvider != nil {
-			if sec := secretProvider(); sec != "" {
-				req.Header.Set("Authorization", "Bearer "+sec)
-			}
+			reqSecret = secretProvider()
 		}
-		if resp, err := httpClient.Do(req); err == nil {
-			var connData struct {
-				Connections []struct {
-					Metadata struct {
-						SourceIP string `json:"sourceIP"`
-					} `json:"metadata"`
-				} `json:"connections"`
+	}
+	if reqBase != "" {
+		req, err := http.NewRequest(http.MethodGet, reqBase+"/connections", nil)
+		if err == nil {
+			if reqSecret != "" {
+				req.Header.Set("Authorization", "Bearer "+reqSecret)
 			}
-			if json.NewDecoder(resp.Body).Decode(&connData) == nil {
-				for _, c := range connData.Connections {
-					srcIP := c.Metadata.SourceIP
-					if srcIP != "" && srcIP != "127.0.0.1" && srcIP != "::1" &&
-						!strings.HasPrefix(srcIP, "172.17.") &&
-						!strings.HasPrefix(srcIP, "172.18.") &&
-						!strings.HasPrefix(srcIP, "172.19.") &&
-						!strings.HasPrefix(srcIP, "198.18.") &&
-						!strings.HasPrefix(srcIP, "198.19.") {
-						if existing, ok := deviceMap[srcIP]; ok {
-							existing.Online = true
-							existing.LastSeen = now
-						} else if len(deviceMap) < maxDiscoveredHosts {
-							deviceMap[srcIP] = &Device{
-								IP:       srcIP,
-								Source:   "活跃链路",
-								Online:   true,
-								LastSeen: now,
+			if resp, err := httpClient.Do(req); err == nil {
+				var connData struct {
+					Connections []struct {
+						Metadata struct {
+							SourceIP string `json:"sourceIP"`
+						} `json:"metadata"`
+					} `json:"connections"`
+				}
+				if json.NewDecoder(resp.Body).Decode(&connData) == nil {
+					for _, c := range connData.Connections {
+						srcIP := c.Metadata.SourceIP
+						if srcIP != "" && srcIP != "127.0.0.1" && srcIP != "::1" &&
+							!strings.HasPrefix(srcIP, "172.17.") &&
+							!strings.HasPrefix(srcIP, "172.18.") &&
+							!strings.HasPrefix(srcIP, "172.19.") &&
+							!strings.HasPrefix(srcIP, "198.18.") &&
+							!strings.HasPrefix(srcIP, "198.19.") {
+							if existing, ok := deviceMap[srcIP]; ok {
+								existing.Online = true
+								existing.LastSeen = now
+							} else if len(deviceMap) < maxDiscoveredHosts {
+								deviceMap[srcIP] = &Device{
+									IP:       srcIP,
+									Source:   "活跃链路",
+									Online:   true,
+									LastSeen: now,
+								}
 							}
 						}
 					}
 				}
+				netutil.DrainAndCloseBody(resp)
 			}
-			netutil.DrainAndCloseBody(resp)
 		}
 	}
 

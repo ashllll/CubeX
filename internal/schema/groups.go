@@ -183,6 +183,16 @@ func AlignNodeAirportPrefixes(ir *ConfigIR) {
 				g.Proxies[pi] = newP
 			}
 		}
+		for pi := range g.PinnedProxies {
+			if newP, exists := renameMap[g.PinnedProxies[pi]]; exists {
+				g.PinnedProxies[pi] = newP
+			}
+		}
+		for pi := range g.AutoPrunedProxies {
+			if newP, exists := renameMap[g.AutoPrunedProxies[pi]]; exists {
+				g.AutoPrunedProxies[pi] = newP
+			}
+		}
 	}
 }
 
@@ -278,10 +288,6 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			if reg.ID == "CUSTOM" || reg.ID == "OTHERS" {
 				continue
 			}
-			// Strict isolation: HHost-JP node is strictly excluded from Taiwan groups
-			if (reg.ID == "TW" || strings.Contains(reg.Name, "台湾")) && strings.Contains(strings.ToLower(name), "hhost") && strings.Contains(strings.ToLower(name), "jp") {
-				continue
-			}
 			if matchRegionDef(reg, name) {
 				regionNodes[reg.ID] = append(regionNodes[reg.ID], name)
 				matched = true
@@ -303,10 +309,31 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 	}
 	// Existing groups map for preserving selections and custom additions
 	existingMap := make(map[string]StrategyGroup)
+	stdGroupNameSet := make(map[string]bool, len(StandardRegions)*3+len(StandardBusinessGroups))
+	for _, reg := range StandardRegions {
+		stdGroupNameSet[reg.AutoName] = true
+		stdGroupNameSet[reg.FallName] = true
+		stdGroupNameSet[reg.DisasterName] = true
+	}
+	for _, bg := range StandardBusinessGroups {
+		stdGroupNameSet[bg.Name] = true
+	}
+	nonStdInputGroupNames := make(map[string]bool)
 	for _, g := range ir.Groups {
 		existingMap[g.Name] = g
+		if g.Name != "" && (g.IsCustom || !stdGroupNameSet[g.Name]) {
+			nonStdInputGroupNames[g.Name] = true
+		}
 	}
 	newGroups := make([]StrategyGroup, 0)
+	validConcreteMap := make(map[string]bool, len(enabledProxies))
+	for _, p := range enabledProxies {
+		pt := strings.ToLower(strings.TrimSpace(p.Type))
+		if pt == "direct" || pt == "block" || pt == "reject" || p.Name == "" || IsInformationalOrInvalidNode(p.Name) {
+			continue
+		}
+		validConcreteMap[p.Name] = true
+	}
 	// Minimal core groups mode: keep only core domestic/overseas/fallback groups + user custom groups.
 	// Built-in & custom rules pointing to pruned groups safely resolve to 🌐 国外流量 / 🐟 漏网之鱼 at compile time.
 	if ir.Meta.MinimalGroups {
@@ -384,19 +411,34 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			if !g.IsCustom || strings.Contains(g.Name, "??") || strings.Contains(g.Name, "\ufffd") || strings.TrimSpace(g.Name) == "" {
 				continue
 			}
-			if len(g.FilterKeywords) > 0 || len(g.ExcludeKeywords) > 0 || g.FilterRegex != "" {
-				matchedNodes := FilterNodesByKeywordsWithExclude(enabledProxies, g.FilterKeywords, g.ExcludeKeywords, g.FilterLogic, g.FilterRegex)
-				if len(matchedNodes) > 0 {
-					SortNodeNamesByHealthAndQuality(matchedNodes, ir.Proxies)
-					g.Proxies = matchedNodes
-				} else {
-					g.Proxies = []string{"DIRECT"}
-				}
-				if g.Now == "" || !containsString(g.Proxies, g.Now) {
-					g.Now = g.Proxies[0]
+			hasDynamicCustomInclude := len(g.FilterKeywords) > 0 ||
+				strings.TrimSpace(g.FilterRegex) != "" ||
+				strings.EqualFold(strings.TrimSpace(g.FilterLogic), "ALL")
+			var staticCustomPins []string
+			if IsAIOrSensitiveGroupName(g.Name) && !hasDynamicCustomInclude {
+				staticCustomPins = resolvePinnedSensitiveMembers(g.Proxies, g.PinnedProxies, g.AutoPrunedProxies)
+				if len(staticCustomPins) > 0 {
+					g.Proxies = append([]string(nil), staticCustomPins...)
 				}
 			}
-			if g.Type == "urltest" {
+			applyCustomGroupFiltering(&g, enabledProxies, ir.Proxies)
+			if IsAIOrSensitiveGroupName(g.Name) {
+				if !hasDynamicCustomInclude {
+					if len(staticCustomPins) > 0 {
+						g.Policy = "strict-sensitive"
+						g.PinnedProxies = append([]string(nil), staticCustomPins...)
+						g.AutoPrunedProxies = computeAutoPrunedPins(staticCustomPins, g.Proxies)
+					} else if g.Policy == "strict-sensitive" || len(g.PinnedProxies) > 0 || len(g.AutoPrunedProxies) > 0 {
+						g.Policy = "strict-sensitive"
+						g.PinnedProxies = nil
+						g.AutoPrunedProxies = nil
+					}
+				} else {
+					g.PinnedProxies = nil
+					g.AutoPrunedProxies = nil
+				}
+			}
+			if g.Type == "urltest" || g.Type == "url-test" || g.Type == "loadbalance" || g.Type == "load-balance" {
 				g.Now = ""
 			}
 			found := false
@@ -412,12 +454,23 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 		}
 		normalizeURLTestGroups(newGroups)
 		enforceChainCycleAvoidance(ir, newGroups)
+		newGroups = SanitizeSensitiveGroupsGraph(newGroups, validConcreteMap)
+		fillEmptySensitiveGroupsWithReject(newGroups)
 		ir.Groups = newGroups
 		return
 	}
 	regionGroupMembers := make(map[string][]string, len(StandardRegions)*3)
+	stdRegionAutoOrFallNames := make(map[string]bool, len(StandardRegions)*2)
+	nativeRegionHasNodes := make(map[string]bool, len(StandardRegions)*2)
 	// 3. Ensure all Regional Strategy Groups exist (Sorted: 地区自动 -> 地区故转 -> 地区容灾)
 	for _, reg := range StandardRegions {
+		stdRegionAutoOrFallNames[reg.AutoName] = true
+		stdRegionAutoOrFallNames[reg.FallName] = true
+		hasNativeNodes := len(regionNodes[reg.ID]) > 0
+		if hasNativeNodes {
+			nativeRegionHasNodes[reg.AutoName] = true
+			nativeRegionHasNodes[reg.FallName] = true
+		}
 		nodes := regionNodes[reg.ID]
 		if len(nodes) == 0 {
 			// Multi-active cross-region failover: borrow healthy regional nodes rather than prematurely falling back to DIRECT
@@ -439,37 +492,46 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 			}
 		}
 		// (1) 地区自动 (url-test 最优延迟)
+		autoExcludes := existingMap[reg.AutoName].ExcludeKeywords
+		autoNodes := filterNamesWithExcludeFallback(append([]string(nil), nodes...), autoExcludes, false)
 		autoGrp := StrategyGroup{
-			Name:      reg.AutoName,
-			Type:      "urltest",
-			Proxies:   append([]string(nil), nodes...),
-			Now:       nodes[0],
-			URL:       "https://www.gstatic.com/generate_204",
-			Interval:  300,
-			Tolerance: 50,
-			Category:  "region",
-			Region:    reg.ID,
-			Policy:    "auto",
-			Icon:      reg.Flag,
+			Name:                reg.AutoName,
+			Type:                "urltest",
+			Proxies:             autoNodes,
+			Now:                 autoNodes[0],
+			URL:                 "https://www.gstatic.com/generate_204",
+			Interval:            300,
+			Tolerance:           50,
+			Category:            "region",
+			Region:              reg.ID,
+			Policy:              "auto",
+			Icon:                reg.Flag,
+			ExcludeKeywords:     append([]string(nil), autoExcludes...),
+			BorrowedCrossRegion: !hasNativeNodes,
 		}
 		newGroups = append(newGroups, autoGrp)
 		regionGroupMembers[reg.AutoName] = autoGrp.Proxies
 		// (2) 地区故转 (fallback 顺位主备)
+		fallExcludes := existingMap[reg.FallName].ExcludeKeywords
+		fallNodes := filterNamesWithExcludeFallback(append([]string(nil), nodes...), fallExcludes, false)
 		fallGrp := StrategyGroup{
-			Name:     reg.FallName,
-			Type:     "fallback",
-			Proxies:  append([]string(nil), nodes...),
-			Now:      nodes[0],
-			URL:      "https://www.gstatic.com/generate_204",
-			Interval: 300,
-			Category: "region",
-			Region:   reg.ID,
-			Policy:   "fallback",
-			Icon:     reg.Flag,
+			Name:                reg.FallName,
+			Type:                "fallback",
+			Proxies:             fallNodes,
+			Now:                 fallNodes[0],
+			URL:                 "https://www.gstatic.com/generate_204",
+			Interval:            300,
+			Category:            "region",
+			Region:              reg.ID,
+			Policy:              "fallback",
+			Icon:                reg.Flag,
+			ExcludeKeywords:     append([]string(nil), fallExcludes...),
+			BorrowedCrossRegion: !hasNativeNodes,
 		}
 		newGroups = append(newGroups, fallGrp)
 		regionGroupMembers[reg.FallName] = fallGrp.Proxies
 		// (3) 地区容灾 (disaster 跨区多活容灾兜底: 健康节点前置，明确失联/熔断节点下沉至容灾尾端)
+		disasterExcludes := existingMap[reg.DisasterName].ExcludeKeywords
 		disasterNodes := append([]string{}, nodes...)
 		if failoverRegions, ok := RegionalFailoverOrder[reg.ID]; ok {
 			for _, fRegID := range failoverRegions {
@@ -482,21 +544,23 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 				}
 			}
 		}
+		disasterNodes = filterNamesWithExcludeFallback(disasterNodes, disasterExcludes, false)
 		SortNodeNamesByHealthAndQuality(disasterNodes, ir.Proxies)
 		if !containsString(disasterNodes, "DIRECT") {
 			disasterNodes = append(disasterNodes, "DIRECT")
 		}
 		disasterGrp := StrategyGroup{
-			Name:     reg.DisasterName,
-			Type:     "fallback",
-			Proxies:  disasterNodes,
-			Now:      disasterNodes[0],
-			URL:      "https://www.gstatic.com/generate_204",
-			Interval: 180,
-			Category: "region",
-			Region:   reg.ID,
-			Policy:   "disaster",
-			Icon:     reg.Flag,
+			Name:            reg.DisasterName,
+			Type:            "fallback",
+			Proxies:         disasterNodes,
+			Now:             disasterNodes[0],
+			URL:             "https://www.gstatic.com/generate_204",
+			Interval:        180,
+			Category:        "region",
+			Region:          reg.ID,
+			Policy:          "disaster",
+			Icon:            reg.Flag,
+			ExcludeKeywords: append([]string(nil), disasterExcludes...),
 		}
 		newGroups = append(newGroups, disasterGrp)
 		regionGroupMembers[reg.DisasterName] = disasterGrp.Proxies
@@ -518,54 +582,172 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 	}
 	SortNodeNamesByHealthAndQuality(concreteNodes, ir.Proxies)
 	allRegionalCandidateProxies = append(allRegionalCandidateProxies, concreteNodes...)
-	groupContainsHKOrMO := func(groupName string) bool {
+	groupContainsUnsafeForSensitive := func(groupName string) bool {
+		if strings.HasSuffix(groupName, "容灾") || isDirectStrategyGroup(groupName) {
+			return true
+		}
 		members, ok := regionGroupMembers[groupName]
 		if !ok {
 			return false
 		}
+		if len(members) == 0 {
+			return true
+		}
 		for _, m := range members {
-			if containsHKOrMONodeName(m) {
+			if IsRestrictedForSensitiveGroupNode(m) || !validConcreteMap[m] {
 				return true
 			}
 		}
 		return false
 	}
-	isAIOrSensitiveGroup := func(name string) bool {
-		lower := strings.ToLower(name)
-		return strings.Contains(lower, "ai") || strings.Contains(lower, "gemini") ||
-			strings.Contains(lower, "antigravity") || strings.Contains(lower, "openai") ||
-			strings.Contains(lower, "claude") || strings.Contains(lower, "chatgpt") ||
-			strings.Contains(lower, "tiktok")
+	isAIOrSensitiveGroup := IsAIOrSensitiveGroupName
+	// Pre-resolve user custom groups so standard business groups (e.g. balanced multi-provider
+	// overseas/media/catch-all groups) can safely reference custom provider sub-groups while
+	// still enforcing strict full-graph HK/MO/DIRECT exclusion for AI/sensitive business groups.
+	resolvedCustomGroups := make([]StrategyGroup, 0)
+	customGroupMembers := make(map[string][]string)
+	for _, g := range ir.Groups {
+		if !g.IsCustom {
+			continue
+		}
+		if strings.Contains(g.Name, "??") || strings.Contains(g.Name, "\ufffd") || strings.TrimSpace(g.Name) == "" {
+			continue
+		}
+		hasDynamicCustomInclude := len(g.FilterKeywords) > 0 ||
+			strings.TrimSpace(g.FilterRegex) != "" ||
+			strings.EqualFold(strings.TrimSpace(g.FilterLogic), "ALL")
+		var staticCustomPins []string
+		if isAIOrSensitiveGroup(g.Name) && !hasDynamicCustomInclude {
+			staticCustomPins = resolvePinnedSensitiveMembers(g.Proxies, g.PinnedProxies, g.AutoPrunedProxies)
+			if len(staticCustomPins) > 0 {
+				g.Proxies = append([]string(nil), staticCustomPins...)
+			}
+		}
+		applyCustomGroupFiltering(&g, enabledProxies, ir.Proxies)
+		if isAIOrSensitiveGroup(g.Name) {
+			filteredProxies := make([]string, 0, len(g.Proxies))
+			for _, px := range g.Proxies {
+				if px == g.Name || IsRestrictedForSensitiveGroupNode(px) || groupContainsUnsafeForSensitive(px) {
+					continue
+				}
+				if len(staticCustomPins) > 0 && stdRegionAutoOrFallNames[px] && !nativeRegionHasNodes[px] {
+					continue
+				}
+				filteredProxies = append(filteredProxies, px)
+			}
+			g.Proxies = filteredProxies
+			if len(staticCustomPins) > 0 {
+				g.Policy = "strict-sensitive"
+				g.PinnedProxies = append([]string(nil), staticCustomPins...)
+				g.AutoPrunedProxies = computeAutoPrunedPins(staticCustomPins, g.Proxies)
+			} else if !hasDynamicCustomInclude && (g.Policy == "strict-sensitive" || len(g.PinnedProxies) > 0 || len(g.AutoPrunedProxies) > 0) {
+				g.Policy = "strict-sensitive"
+				g.PinnedProxies = nil
+				g.AutoPrunedProxies = nil
+			} else if hasDynamicCustomInclude {
+				g.PinnedProxies = nil
+				g.AutoPrunedProxies = nil
+			}
+			if !containsString(g.Proxies, g.Now) {
+				if len(g.Proxies) > 0 {
+					g.Now = g.Proxies[0]
+				} else {
+					g.Now = ""
+				}
+			}
+		}
+		if g.Type == "urltest" || g.Type == "url-test" || g.Type == "loadbalance" || g.Type == "load-balance" {
+			g.Now = ""
+		}
+		if _, dup := customGroupMembers[g.Name]; !dup {
+			resolvedCustomGroups = append(resolvedCustomGroups, g)
+			customGroupMembers[g.Name] = append([]string(nil), g.Proxies...)
+		}
+	}
+	preGraphMap := make(map[string]StrategyGroup, len(newGroups)+len(resolvedCustomGroups)+len(StandardBusinessGroups))
+	for _, rg := range newGroups {
+		preGraphMap[rg.Name] = rg
+	}
+	for _, cg := range resolvedCustomGroups {
+		preGraphMap[cg.Name] = cg
 	}
 	for _, bg := range StandardBusinessGroups {
+		if isDirectStrategyGroup(bg.Name) {
+			preGraphMap[bg.Name] = StrategyGroup{Name: bg.Name, Type: "select", Proxies: []string{"DIRECT"}, Now: "DIRECT"}
+		} else if eg, ok := existingMap[bg.Name]; ok {
+			preGraphMap[bg.Name] = eg
+		}
+	}
+
+	stdRegionalGroupNames := make(map[string]bool, len(StandardRegions)*3)
+	for _, reg := range StandardRegions {
+		stdRegionalGroupNames[reg.AutoName] = true
+		stdRegionalGroupNames[reg.FallName] = true
+		stdRegionalGroupNames[reg.DisasterName] = true
+	}
+	ruleTargetedGroupNames := make(map[string]bool)
+	for _, r := range ir.Rules {
+		if t := strings.TrimSpace(r.Target); t != "" {
+			ruleTargetedGroupNames[t] = true
+		}
+	}
+	if ir.UserOverrides != nil {
+		for _, fg := range ir.UserOverrides.ForceGroupRules {
+			if t := strings.TrimSpace(fg.Group); t != "" {
+				ruleTargetedGroupNames[t] = true
+			}
+		}
+	}
+	for _, dp := range ir.DevicePolicies {
+		if t := strings.TrimSpace(dp.BoundNode); t != "" {
+			ruleTargetedGroupNames[t] = true
+		}
+	}
+
+	preEval := newSensitiveGraphEvaluator(preGraphMap, validConcreteMap)
+	strictPreEval := newSensitiveGraphEvaluatorWithPolicy(preGraphMap, validConcreteMap, true)
+
+	for _, bg := range StandardBusinessGroups {
+		eg, exists := existingMap[bg.Name]
+		if !exists && (bg.Name == "AI" || bg.Name == "Gemini & Antigravity") {
+			for _, oldName := range []string{"OpenAI & AI", "OpenAI / Claude", "OpenAI", "ChatGPT"} {
+				if legacy, ok := existingMap[oldName]; ok {
+					eg = legacy
+					exists = true
+					break
+				}
+			}
+		}
 		candidates := append([]string{}, allRegionalCandidateProxies...)
+		bizExcludes := eg.ExcludeKeywords
 		// 严格合规隔离与专属优化：AI与敏感服务 (Gemini / Antigravity / OpenAI / Claude / TikTok)
-		// 严格禁止中国大陆、中国香港、中国澳门出站，并优先将专线与流媒体/AI解锁节点前置
+		// 严格禁止中国大陆、中国香港、中国澳门、任何可达 DIRECT/*容灾 的间接路径，以及命中 ExcludeKeywords 的可达叶节点
 		if isAIOrSensitiveGroup(bg.Name) {
 			aiCandidates := make([]string, 0, len(candidates))
 			aiSpecialNodes := make([]string, 0)
 			otherNodes := make([]string, 0)
-			// Preferred low-latency AI regions
+			// Preferred low-latency AI regions (NEVER include *容灾 disaster groups, which contain DIRECT & cross-region HK)
 			preferredAIRegions := []string{
 				"🇸🇬 新加坡自动", "🇯🇵 日本自动", "🇹🇼 台湾自动", "🇺🇸 美国自动", "🇰🇷 韩国自动",
 				"🇸🇬 新加坡故转", "🇯🇵 日本故转", "🇹🇼 台湾故转", "🇺🇸 美国故转",
-				"🇸🇬 新加坡容灾", "🇯🇵 日本容灾", "🇹🇼 台湾容灾", "🇺🇸 美国容灾",
 			}
+			safeCandidateSet := make(map[string]bool, len(candidates))
 			for _, c := range candidates {
-				if containsHKOrMONodeName(c) || c == "DIRECT" || c == "REJECT" || c == "block" {
+				if IsRestrictedForSensitiveGroupNode(c) || strings.HasSuffix(c, "容灾") || groupContainsUnsafeForSensitive(c) {
 					continue
 				}
-				// Dynamic subgroup leak guard: exclude region subgroups (e.g. 其它自动/故转, 自建自动/故转)
-				// only when their resolved members actually contain HK/MO outbounds.
-				if groupContainsHKOrMO(c) {
+				if _, isRegGrp := regionGroupMembers[c]; isRegGrp {
+					if !preEval.isSafe(c, bizExcludes) {
+						continue
+					}
+				} else if !validConcreteMap[c] || (len(bizExcludes) > 0 && MatchesExcludeKeywords(c, bizExcludes)) {
 					continue
 				}
+				safeCandidateSet[c] = true
 				cLower := strings.ToLower(c)
-				// Check if it's one of the preferred dynamic groups
 				if containsString(preferredAIRegions, c) {
-					continue // Will be added in priority order below
+					continue // Added in priority order below
 				}
-				// Check if it's an explicit AI/Streaming certified node
 				if strings.Contains(cLower, "ai") || strings.Contains(cLower, "openai") ||
 					strings.Contains(cLower, "claude") || strings.Contains(cLower, "chatgpt") ||
 					strings.Contains(c, "流媒体") || strings.Contains(cLower, "mpls") {
@@ -575,127 +757,196 @@ func SyncAllStrategyGroups(ir *ConfigIR) {
 				}
 			}
 			for _, pref := range preferredAIRegions {
-				if containsString(candidates, pref) {
+				if safeCandidateSet[pref] {
 					aiCandidates = append(aiCandidates, pref)
 				}
 			}
 			aiCandidates = append(aiCandidates, aiSpecialNodes...)
 			aiCandidates = append(aiCandidates, otherNodes...)
-			if len(aiCandidates) > 0 {
-				candidates = aiCandidates
-			}
+			candidates = aiCandidates
 		}
 		toDirect := isDirectStrategyGroup(bg.Name)
 		if toDirect {
 			candidates = append(candidates, "DIRECT")
 		}
+		if len(bizExcludes) > 0 && !toDirect {
+			candidates = filterNamesWithExcludeFallback(candidates, bizExcludes, isAIOrSensitiveGroup(bg.Name))
+		}
 		bizGrp := StrategyGroup{
-			Name:     bg.Name,
-			Type:     "urltest",
-			Proxies:  candidates,
-			URL:      "https://www.gstatic.com/generate_204",
-			Interval: 300,
-			Policy:   "auto",
-			Category: "business",
-			Icon:     bg.Icon,
-			IsCustom: false,
+			Name:            bg.Name,
+			Type:            "urltest",
+			Proxies:         candidates,
+			URL:             "https://www.gstatic.com/generate_204",
+			Interval:        300,
+			Policy:          "auto",
+			Category:        "business",
+			Icon:            bg.Icon,
+			IsCustom:        false,
+			ExcludeKeywords: append([]string(nil), bizExcludes...),
 		}
 		if toDirect {
 			bizGrp.Type, bizGrp.Now, bizGrp.URL, bizGrp.Interval, bizGrp.Policy = "select", "DIRECT", "", 0, ""
 		}
-		validCandidateMap := make(map[string]bool)
+		validCandidateMap := make(map[string]bool, len(candidates)+len(customGroupMembers))
 		for _, c := range candidates {
 			validCandidateMap[c] = true
 		}
-		if eg, exists := existingMap[bg.Name]; exists {
+		isAI := isAIOrSensitiveGroup(bg.Name)
+		for custName := range customGroupMembers {
+			if custName == bg.Name {
+				continue
+			}
+			if isAI && !preEval.isSafe(custName, bizExcludes) {
+				continue
+			}
+			validCandidateMap[custName] = true
+		}
+		if exists {
 			if toDirect && eg.Now != "" && containsString(candidates, eg.Now) && !isTagDisabled(eg.Now) && !IsInformationalOrInvalidNode(eg.Now) {
 				bizGrp.Now = eg.Now
-			}
-			if len(eg.Proxies) > 0 {
-				bizGrp.Proxies = mergeProxiesFiltered(validCandidateMap, candidates, eg.Proxies)
-			}
-		} else if bg.Name == "AI" || bg.Name == "Gemini & Antigravity" {
-			for _, oldName := range []string{"OpenAI & AI", "OpenAI / Claude", "OpenAI", "ChatGPT"} {
-				if eg, ok := existingMap[oldName]; ok {
-					if len(eg.Proxies) > 0 {
-						bizGrp.Proxies = mergeProxiesFiltered(validCandidateMap, candidates, eg.Proxies)
+			} else if !toDirect && (eg.Type == "loadbalance" || eg.Type == "load-balance") {
+				// Preserve explicit multi-provider load-balance configuration (round-robin / consistent-hashing)
+				// and ordered provider sub-group members across subscription refreshes and temporary regional outages.
+				sourceMembers := eg.Proxies
+				if isAI {
+					sourceMembers = resolvePinnedSensitiveMembers(eg.Proxies, eg.PinnedProxies, eg.AutoPrunedProxies)
+				}
+				filtered := make([]string, 0, len(sourceMembers))
+				seen := make(map[string]bool, len(sourceMembers))
+				for _, m := range sourceMembers {
+					if m == bg.Name || (eg.Name != "" && m == eg.Name) || m == "DIRECT" || m == "REJECT" || m == "block" || seen[m] {
+						continue
 					}
-					break
+					if isTagDisabled(m) || IsInformationalOrInvalidNode(m) || !validCandidateMap[m] {
+						continue
+					}
+					if isAI && !strictPreEval.isSafe(m, bizExcludes) {
+						continue
+					}
+					if len(bizExcludes) > 0 && MatchesExcludeKeywords(m, bizExcludes) {
+						continue
+					}
+					seen[m] = true
+					filtered = append(filtered, m)
+				}
+				bizGrp.Type = "loadbalance"
+				bizGrp.Strategy = eg.Strategy
+				bizGrp.Now = ""
+				bizGrp.Policy = eg.Policy
+				if eg.URL != "" {
+					bizGrp.URL = eg.URL
+				}
+				if eg.Interval > 0 {
+					bizGrp.Interval = eg.Interval
+				}
+				if eg.Timeout > 0 {
+					bizGrp.Timeout = eg.Timeout
+				}
+				if eg.Tolerance > 0 {
+					bizGrp.Tolerance = eg.Tolerance
+				}
+				if isAI && bizGrp.Policy == "" {
+					bizGrp.Policy = "strict-sensitive"
+				}
+				if isAI {
+					bizGrp.PinnedProxies = append([]string(nil), sourceMembers...)
+					bizGrp.AutoPrunedProxies = computeAutoPrunedPins(sourceMembers, filtered)
+				}
+				if isAI || len(filtered) > 0 {
+					// For sensitive loadbalance groups, never silently substitute unconfigured members
+					// when all configured pools collapsed to unsafe/DIRECT targets.
+					bizGrp.Proxies = filtered
+				}
+			} else if len(eg.Proxies) > 0 || len(eg.PinnedProxies) > 0 || (isAI && eg.Policy == "strict-sensitive") {
+				sourceCheckMembers := resolvePinnedSensitiveMembers(eg.Proxies, eg.PinnedProxies, eg.AutoPrunedProxies)
+				if !isAI || (len(eg.PinnedProxies) == 0 && len(sourceCheckMembers) == 0) {
+					sourceCheckMembers = eg.Proxies
+				}
+				hadCustomSubRef := false
+				hasNonPlaceholderMember := false
+				hasConcreteMemberInExisting := false
+				presentDefaultRegions := make(map[string]bool, 5)
+				for _, m := range sourceCheckMembers {
+					if m == bg.Name || (eg.Name != "" && m == eg.Name) {
+						continue
+					}
+					if _, isCust := customGroupMembers[m]; isCust || nonStdInputGroupNames[m] {
+						hadCustomSubRef = true
+					} else if !stdRegionalGroupNames[m] && !IsForbiddenSensitiveBuiltin(m) {
+						hasConcreteMemberInExisting = true
+					}
+					if stdRegionalGroupNames[m] {
+						presentDefaultRegions[m] = true
+					}
+					if !IsForbiddenSensitiveBuiltin(m) {
+						hasNonPlaceholderMember = true
+					}
+				}
+				hasAllDefaultAIRegions := true
+				for _, defReg := range []string{"🇸🇬 新加坡自动", "🇯🇵 日本自动", "🇹🇼 台湾自动", "🇺🇸 美国自动", "🇰🇷 韩国自动"} {
+					if !presentDefaultRegions[defReg] {
+						hasAllDefaultAIRegions = false
+						break
+					}
+				}
+				hadRestrictedRegionOnlyScope := isAI && eg.Policy != "auto" && hasNonPlaceholderMember && !hasAllDefaultAIRegions && !hasConcreteMemberInExisting
+				hadRuleTargetedRestrictedScope := isAI && eg.Policy != "auto" && (ruleTargetedGroupNames[bg.Name] || (eg.Name != "" && ruleTargetedGroupNames[eg.Name])) &&
+					hasNonPlaceholderMember && !hasAllDefaultAIRegions
+				pinnedSensitive := isAI && (eg.Policy == "strict-sensitive" || len(eg.PinnedProxies) > 0 ||
+					hadCustomSubRef || hadRestrictedRegionOnlyScope || hadRuleTargetedRestrictedScope)
+				if pinnedSensitive {
+					// Pinned sensitive group (referencing custom pools, restricted region pins, or marked strict-sensitive):
+					// NEVER merge global candidates outside the user's configured member set, and recursively reject any direct
+					// or nested subgroup reaching a regional auto/fallback group that currently has 0 native nodes (holding only
+					// cross-region borrowed failover nodes), while preserving PinnedProxies across temporary regional outages!
+					sourcePins := resolvePinnedSensitiveMembers(eg.Proxies, eg.PinnedProxies, eg.AutoPrunedProxies)
+					pinnedCandidates := make(map[string]bool, len(validCandidateMap))
+					for k, ok := range validCandidateMap {
+						if !ok {
+							continue
+						}
+						if !strictPreEval.isSafe(k, bizExcludes) {
+							continue
+						}
+						pinnedCandidates[k] = true
+					}
+					onlyConfigured := mergeProxiesFiltered(pinnedCandidates, nil, sourcePins)
+					if len(bizExcludes) > 0 && !toDirect {
+						onlyConfigured = filterNamesWithExcludeFallback(onlyConfigured, bizExcludes, true)
+					}
+					bizGrp.Proxies = onlyConfigured
+					bizGrp.Policy = "strict-sensitive"
+					bizGrp.PinnedProxies = append([]string(nil), sourcePins...)
+					bizGrp.AutoPrunedProxies = computeAutoPrunedPins(sourcePins, onlyConfigured)
+				} else {
+					merged := mergeProxiesFiltered(validCandidateMap, candidates, eg.Proxies)
+					if len(bizExcludes) > 0 && !toDirect {
+						merged = filterNamesWithExcludeFallback(merged, bizExcludes, isAI)
+					}
+					bizGrp.Proxies = merged
 				}
 			}
 		}
 		newGroups = append(newGroups, bizGrp)
+		preGraphMap[bizGrp.Name] = bizGrp
 	}
-	// 5. Preserve user custom-added business groups (filter out corrupt or placeholder names)
-	for _, g := range ir.Groups {
-		if g.IsCustom {
-			// Skip corrupted names like '?? Spotify??' or empty
-			if strings.Contains(g.Name, "??") || strings.Contains(g.Name, "\ufffd") || strings.TrimSpace(g.Name) == "" {
-				continue
+	// 5. Append pre-resolved user custom business groups (deduplicated against standard groups)
+	for _, g := range resolvedCustomGroups {
+		found := false
+		for _, ng := range newGroups {
+			if ng.Name == g.Name {
+				found = true
+				break
 			}
-			// Strict isolation: if custom group name contains "台湾", exclude HHost-JP
-			if strings.Contains(g.Name, "台湾") {
-				filteredProxies := make([]string, 0, len(g.Proxies))
-				for _, px := range g.Proxies {
-					pxLower := strings.ToLower(px)
-					if strings.Contains(pxLower, "hhost") && strings.Contains(pxLower, "jp") {
-						continue
-					}
-					filteredProxies = append(filteredProxies, px)
-				}
-				g.Proxies = filteredProxies
-				if strings.Contains(strings.ToLower(g.Now), "hhost") && strings.Contains(strings.ToLower(g.Now), "jp") {
-					if len(g.Proxies) > 0 {
-						g.Now = g.Proxies[0]
-					}
-				}
-			}
-			// Dynamic multi-keyword filtering (OR / AND / ALL logic + optional ExcludeKeywords)
-			if len(g.FilterKeywords) > 0 || len(g.ExcludeKeywords) > 0 || g.FilterRegex != "" {
-				matchedNodes := FilterNodesByKeywordsWithExclude(enabledProxies, g.FilterKeywords, g.ExcludeKeywords, g.FilterLogic, g.FilterRegex)
-				if len(matchedNodes) > 0 {
-					SortNodeNamesByHealthAndQuality(matchedNodes, ir.Proxies)
-					g.Proxies = matchedNodes
-				} else {
-					g.Proxies = []string{"DIRECT"}
-				}
-				if g.Now == "" || !containsString(g.Proxies, g.Now) {
-					g.Now = g.Proxies[0]
-				}
-			}
-			// Strict compliance: if custom group is AI or TikTok, filter out HK, MO, and DIRECT outbounds
-			if isAIOrSensitiveGroup(g.Name) {
-				filteredProxies := make([]string, 0, len(g.Proxies))
-				for _, px := range g.Proxies {
-					if containsHKOrMONodeName(px) || groupContainsHKOrMO(px) || px == "DIRECT" {
-						continue
-					}
-					filteredProxies = append(filteredProxies, px)
-				}
-				if len(filteredProxies) > 0 {
-					g.Proxies = filteredProxies
-				}
-				if containsHKOrMONodeName(g.Now) || groupContainsHKOrMO(g.Now) || g.Now == "DIRECT" {
-					if len(g.Proxies) > 0 {
-						g.Now = g.Proxies[0]
-					}
-				}
-			}
-			// Skip if already in newGroups
-			found := false
-			for _, ng := range newGroups {
-				if ng.Name == g.Name {
-					found = true
-					break
-				}
-			}
-			if !found {
-				newGroups = append(newGroups, g)
-			}
+		}
+		if !found {
+			newGroups = append(newGroups, g)
 		}
 	}
 	normalizeURLTestGroups(newGroups)
 	enforceChainCycleAvoidance(ir, newGroups)
+	newGroups = SanitizeSensitiveGroupsGraph(newGroups, validConcreteMap)
+	fillEmptySensitiveGroupsWithReject(newGroups)
 	ir.Groups = newGroups
 }
 
@@ -705,12 +956,14 @@ func isDirectStrategyGroup(name string) bool {
 }
 
 // normalizeURLTestGroups enforces minimum-latency automatic switching for every group except
-// direct groups, and keeps DIRECT from racing proxy nodes inside URLTest pools.
+// direct groups, normalizes load-balance groups, and keeps DIRECT from racing proxy nodes.
 func normalizeURLTestGroups(groups []StrategyGroup) {
 	for i := range groups {
 		g := &groups[i]
 		if g.Type == "url-test" {
 			g.Type = "urltest"
+		} else if g.Type == "load-balance" {
+			g.Type = "loadbalance"
 		}
 		if isDirectStrategyGroup(g.Name) && g.Type == "select" {
 			if g.Now == "" {
@@ -720,7 +973,22 @@ func normalizeURLTestGroups(groups []StrategyGroup) {
 		}
 		if g.Type == "select" {
 			g.Type = "urltest"
-			g.Policy = "auto"
+			if g.Policy == "" {
+				g.Policy = "auto"
+			}
+		}
+		if g.Type == "loadbalance" {
+			g.Now = ""
+			proxies := make([]string, 0, len(g.Proxies))
+			for _, member := range g.Proxies {
+				if member != "DIRECT" {
+					proxies = append(proxies, member)
+				}
+			}
+			if IsAIOrSensitiveGroupName(g.Name) || len(proxies) > 0 {
+				g.Proxies = proxies
+			}
+			continue
 		}
 		if g.Type != "urltest" {
 			continue
@@ -735,7 +1003,7 @@ func normalizeURLTestGroups(groups []StrategyGroup) {
 				proxies = append(proxies, member)
 			}
 		}
-		if len(proxies) > 0 {
+		if IsAIOrSensitiveGroupName(g.Name) || len(proxies) > 0 {
 			g.Proxies = proxies
 		}
 	}
@@ -873,6 +1141,525 @@ func enforceChainCycleAvoidance(ir *ConfigIR, groups []StrategyGroup) {
 			break
 		}
 	}
+}
+
+var (
+	aiWordBoundaryRegex = regexp.MustCompile(`(?i)(?:^|[^a-z])ai(?:$|[^a-z])`)
+	// restrictedSensitiveRegionRegex matches delimited HK/MO/CN English markers and 2-letter codes
+	// without colliding with ordinary words (e.g. Tokyo, Demo, Modern, Monaco, Domain).
+	restrictedSensitiveRegionRegex = regexp.MustCompile(
+		`(?i)(?:^|[^a-z0-9])(?:hk|hkt|hkbn|hkg|mo)(?:$|[^a-z])|` +
+			`(?:^|[^a-z])(?:hong\s*kong|hongkong|macau|macao|china|prc|mainland|beijing|shanghai|shenzhen|guangzhou)(?:$|[^a-z])`,
+	)
+	// restrictedCNCodeRegex matches delimited "CN" region codes (e.g. CN-01, [CN], CN01, CN20, Node-CN)
+	// while excluding overseas China Telecom "CN2" / "CN2 GIA" / "CN2 GT" carrier labels and "CDN".
+	restrictedCNCodeRegex     = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])cn(?:$|(?:[^a-z0-9]|0\d|[13-9]\d*|2\d+))`)
+	taiwanChinaPrefixReplacer = strings.NewReplacer(
+		"中国台湾", "台湾",
+		"中國台灣", "台灣",
+		"中国台北", "台北",
+		"中國台北", "台北",
+	)
+)
+
+// IsAIOrSensitiveGroupName reports whether a strategy group represents an AI or geo-sensitive service
+// (such as AI, AI 专线, OpenAI, Claude, ChatGPT, Gemini & Antigravity, TikTok) without false-positing
+// ordinary English words like "Taiwan", "Domain", "Main", or "Failover".
+func IsAIOrSensitiveGroupName(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "gemini") ||
+		strings.Contains(lower, "antigravity") ||
+		strings.Contains(lower, "openai") ||
+		strings.Contains(lower, "claude") ||
+		strings.Contains(lower, "chatgpt") ||
+		strings.Contains(lower, "anthropic") ||
+		strings.Contains(lower, "tiktok") {
+		return true
+	}
+	return aiWordBoundaryRegex.MatchString(trimmed)
+}
+
+// IsForbiddenSensitiveBuiltin reports built-in direct/reject/virtual outbounds that must never be
+// reachable from a sensitive strategy group.
+func IsForbiddenSensitiveBuiltin(name string) bool {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "", "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "BLOCK", "GLOBAL", "DNS-OUT":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsRestrictedForSensitiveGroupNode reports whether a concrete node or built-in tag is restricted
+// (direct, reject/block, HK/MO, CN/domestic, or informational pseudo-node) for sensitive strategy groups.
+func IsRestrictedForSensitiveGroupNode(name string) bool {
+	if IsForbiddenSensitiveBuiltin(name) || IsInformationalOrInvalidNode(name) || containsHKOrMONodeName(name) {
+		return true
+	}
+	if strings.Contains(name, "🇨🇳") ||
+		strings.Contains(name, "国内") || strings.Contains(name, "國內") ||
+		strings.Contains(name, "大陆") || strings.Contains(name, "大陸") ||
+		strings.Contains(name, "内地") || strings.Contains(name, "內地") ||
+		strings.Contains(name, "直连") || strings.Contains(name, "直連") ||
+		strings.Contains(name, "回国") || strings.Contains(name, "回國") ||
+		strings.Contains(name, "北京") || strings.Contains(name, "上海") ||
+		strings.Contains(name, "广州") || strings.Contains(name, "廣州") ||
+		strings.Contains(name, "深圳") {
+		return true
+	}
+	cleaned := taiwanChinaPrefixReplacer.Replace(name)
+	if strings.Contains(cleaned, "中国") || strings.Contains(cleaned, "中國") {
+		return true
+	}
+	return restrictedSensitiveRegionRegex.MatchString(name) || restrictedCNCodeRegex.MatchString(name)
+}
+
+// MatchesExcludeKeywords reports whether name matches any configured case-insensitive exclusion substring.
+func MatchesExcludeKeywords(name string, excludes []string) bool {
+	if name == "" || len(excludes) == 0 {
+		return false
+	}
+	lower := strings.ToLower(name)
+	for _, raw := range excludes {
+		kw := strings.ToLower(strings.TrimSpace(raw))
+		if kw != "" && strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func filterNamesWithExcludeFallback(names []string, excludes []string, allowEmpty bool) []string {
+	if len(excludes) == 0 || len(names) == 0 {
+		return names
+	}
+	filtered := make([]string, 0, len(names))
+	for _, n := range names {
+		if !MatchesExcludeKeywords(n, excludes) {
+			filtered = append(filtered, n)
+		}
+	}
+	if len(filtered) == 0 && !allowEmpty {
+		return names
+	}
+	return filtered
+}
+
+func applyCustomGroupFiltering(g *StrategyGroup, enabledProxies, allProxies []ProxyNode) {
+	if g == nil {
+		return
+	}
+	hasDynamicInclude := len(g.FilterKeywords) > 0 ||
+		strings.TrimSpace(g.FilterRegex) != "" ||
+		strings.EqualFold(strings.TrimSpace(g.FilterLogic), "ALL")
+	isSens := IsAIOrSensitiveGroupName(g.Name)
+	if hasDynamicInclude {
+		matchedNodes := FilterNodesByKeywordsWithExclude(enabledProxies, g.FilterKeywords, g.ExcludeKeywords, g.FilterLogic, g.FilterRegex)
+		if isSens && len(g.ExcludeKeywords) > 0 {
+			// Sensitive groups must never recover excluded restricted nodes via all-excluded fallback.
+			strict := make([]string, 0, len(matchedNodes))
+			for _, m := range matchedNodes {
+				if !MatchesExcludeKeywords(m, g.ExcludeKeywords) {
+					strict = append(strict, m)
+				}
+			}
+			matchedNodes = strict
+		}
+		if len(matchedNodes) > 0 {
+			SortNodeNamesByHealthAndQuality(matchedNodes, allProxies)
+			g.Proxies = matchedNodes
+		} else if isSens {
+			g.Proxies = nil
+		} else {
+			g.Proxies = []string{"DIRECT"}
+		}
+	} else if len(g.ExcludeKeywords) > 0 && len(g.Proxies) > 0 {
+		filtered := make([]string, 0, len(g.Proxies))
+		for _, m := range g.Proxies {
+			if !MatchesExcludeKeywords(m, g.ExcludeKeywords) {
+				filtered = append(filtered, m)
+			}
+		}
+		if len(filtered) > 0 || isSens {
+			g.Proxies = filtered
+		}
+	}
+	if len(g.Proxies) == 0 {
+		g.Now = ""
+	} else if g.Now == "" || !containsString(g.Proxies, g.Now) {
+		g.Now = g.Proxies[0]
+	}
+}
+
+func extractNonPlaceholderSensitiveMembers(members []string) []string {
+	if len(members) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(members))
+	seen := make(map[string]bool, len(members))
+	for _, raw := range members {
+		m := strings.TrimSpace(raw)
+		if m == "" || IsForbiddenSensitiveBuiltin(m) || seen[m] {
+			continue
+		}
+		seen[m] = true
+		out = append(out, m)
+	}
+	return out
+}
+
+// resolvePinnedSensitiveMembers reconciles a sensitive group's active Proxies against its persisted
+// PinnedProxies and AutoPrunedProxies so only members recorded in AutoPrunedProxies are auto-restored
+// across temporary regional outages, while explicit user edits (including clearing or setting REJECT) apply cleanly.
+func resolvePinnedSensitiveMembers(existingProxies, existingPinned, existingAutoPruned []string) []string {
+	cur := extractNonPlaceholderSensitiveMembers(existingProxies)
+	pinned := extractNonPlaceholderSensitiveMembers(existingPinned)
+	if len(pinned) == 0 {
+		return cur
+	}
+	pinnedSet := make(map[string]bool, len(pinned))
+	for _, p := range pinned {
+		pinnedSet[p] = true
+	}
+	for _, c := range cur {
+		if !pinnedSet[c] {
+			// Caller introduced a new member outside existingPinned -> explicit user edit of member list.
+			return cur
+		}
+	}
+	curSet := make(map[string]bool, len(cur))
+	for _, c := range cur {
+		curSet[c] = true
+	}
+	prunedSet := make(map[string]bool, len(existingAutoPruned))
+	for _, p := range existingAutoPruned {
+		if t := strings.TrimSpace(p); t != "" {
+			prunedSet[t] = true
+		}
+	}
+	reconciled := make([]string, 0, len(pinned))
+	for _, p := range pinned {
+		if curSet[p] || prunedSet[p] {
+			reconciled = append(reconciled, p)
+		}
+	}
+	if len(reconciled) == 0 {
+		return nil
+	}
+	return reconciled
+}
+
+func computeAutoPrunedPins(sourcePins, activeMembers []string) []string {
+	if len(sourcePins) == 0 {
+		return nil
+	}
+	activeSet := make(map[string]bool, len(activeMembers))
+	for _, m := range activeMembers {
+		if !IsForbiddenSensitiveBuiltin(m) {
+			activeSet[m] = true
+		}
+	}
+	var pruned []string
+	for _, p := range sourcePins {
+		if !activeSet[p] {
+			pruned = append(pruned, p)
+		}
+	}
+	return pruned
+}
+
+func classifyValidConcreteNativeRegions(validConcreteNodes map[string]bool) (map[string]string, map[string]bool) {
+	stdAutoOrFallRegion := make(map[string]string, len(StandardRegions)*2)
+	for _, reg := range StandardRegions {
+		stdAutoOrFallRegion[reg.AutoName] = reg.ID
+		stdAutoOrFallRegion[reg.FallName] = reg.ID
+	}
+	regionHasNative := make(map[string]bool, len(StandardRegions))
+	for name, ok := range validConcreteNodes {
+		if !ok || name == "" || IsInformationalOrInvalidNode(name) {
+			continue
+		}
+		if strings.HasPrefix(name, "[自建]") || strings.Contains(strings.ToLower(name), "自建") {
+			regionHasNative["CUSTOM"] = true
+			continue
+		}
+		matched := false
+		for _, reg := range StandardRegions {
+			if reg.ID == "CUSTOM" || reg.ID == "OTHERS" {
+				continue
+			}
+			if matchRegionDef(reg, name) {
+				regionHasNative[reg.ID] = true
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			regionHasNative["OTHERS"] = true
+		}
+	}
+	return stdAutoOrFallRegion, regionHasNative
+}
+
+type sensitiveGraphEvaluator struct {
+	groupMap              map[string]StrategyGroup
+	validConcreteNodes    map[string]bool
+	rejectBorrowedRegions bool
+	stdAutoOrFallRegion   map[string]string
+	regionHasNative       map[string]bool
+	statesByExcludeKey    map[string]map[string]uint8 // 0=unvisited, 1=visiting, 2=safe, 3=unsafe
+	nodeVisits            int64
+}
+
+func newSensitiveGraphEvaluator(groupMap map[string]StrategyGroup, validConcreteNodes map[string]bool) *sensitiveGraphEvaluator {
+	return newSensitiveGraphEvaluatorWithPolicy(groupMap, validConcreteNodes, false)
+}
+
+func newSensitiveGraphEvaluatorWithPolicy(
+	groupMap map[string]StrategyGroup,
+	validConcreteNodes map[string]bool,
+	rejectBorrowedRegions bool,
+) *sensitiveGraphEvaluator {
+	var stdMap map[string]string
+	var nativeMap map[string]bool
+	if rejectBorrowedRegions {
+		stdMap, nativeMap = classifyValidConcreteNativeRegions(validConcreteNodes)
+	}
+	return &sensitiveGraphEvaluator{
+		groupMap:              groupMap,
+		validConcreteNodes:    validConcreteNodes,
+		rejectBorrowedRegions: rejectBorrowedRegions,
+		stdAutoOrFallRegion:   stdMap,
+		regionHasNative:       nativeMap,
+		statesByExcludeKey:    make(map[string]map[string]uint8, 2),
+	}
+}
+
+func canonicalExcludeKeywordsKey(excludes []string) (string, []string) {
+	if len(excludes) == 0 {
+		return "", nil
+	}
+	cleaned := make([]string, 0, len(excludes))
+	for _, raw := range excludes {
+		kw := strings.ToLower(strings.TrimSpace(raw))
+		if kw != "" {
+			cleaned = append(cleaned, kw)
+		}
+	}
+	if len(cleaned) == 0 {
+		return "", nil
+	}
+	sort.Strings(cleaned)
+	dedup := cleaned[:0]
+	for _, kw := range cleaned {
+		if len(dedup) == 0 || dedup[len(dedup)-1] != kw {
+			dedup = append(dedup, kw)
+		}
+	}
+	return strings.Join(dedup, "\x00"), dedup
+}
+
+func (e *sensitiveGraphEvaluator) isSafe(target string, extraExcludes []string) bool {
+	key, normExcludes := canonicalExcludeKeywordsKey(extraExcludes)
+	states, ok := e.statesByExcludeKey[key]
+	if !ok {
+		states = make(map[string]uint8, len(e.groupMap)+16)
+		e.statesByExcludeKey[key] = states
+	}
+	var dfs func(cur string) bool
+	dfs = func(cur string) bool {
+		cur = strings.TrimSpace(cur)
+		if cur == "" || IsForbiddenSensitiveBuiltin(cur) || IsInformationalOrInvalidNode(cur) {
+			return false
+		}
+		if len(normExcludes) > 0 && MatchesExcludeKeywords(cur, normExcludes) {
+			return false
+		}
+		switch states[cur] {
+		case 2:
+			return true
+		case 1, 3:
+			return false
+		}
+		e.nodeVisits++
+		if grp, isGrp := e.groupMap[cur]; isGrp {
+			if grp.Disabled || isDirectStrategyGroup(grp.Name) || strings.HasSuffix(grp.Name, "容灾") || grp.Policy == "disaster" {
+				states[cur] = 3
+				return false
+			}
+			if e.rejectBorrowedRegions {
+				if grp.BorrowedCrossRegion {
+					states[cur] = 3
+					return false
+				}
+				if regID := e.stdAutoOrFallRegion[grp.Name]; regID != "" && !e.regionHasNative[regID] {
+					states[cur] = 3
+					return false
+				}
+			}
+			if len(grp.Proxies) == 0 {
+				states[cur] = 3
+				return false
+			}
+			states[cur] = 1
+			for _, member := range grp.Proxies {
+				if member == cur || !dfs(member) {
+					states[cur] = 3
+					return false
+				}
+			}
+			states[cur] = 2
+			return true
+		}
+		safe := e.validConcreteNodes[cur] && !IsRestrictedForSensitiveGroupNode(cur)
+		if safe {
+			states[cur] = 2
+		} else {
+			states[cur] = 3
+		}
+		return safe
+	}
+	return dfs(target)
+}
+
+// IsSensitiveTargetGraphSafe performs a memoized O(V+E) directed-graph traversal from target across all
+// strategy groups and validConcreteNodes. It returns true iff target reaches at least one concrete node in
+// validConcreteNodes and CANNOT reach any DIRECT/builtin outbound, HK/MO/CN restricted node, disaster/direct
+// group, dangling reference, or cycle.
+func IsSensitiveTargetGraphSafe(
+	target string,
+	groupMap map[string]StrategyGroup,
+	validConcreteNodes map[string]bool,
+) bool {
+	return newSensitiveGraphEvaluator(groupMap, validConcreteNodes).isSafe(target, nil)
+}
+
+// SanitizeSensitiveGroupsGraphWithStats iteratively prunes any member of any sensitive strategy group that
+// can directly or transitively reach DIRECT, HK/MO/CN restricted nodes, leaves matching the group's
+// ExcludeKeywords, empty/dangling targets, or cycles, returning the sanitized slice and total graph node visits.
+func SanitizeSensitiveGroupsGraphWithStats(groups []StrategyGroup, validConcreteNodes map[string]bool) ([]StrategyGroup, int64) {
+	if len(groups) == 0 {
+		return groups, 0
+	}
+	out := make([]StrategyGroup, len(groups))
+	for i := range groups {
+		out[i] = groups[i]
+		out[i].Proxies = append([]string(nil), groups[i].Proxies...)
+	}
+	var totalVisits int64
+	maxPasses := len(out) + 1
+	for pass := 0; pass < maxPasses; pass++ {
+		groupMap := make(map[string]StrategyGroup, len(out))
+		for _, g := range out {
+			if g.Name != "" {
+				groupMap[g.Name] = g
+			}
+		}
+		eval := newSensitiveGraphEvaluator(groupMap, validConcreteNodes)
+		strictEval := newSensitiveGraphEvaluatorWithPolicy(groupMap, validConcreteNodes, true)
+		changed := false
+		for i := range out {
+			if !IsAIOrSensitiveGroupName(out[i].Name) {
+				continue
+			}
+			activeEval := eval
+			if out[i].Policy == "strict-sensitive" || len(out[i].PinnedProxies) > 0 {
+				activeEval = strictEval
+			}
+			kept := make([]string, 0, len(out[i].Proxies))
+			seen := make(map[string]bool, len(out[i].Proxies))
+			for _, m := range out[i].Proxies {
+				if m == out[i].Name || seen[m] {
+					changed = true
+					continue
+				}
+				if !activeEval.isSafe(m, out[i].ExcludeKeywords) {
+					changed = true
+					continue
+				}
+				seen[m] = true
+				kept = append(kept, m)
+			}
+			if len(kept) != len(out[i].Proxies) {
+				changed = true
+			}
+			out[i].Proxies = kept
+			if len(out[i].PinnedProxies) > 0 {
+				out[i].AutoPrunedProxies = computeAutoPrunedPins(out[i].PinnedProxies, kept)
+			}
+			if out[i].Now != "" && !containsString(kept, out[i].Now) {
+				if len(kept) > 0 && out[i].Type != "urltest" && out[i].Type != "loadbalance" {
+					out[i].Now = kept[0]
+				} else {
+					out[i].Now = ""
+				}
+			}
+		}
+		totalVisits += eval.nodeVisits + strictEval.nodeVisits
+		if !changed {
+			break
+		}
+	}
+	return out, totalVisits
+}
+
+// SanitizeSensitiveGroupsGraph iteratively prunes any member of any sensitive strategy group that can
+// directly or transitively reach DIRECT, HK/MO/CN restricted nodes, excluded leaves, empty/dangling targets, or cycles.
+func SanitizeSensitiveGroupsGraph(groups []StrategyGroup, validConcreteNodes map[string]bool) []StrategyGroup {
+	sanitized, _ := SanitizeSensitiveGroupsGraphWithStats(groups, validConcreteNodes)
+	return sanitized
+}
+
+func fillEmptySensitiveGroupsWithReject(groups []StrategyGroup) {
+	for i := range groups {
+		if IsAIOrSensitiveGroupName(groups[i].Name) && len(groups[i].Proxies) == 0 {
+			groups[i].Proxies = []string{"REJECT"}
+			groups[i].Now = ""
+		}
+	}
+}
+
+// VerifyCompiledSensitiveGroupsIsolation asserts that every emitted sensitive group in compiledGroups
+// has at least one member and cannot reach DIRECT/reject/HK/MO/CN/dangling/cyclic targets through any hop.
+func VerifyCompiledSensitiveGroupsIsolation(compiledGroups map[string][]string, compiledConcreteNodes map[string]bool) error {
+	return VerifyCompiledSensitiveGroupsIsolationWithExcludes(compiledGroups, compiledConcreteNodes, nil)
+}
+
+// VerifyCompiledSensitiveGroupsIsolationWithExcludes asserts full-graph isolation plus per-group ExcludeKeywords
+// across all reachable leaf nodes in O(V+E) time.
+func VerifyCompiledSensitiveGroupsIsolationWithExcludes(
+	compiledGroups map[string][]string,
+	compiledConcreteNodes map[string]bool,
+	groupExcludes map[string][]string,
+) error {
+	groupMap := make(map[string]StrategyGroup, len(compiledGroups))
+	for name, members := range compiledGroups {
+		groupMap[name] = StrategyGroup{
+			Name:            name,
+			Proxies:         members,
+			ExcludeKeywords: groupExcludes[name],
+		}
+	}
+	eval := newSensitiveGraphEvaluator(groupMap, compiledConcreteNodes)
+	for name, members := range compiledGroups {
+		if !IsAIOrSensitiveGroupName(name) {
+			continue
+		}
+		if len(members) == 0 {
+			return fmt.Errorf("compiled sensitive group %q has empty outbounds", name)
+		}
+		excludes := groupExcludes[name]
+		for _, m := range members {
+			if m == name || !eval.isSafe(m, excludes) {
+				return fmt.Errorf("compiled sensitive group %q reaches forbidden direct/restricted/excluded/invalid target via %q", name, m)
+			}
+		}
+	}
+	return nil
 }
 
 // DetectChainCycle reports a descriptive cycle chain if the IR's DialerProxy graph contains any cycle
@@ -1091,11 +1878,12 @@ func matchRegionDef(reg RegionDef, name string) bool {
 }
 
 func containsHKOrMONodeName(name string) bool {
-	lower := strings.ToLower(name)
-	return strings.Contains(name, "香港") || strings.Contains(lower, "hk") || strings.Contains(name, "🇭🇰") ||
-		strings.Contains(lower, "hong kong") || strings.Contains(lower, "hongkong") ||
-		strings.Contains(name, "澳门") || strings.Contains(lower, "macau") || strings.Contains(lower, "macao") ||
-		strings.Contains(name, "🇲🇴")
+	if strings.Contains(name, "香港") || strings.Contains(name, "🇭🇰") ||
+		strings.Contains(name, "澳门") || strings.Contains(name, "澳門") ||
+		strings.Contains(name, "🇲🇴") {
+		return true
+	}
+	return restrictedSensitiveRegionRegex.MatchString(name)
 }
 
 var informationalNodeCache sync.Map // node name -> bool; pure predicate, re-evaluated many times per sync

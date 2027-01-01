@@ -56,7 +56,7 @@ func TestSwitchEngine_AbortsZeroDowntimeWhenTargetBinaryMissing(t *testing.T) {
 	clashAddr, clashPort := reserveFreeTCPAddr(t)
 
 	t.Setenv("CUBEX_ENGINE_TEST_HELPER", "1")
-	t.Setenv("CUBEX_FAKE_CLASH_ADDR", clashAddr)
+	configureSingleSlotTest(t, clashAddr)
 
 	ir := schema.NewDefaultIR()
 	ir.Meta.ActiveEngine = schema.EngineMihomo

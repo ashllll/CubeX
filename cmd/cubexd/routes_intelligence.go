@@ -812,7 +812,11 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 	}
 	outbound := strings.ToUpper(strings.TrimSpace(req.Outbound))
 
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		w.WriteHeader(http.StatusConflict)
+		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	curSpec := s.userOverrideMgr.GetSpec()
 	prevSpec := curSpec
 	// Helper to remove normalized target from a slice so CLEAR/updates match stored entries reliably.
@@ -868,21 +872,10 @@ func (s *Server) handleRuleOverrideTarget(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}
+	// Schedule debounced engine reload through the unified subSyncMu-guarded scheduler
+	// (single source of truth; eliminates unguarded global timer races during migration/refresh).
+	s.scheduleConfigReload(150 * time.Millisecond)
 	s.subSyncMu.Unlock()
-	// Non-destructive soft reload (NO connection drops, NO TUN restart)
-	// Uses 150ms debounce and explicit OS memory reclamation to keep RSS <= 20MB
-	overrideReloadMu.Lock()
-	if overrideReloadTimer != nil {
-		overrideReloadTimer.Stop()
-	}
-	overrideReloadTimer = time.AfterFunc(150*time.Millisecond, func() {
-		if s.engMgr != nil {
-			_, _ = s.reloadActiveEngine()
-			runtime.GC()
-			debug.FreeOSMemory()
-		}
-	})
-	overrideReloadMu.Unlock()
 	s.logBuffer.Add("INFO", "USER_OVERRIDE", fmt.Sprintf("一键改分流 (Upsert置顶+无损软重载): 目标 [%s] -> %s (现有长连接零震荡)", target, outbound))
 	sendJSON(w, map[string]any{
 		"ok":       true,

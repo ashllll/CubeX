@@ -1443,14 +1443,29 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	validOutbounds["direct"] = true
 	validOutbounds["DIRECT"] = true
 	compiledProxyTags := make([]string, 0, len(outbounds))
+	compiledConcreteNodes := make(map[string]bool, len(outbounds))
 	for _, ob := range outbounds {
 		if tag, ok := ob["tag"].(string); ok && tag != "" {
 			validOutbounds[tag] = true
-			if obType, _ := ob["type"].(string); obType != "direct" && obType != "block" && obType != "dns" && tag != "direct" && tag != "block" && tag != "dns-out" {
+			if obType, _ := ob["type"].(string); obType != "direct" && obType != "block" && obType != "dns" && tag != "direct" && tag != "block" && tag != "dns-out" && tag != "DIRECT" {
 				compiledProxyTags = append(compiledProxyTags, tag)
+				compiledConcreteNodes[tag] = true
 			}
 		}
 	}
+	ir.Groups = schema.SanitizeSensitiveGroupsGraph(ir.Groups, compiledConcreteNodes)
+	filteredGroups := make([]schema.StrategyGroup, 0, len(ir.Groups))
+	for _, g := range ir.Groups {
+		if !g.Disabled && schema.IsAIOrSensitiveGroupName(g.Name) && len(g.Proxies) == 0 {
+			if !isDirectPassthrough && policy.requiredSensitiveGroups[g.Name] {
+				return nil, fmt.Errorf("sensitive strategy group %q has no safe sing-box-supported proxy outbounds", g.Name)
+			}
+			delete(enabledTargets, g.Name)
+			continue
+		}
+		filteredGroups = append(filteredGroups, g)
+	}
+	ir.Groups = filteredGroups
 	enabledGroups := make(map[string]bool, len(ir.Groups))
 	disabledGroups := make(map[string]bool, len(ir.Groups))
 	for _, g := range ir.Groups {
@@ -1503,14 +1518,29 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 	}
 	// Strategy groups -> sing-box selector / urltest
+	compiledGroupMembers := make(map[string][]string, len(ir.Groups))
+	compiledGroupExcludes := make(map[string][]string, len(ir.Groups))
 	for _, g := range ir.Groups {
+		isSens := schema.IsAIOrSensitiveGroupName(g.Name)
 		proxies := make([]string, 0, len(g.Proxies))
 		for _, p := range g.Proxies {
 			if p != g.Name && validOutbounds[p] && !schema.IsInformationalOrInvalidNode(p) {
+				if isSens && schema.IsRestrictedForSensitiveGroupNode(p) {
+					continue
+				}
 				proxies = append(proxies, p)
 			}
 		}
 		if len(proxies) == 0 {
+			if isSens {
+				if !isDirectPassthrough && policy.requiredSensitiveGroups[g.Name] {
+					return nil, fmt.Errorf("sensitive strategy group %q has no safe reachable proxy outbounds", g.Name)
+				}
+				delete(validOutbounds, g.Name)
+				delete(enabledGroups, g.Name)
+				delete(enabledTargets, g.Name)
+				continue
+			}
 			// Multi-active disaster fallback: borrow healthy proxy nodes so the proxy group never degrades to direct
 			if g.Name != "🎯 国内流量" && g.Name != "Apple 服务" && g.Name != "Microsoft" {
 				for _, p := range ir.Proxies {
@@ -1591,6 +1621,10 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 			gOutbound["idle_timeout"] = "30m"
 			gOutbound["interrupt_exist_connections"] = false
 		}
+		compiledGroupMembers[g.Name] = append([]string(nil), proxies...)
+		if len(g.ExcludeKeywords) > 0 {
+			compiledGroupExcludes[g.Name] = append([]string(nil), g.ExcludeKeywords...)
+		}
 		outbounds = append(outbounds, gOutbound)
 	}
 
@@ -1620,6 +1654,9 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 	}
 
+	if err := schema.VerifyCompiledSensitiveGroupsIsolationWithExcludes(compiledGroupMembers, compiledConcreteNodes, compiledGroupExcludes); err != nil {
+		return nil, err
+	}
 	if !portableActive {
 		defaultSlot := "direct"
 		if foreignDetour != "" && foreignDetour != "direct" && foreignDetour != "DIRECT" && foreignDetour != "block" && foreignDetour != "REJECT" && validOutbounds[foreignDetour] {
@@ -1676,11 +1713,45 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		_, ok := enabledTargets[name]
 		return ok
 	})
+	aiRuleRoutingDisabled := (aiTargetGroup != "" && ir.IsGroupRuleRoutingDisabled(aiTargetGroup)) ||
+		policy.ruleDisabledSensitiveGroups["AI"] ||
+		policy.ruleDisabledSensitiveGroups["AI 专线"] ||
+		policy.ruleDisabledSensitiveGroups["OpenAI"]
+	if aiTargetGroup != "" && !isGroupEnabled(aiTargetGroup) {
+		aiTargetGroup = ""
+	}
+	hadEnabledAIGroup := policy.enabledSensitiveGroups["AI"] ||
+		policy.enabledSensitiveGroups["AI 专线"] ||
+		policy.enabledSensitiveGroups["OpenAI"]
+	aiRejectOnly := false
 	if aiTargetGroup == "" {
-		aiTargetGroup = foreignDetour
+		if hadEnabledAIGroup && !isDirectPassthrough {
+			aiRejectOnly = true
+		} else if !aiRuleRoutingDisabled {
+			aiTargetGroup = foreignDetour
+		}
+	}
+	geminiRejectOnly := !isDirectPassthrough &&
+		policy.enabledSensitiveGroups["Gemini & Antigravity"] &&
+		!isGroupEnabled("Gemini & Antigravity")
+	shouldRejectGemini := !isGroupEnabled("Gemini & Antigravity") &&
+		(geminiRejectOnly || (aiRejectOnly && policy.enabledSensitiveGroups["Gemini & Antigravity"]))
+	hasRuleSetTag := func(sets []map[string]any, want string) bool {
+		for _, rs := range sets {
+			if tag, _ := rs["tag"].(string); strings.EqualFold(tag, want) {
+				return true
+			}
+		}
+		return false
 	}
 	activeSRSByGroup := make(map[string][]string)
 	ruleSets = populateSingboxBizRuleSets(ruleSets, activeSRSByGroup, aiTargetGroup, enabledGroups)
+	if shouldRejectGemini && isSRSAvailable("rules/google-gemini.srs") && !hasRuleSetTag(ruleSets, "google-gemini-srs") {
+		ruleSets = append(ruleSets, newSingboxLocalSRS("google-gemini-srs", "rules/google-gemini.srs"))
+	}
+	if aiRejectOnly && isSRSAvailable("rules/openai.srs") && !hasRuleSetTag(ruleSets, "openai-srs") {
+		ruleSets = append(ruleSets, newSingboxLocalSRS("openai-srs", "rules/openai.srs"))
+	}
 	if portableActive {
 		if strings.TrimSpace(slot.RuleBaseURL) == "" {
 			ruleSets = nil
@@ -1696,6 +1767,12 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 				}
 			}
 			ruleSets = portableSets
+		}
+	}
+	declaredRuleSets := make(map[string]struct{}, len(ruleSets))
+	for _, rs := range ruleSets {
+		if tag, ok := rs["tag"].(string); ok && tag != "" {
+			declaredRuleSets[strings.ToLower(tag)] = struct{}{}
 		}
 	}
 	routeRules := make([]map[string]any, 0)
@@ -2298,7 +2375,13 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 	}
 	// Orca domains must match before domestic geosite-cn and Telegram IP rules so relay lookups never stall.
-	if aiTargetGroup != "" && isGroupEnabled(aiTargetGroup) {
+	if aiRejectOnly {
+		routeRules = append(routeRules, map[string]any{
+			"domain_suffix": []string{"onorca.dev", "orca.dev"},
+			"action":        "reject",
+			"method":        "default",
+		})
+	} else if aiTargetGroup != "" && isGroupEnabled(aiTargetGroup) {
 		routeRules = append(routeRules, map[string]any{
 			"domain_suffix": []string{"onorca.dev", "orca.dev"},
 			"outbound":      aiTargetGroup,
@@ -2492,8 +2575,96 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 			},
 			"outbound": "Gemini & Antigravity",
 		})
+	} else if shouldRejectGemini {
+		if _, ok := declaredRuleSets["google-gemini-srs"]; ok {
+			routeRules = append(routeRules, map[string]any{
+				"rule_set": []string{"google-gemini-srs"},
+				"action":   "reject",
+				"method":   "default",
+			})
+		}
+		routeRules = append(routeRules, map[string]any{
+			"domain": []string{
+				"antigravity-unleash.goog",
+				"antigravity.dev",
+				"generativelanguage.googleapis.com",
+				"daily-cloudcode-pa.googleapis.com",
+				"cloudcode-pa.googleapis.com",
+				"aiplatform.googleapis.com",
+				"alkalimakersuite-pa.clients6.google.com",
+				"aistudio.google.com",
+				"makersuite.google.com",
+				"bard.google.com",
+				"gemini.google.com",
+				"gemini.google",
+				"deepmind.google",
+				"deepmind.com",
+				"ai.studio",
+				"notebooklm.google",
+				"notebooklm.google.com",
+			},
+			"domain_suffix": []string{
+				"antigravity.dev",
+				"antigravity.google",
+				"antigravity-unleash.goog",
+				"gemini.google.com",
+				"gemini.google",
+				"aistudio.google.com",
+				"ai.studio",
+				"deepmind.google",
+				"deepmind.com",
+				"notebooklm.google",
+				"notebooklm.google.com",
+				"generativelanguage.googleapis.com",
+				"daily-cloudcode-pa.googleapis.com",
+				"cloudcode-pa.googleapis.com",
+				"aiplatform.googleapis.com",
+				"alkalimakersuite-pa.clients6.google.com",
+				"makersuite.google.com",
+				"bard.google.com",
+			},
+			"action": "reject",
+			"method": "default",
+		})
 	}
-	if aiTargetGroup != "" && isGroupEnabled(aiTargetGroup) {
+	if aiRejectOnly {
+		if _, ok := declaredRuleSets["openai-srs"]; ok {
+			routeRules = append(routeRules, map[string]any{
+				"rule_set": []string{"openai-srs"},
+				"action":   "reject",
+				"method":   "default",
+			})
+		}
+		routeRules = append(routeRules, map[string]any{
+			"domain_suffix": []string{
+				"openai.com",
+				"chatgpt.com",
+				"onorca.dev",
+				"orca.dev",
+				"anthropic.com",
+				"claude.ai",
+				"claude.com",
+				"claudecdn.com",
+				"claudecontent.com",
+				"oaistatic.com",
+				"oaiusercontent.com",
+				"sora.com",
+				"perplexity.ai",
+				"x.ai",
+				"grok.com",
+				"copilot.microsoft.com",
+				"sydney.bing.com",
+				"mistral.ai",
+				"poe.com",
+				"midjourney.com",
+				"huggingface.co",
+				"hf.space",
+				"civitai.com",
+			},
+			"action": "reject",
+			"method": "default",
+		})
+	} else if aiTargetGroup != "" && isGroupEnabled(aiTargetGroup) {
 		if tags, ok := activeSRSByGroup[aiTargetGroup]; ok && len(tags) > 0 {
 			routeRules = append(routeRules, map[string]any{
 				"rule_set": tags,
@@ -2698,12 +2869,6 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 				"rule_set": tags,
 				"outbound": foreignTarget,
 			})
-		}
-	}
-	declaredRuleSets := make(map[string]struct{}, len(ruleSets))
-	for _, rs := range ruleSets {
-		if tag, ok := rs["tag"].(string); ok && tag != "" {
-			declaredRuleSets[strings.ToLower(tag)] = struct{}{}
 		}
 	}
 	resolveSingboxRuleSetTag := func(rawVal string) (string, bool) {

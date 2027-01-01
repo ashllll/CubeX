@@ -93,7 +93,8 @@ func (e *serverConfigApplyEngine) ReloadActiveEngine() (any, error) {
 	if target == "" {
 		target = e.server.engMgr.GetActiveEngine()
 	}
-	return e.server.engMgr.SwitchEngine(target)
+	res, _, err := e.server.switchEngine(target)
+	return res, err
 }
 
 func (s *Server) applyConfigIR(ir *schema.ConfigIR) error {
@@ -110,9 +111,28 @@ func (s *Server) applyConfigIRDebounced(ir *schema.ConfigIR, delay time.Duration
 	return err
 }
 
+var errControllerDraining = errors.New("controller is draining")
+
+// acquireConfigWriteLock acquires s.subSyncMu and immediately rejects late writes if the controller
+// entered draining (e.g., completed live handoff) while the caller was queued on the mutex.
+func (s *Server) acquireConfigWriteLock() error {
+	if s == nil {
+		return fmt.Errorf("server not initialized")
+	}
+	s.subSyncMu.Lock() // delivery-gate: allow=CUBEX_UNGUARDED_SUBSYNCMU_LOCK
+	if s.draining.Load() {
+		s.subSyncMu.Unlock()
+		return errControllerDraining
+	}
+	return nil
+}
+
 func (s *Server) applyConfigIRMode(ir *schema.ConfigIR, mode ConfigApplyMode, delay time.Duration) (any, error) {
 	if s == nil || s.engMgr == nil {
 		return nil, fmt.Errorf("engine manager not initialized")
+	}
+	if s.draining.Load() {
+		return nil, errControllerDraining
 	}
 	engine := &serverConfigApplyEngine{server: s}
 	return (ConfigApply{Persistence: configApplyPersistence{writer: s.engMgr}, Engine: engine, Debounce: delay}).Apply(ir, mode)
@@ -123,7 +143,9 @@ func (s *Server) mutateIR(mode ConfigApplyMode, delay time.Duration, mutate func
 	if s == nil || s.engMgr == nil {
 		return nil, nil, fmt.Errorf("engine manager not initialized")
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		return nil, nil, err
+	}
 	defer s.subSyncMu.Unlock()
 	ir := s.engMgr.GetIR()
 	if ir == nil {

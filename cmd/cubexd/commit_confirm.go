@@ -397,7 +397,9 @@ func (s *Server) executeCommitConfirmRollback(tx CommitConfirmTx) error {
 	if len(tx.IRSnapshotJSON) > 0 && s.engMgr != nil {
 		var prevIR schema.ConfigIR
 		if err := json.Unmarshal(tx.IRSnapshotJSON, &prevIR); err == nil {
-			s.subSyncMu.Lock()
+			if lErr := s.acquireConfigWriteLock(); lErr != nil {
+				return lErr
+			}
 			s.syncManagersFromIR(&prevIR)
 			uErr := s.applyConfigIR(&prevIR)
 			s.subSyncMu.Unlock()

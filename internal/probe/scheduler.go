@@ -17,23 +17,24 @@ import (
 
 // SchedulerConfig defines parameters for closed-loop EWMA route arbitration.
 type SchedulerConfig struct {
-	ClashAPIBase           string          // e.g. "http://localhost:9090"
-	ClashAPISecret         string          // optional Bearer Token
-	ClashAPISecretProvider func() string   // optional dynamic Bearer Token provider
-	ProbeTargetURL         string          // default "https://www.gstatic.com/generate_204"
-	TickInterval           time.Duration   // scheduling cycle, default 12s
-	ProbeTimeout           time.Duration   // per-node probe timeout, default 2500ms
-	MaxConcurrency         int             // maximum concurrent active probes, default 4 (keeps memory ~35MB)
-	HotStandbyCount        int             // T1 hot-standby top candidates count, default 3
-	ColdBatchSize          int             // T2 cold-pool sweep count per tick, default 2
-	SwitchMarginMs         int             // proactive absolute improvement margin, default 25ms
-	SwitchMarginRatio      float64         // proactive relative improvement ratio, default 0.18 (18%)
-	SwitchCooldown         time.Duration   // per-group proactive switch cooldown, default 60s
-	ManagedGroups          []string        // explicit groups to manage (empty = auto-detect non-excluded URLTest/Fallback groups only)
-	FallbackGroups         func() []string // names of fallback selectors in the active sing-box IR
-	EscapeCooldown         time.Duration   // cooldown between all-dead region escapes per top-level Selector (default 5m)
-	ReadinessCheck         func() bool     // optional startup readiness gate; skips probing cleanly until true
-	StartupGrace           time.Duration   // grace period suppressing transient startup connection errors (default 30s)
+	ClashAPIBase             string                  // e.g. "http://localhost:9090"
+	ClashAPISecret           string                  // optional Bearer Token
+	ClashAPISecretProvider   func() string           // optional dynamic Bearer Token provider
+	ClashAPIEndpointProvider func() (string, string) // optional dynamic (baseURL, secret) snapshot provider
+	ProbeTargetURL           string                  // default "https://www.gstatic.com/generate_204"
+	TickInterval             time.Duration           // scheduling cycle, default 12s
+	ProbeTimeout             time.Duration           // per-node probe timeout, default 2500ms
+	MaxConcurrency           int                     // maximum concurrent active probes, default 4 (keeps memory ~35MB)
+	HotStandbyCount          int                     // T1 hot-standby top candidates count, default 3
+	ColdBatchSize            int                     // T2 cold-pool sweep count per tick, default 2
+	SwitchMarginMs           int                     // proactive absolute improvement margin, default 25ms
+	SwitchMarginRatio        float64                 // proactive relative improvement ratio, default 0.18 (18%)
+	SwitchCooldown           time.Duration           // per-group proactive switch cooldown, default 60s
+	ManagedGroups            []string                // explicit groups to manage (empty = auto-detect non-excluded URLTest/Fallback groups only)
+	FallbackGroups           func() []string         // names of fallback selectors in the active sing-box IR
+	EscapeCooldown           time.Duration           // cooldown between all-dead region escapes per top-level Selector (default 5m)
+	ReadinessCheck           func() bool             // optional startup readiness gate; skips probing cleanly until true
+	StartupGrace             time.Duration           // grace period suppressing transient startup connection errors (default 30s)
 }
 
 // SwitchEvent records an audited closed-loop proxy routing transition.
@@ -137,6 +138,7 @@ func NewEWMAScheduler(cfg SchedulerConfig, ewma *EWMAManager, onSwitch func(Swit
 		Timeout:   cfg.ProbeTimeout + 1*time.Second,
 	})
 	apiClient.SecretProvider = cfg.ClashAPISecretProvider
+	apiClient.EndpointProvider = cfg.ClashAPIEndpointProvider
 	cfg.ClashAPIBase = apiClient.BaseURL
 	return &EWMAScheduler{
 		cfg:              cfg,
@@ -458,14 +460,14 @@ func (s *EWMAScheduler) probeNodeDelay(ctx context.Context, nodeName string) (in
 }
 
 func (s *EWMAScheduler) switchClashGroup(ctx context.Context, groupName, targetNode string) error {
-	if s.api == nil || s.api.BaseURL == "" {
+	if !s.api.HasEndpoint() {
 		return nil
 	}
 	return s.api.SwitchProxy(ctx, groupName, targetNode)
 }
 
 func (s *EWMAScheduler) fetchProxiesSnapshot(ctx context.Context) (map[string]clashProxyItem, error) {
-	if s.api == nil || s.api.BaseURL == "" {
+	if !s.api.HasEndpoint() {
 		return nil, fmt.Errorf("clash api base url is empty")
 	}
 	return s.api.GetProxies(ctx)

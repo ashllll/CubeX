@@ -2,11 +2,16 @@ package failover
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/zyeyefyass/CubeX/internal/clashapi"
 	"github.com/zyeyefyass/CubeX/internal/probe"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 	"github.com/zyeyefyass/CubeX/internal/telemetry"
@@ -225,4 +230,148 @@ func TestRuntimeNewWithoutCoreDoesNotPanic(t *testing.T) {
 	if runtime.WANHealer == nil || runtime.StaleFlowKiller == nil || runtime.CircuitBreaker == nil || runtime.EWMAScheduler == nil || runtime.SwitchHistory == nil || runtime.FailOpenCtrl == nil {
 		t.Fatalf("runtime has nil components: %+v", runtime)
 	}
+}
+
+func TestRuntimeEndpointProviderHotRebindAllClients(t *testing.T) {
+	type reqRec struct {
+		method string
+		path   string
+		auth   string
+	}
+	var oldMu, newMu sync.Mutex
+	var oldReqs, newReqs []reqRec
+
+	makeSrv := func(mu *sync.Mutex, dst *[]reqRec, connID, clientIP, activeNode, backupNode string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			*dst = append(*dst, reqRec{method: r.Method, path: r.URL.Path, auth: r.Header.Get("Authorization")})
+			mu.Unlock()
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/connections":
+				var c clashapi.ConnectionEntry
+				c.ID = connID
+				c.Chains = []string{"GroupA", activeNode}
+				c.Metadata.SourceIP = clientIP
+				_ = json.NewEncoder(w).Encode(clashapi.ConnectionsResponse{Connections: []clashapi.ConnectionEntry{c}})
+			case r.Method == http.MethodDelete && (r.URL.Path == "/connections" || strings.HasPrefix(r.URL.Path, "/connections/")):
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodGet && r.URL.Path == "/proxies":
+				alive := true
+				_ = json.NewEncoder(w).Encode(clashapi.ProxiesResponse{
+					Proxies: map[string]clashapi.ProxyEntry{
+						"GroupA":   {Name: "GroupA", Type: "URLTest", Now: activeNode, All: []string{activeNode, backupNode}},
+						activeNode: {Name: activeNode, Type: "Shadowsocks", Alive: &alive},
+						backupNode: {Name: backupNode, Type: "Shadowsocks", Alive: &alive},
+					},
+				})
+			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/delay"):
+				_ = json.NewEncoder(w).Encode(map[string]int{"delay": 35})
+			case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/proxies/"):
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+	}
+
+	oldSrv := makeSrv(&oldMu, &oldReqs, "c-old", "198.51.100.50", "OldA", "OldB")
+	defer oldSrv.Close()
+	newSrv := makeSrv(&newMu, &newReqs, "c-new", "203.0.113.50", "NewA", "NewB")
+	defer newSrv.Close()
+
+	var epMu sync.RWMutex
+	curBase := oldSrv.URL
+	curSecret := "secret-v1"
+	provider := func() (string, string) {
+		epMu.RLock()
+		defer epMu.RUnlock()
+		return curBase, curSecret
+	}
+
+	rt := New(Config{
+		Core:                     &testCore{},
+		EWMA:                     probe.NewEWMAManager(),
+		ClashAPIBase:             oldSrv.URL,
+		ClashAPISecret:           "boot-secret",
+		ClashAPIEndpointProvider: provider,
+	})
+	ctx := context.Background()
+
+	if err := rt.WANHealer.FlushStaleConnections(ctx, "phase1"); err != nil {
+		t.Fatalf("phase1 WANHealer failed: %v", err)
+	}
+	if killed, err := rt.StaleFlowKiller.KillNodeConnections(ctx, "OldA"); err != nil || killed != 1 {
+		t.Fatalf("phase1 StaleFlowKiller killed=%d err=%v", killed, err)
+	}
+	rt.EWMAScheduler.RunSingleCycle(ctx)
+
+	// Hot-rebind port and secret.
+	epMu.Lock()
+	curBase = newSrv.URL
+	curSecret = "secret-v2"
+	epMu.Unlock()
+
+	oldMu.Lock()
+	oldReqs = nil
+	oldMu.Unlock()
+
+	if err := rt.WANHealer.FlushStaleConnections(ctx, "phase2"); err != nil {
+		t.Fatalf("phase2 WANHealer failed: %v", err)
+	}
+	if killed, err := rt.StaleFlowKiller.KillNodeConnections(ctx, "NewA"); err != nil || killed != 1 {
+		t.Fatalf("phase2 StaleFlowKiller KillNodeConnections killed=%d err=%v", killed, err)
+	}
+	if killed, err := rt.StaleFlowKiller.KillClientConnections(ctx, "203.0.113.50"); err != nil || killed != 1 {
+		t.Fatalf("phase2 StaleFlowKiller KillClientConnections killed=%d err=%v", killed, err)
+	}
+	rt.EWMAScheduler.RunSingleCycle(ctx)
+
+	oldMu.Lock()
+	leaked := append([]reqRec(nil), oldReqs...)
+	oldMu.Unlock()
+	if len(leaked) != 0 {
+		t.Fatalf("oldSrv received %d requests after rebind: %+v", len(leaked), leaked)
+	}
+
+	newMu.Lock()
+	gotNew := append([]reqRec(nil), newReqs...)
+	newMu.Unlock()
+	want := map[string]bool{
+		"DELETE /connections":       false,
+		"GET /connections":          false,
+		"DELETE /connections/c-new": false,
+		"GET /proxies":              false,
+		"GET /proxies/delay":        false,
+	}
+	for _, r := range gotNew {
+		if r.auth != "Bearer secret-v2" {
+			t.Fatalf("newSrv received unexpected auth %q on %s %s", r.auth, r.method, r.path)
+		}
+		key := r.method + " " + r.path
+		if _, ok := want[key]; ok {
+			want[key] = true
+		}
+		if r.method == http.MethodGet && strings.HasSuffix(r.path, "/delay") {
+			want["GET /proxies/delay"] = true
+		}
+	}
+	for k, ok := range want {
+		if !ok {
+			t.Fatalf("newSrv missing expected request %q; saw %+v", k, gotNew)
+		}
+	}
+
+	// Dynamic-only runtime (empty static ClashAPIBase) also functions end-to-end.
+	rtDyn := New(Config{
+		Core:                     &testCore{},
+		EWMA:                     probe.NewEWMAManager(),
+		ClashAPIEndpointProvider: provider,
+	})
+	if err := rtDyn.WANHealer.FlushStaleConnections(ctx, "dyn-only"); err != nil {
+		t.Fatalf("dynamic-only WANHealer failed: %v", err)
+	}
+	if killed, err := rtDyn.StaleFlowKiller.KillNodeConnections(ctx, "NewA"); err != nil || killed != 1 {
+		t.Fatalf("dynamic-only StaleFlowKiller killed=%d err=%v", killed, err)
+	}
+	rtDyn.EWMAScheduler.RunSingleCycle(ctx)
 }

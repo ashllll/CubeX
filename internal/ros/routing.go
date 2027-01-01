@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -2128,31 +2129,136 @@ func (m *routingModule) PurgeConflictingFakeIPRoutes(targetIP string) int {
 	return purged
 }
 
+var rosFakeIPSupernet = netip.MustParsePrefix("198.18.0.0/15")
+
+func parseROSFakeIPPrefixes(cidrs []string) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(cidrs))
+	for _, raw := range cidrs {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		pfx, err := netip.ParsePrefix(s)
+		if err != nil {
+			continue
+		}
+		pfx = pfx.Masked()
+		if !pfx.Addr().Is4() || !rosFakeIPSupernet.Overlaps(pfx) {
+			continue
+		}
+		out = append(out, pfx)
+	}
+	return out
+}
+
+func parseROSConnEndpointIPv4(raw string) (netip.Addr, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return netip.Addr{}, false
+	}
+	if ap, err := netip.ParseAddrPort(s); err == nil && ap.Addr().Is4() {
+		return ap.Addr(), true
+	}
+	if ip, err := netip.ParseAddr(s); err == nil && ip.Is4() {
+		return ip, true
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		if ip, pErr := netip.ParseAddr(host); pErr == nil && ip.Is4() {
+			return ip, true
+		}
+	}
+	return netip.Addr{}, false
+}
+
+func addrMatchesAnyPrefix(ip netip.Addr, prefixes []netip.Prefix) bool {
+	for _, pfx := range prefixes {
+		if pfx.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 // PurgeStaleFakeIPConnections scans and removes lingering Fake-IP (198.18.0.0/15) connections
 // from the RouterOS connection tracking table.
 func (m *routingModule) PurgeStaleFakeIPConnections() int {
-	if !m.IsConfigured() {
+	return m.PurgeFakeIPConnectionsByCIDRsContext(context.Background(), []string{"198.18.0.0/15"}, nil, nil)
+}
+
+// PurgeFakeIPConnectionsByPrefixes removes RouterOS connection tracking entries matching only the
+// specified Fake-IP /16 prefix(es) (e.g. "198.18." or "198.19.").
+func (m *routingModule) PurgeFakeIPConnectionsByPrefixes(prefixes ...string) int {
+	cidrs := make([]string, 0, len(prefixes))
+	for _, p := range prefixes {
+		switch strings.TrimSpace(p) {
+		case "198.18.":
+			cidrs = append(cidrs, "198.18.0.0/16")
+		case "198.19.":
+			cidrs = append(cidrs, "198.19.0.0/16")
+		}
+	}
+	return m.PurgeFakeIPConnectionsByCIDRsContext(context.Background(), cidrs, nil, nil)
+}
+
+// PurgeFakeIPConnectionsByCIDRsContext removes RouterOS connection tracking entries whose IPv4
+// src-address or dst-address falls inside includeCIDRs and NOT inside excludeCIDRs, honoring ctx
+// cancellation and optional shouldContinue checks before both GET and every DELETE.
+func (m *routingModule) PurgeFakeIPConnectionsByCIDRsContext(
+	ctx context.Context,
+	includeCIDRs []string,
+	excludeCIDRs []string,
+	shouldContinue func() bool,
+) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !m.IsConfigured() || ctx.Err() != nil {
 		return 0
 	}
-	data, err := m.QueryROS("/ip/firewall/connection")
-	if err != nil {
+	if shouldContinue != nil && !shouldContinue() {
+		return 0
+	}
+	includes := parseROSFakeIPPrefixes(includeCIDRs)
+	if len(includes) == 0 {
+		return 0
+	}
+	excludes := parseROSFakeIPPrefixes(excludeCIDRs)
+	data, err := m.QueryROSContext(ctx, "/ip/firewall/connection")
+	if err != nil || ctx.Err() != nil {
 		return 0
 	}
 	var conns []map[string]any
 	if err := json.Unmarshal(data, &conns); err != nil {
 		return 0
 	}
+	endpointShouldPurge := func(raw string) bool {
+		ip, ok := parseROSConnEndpointIPv4(raw)
+		if !ok || !rosFakeIPSupernet.Contains(ip) {
+			return false
+		}
+		return addrMatchesAnyPrefix(ip, includes) && !addrMatchesAnyPrefix(ip, excludes)
+	}
 	purged := 0
 	for _, c := range conns {
+		if ctx.Err() != nil {
+			break
+		}
+		if shouldContinue != nil && !shouldContinue() {
+			break
+		}
+		id, _ := c[".id"].(string)
+		if id == "" {
+			continue
+		}
 		dst := fmt.Sprintf("%v", c["dst-address"])
 		src := fmt.Sprintf("%v", c["src-address"])
-		id, _ := c[".id"].(string)
-		isFakeIP := strings.HasPrefix(dst, "198.18.") || strings.HasPrefix(dst, "198.19.") ||
-			strings.HasPrefix(src, "198.18.") || strings.HasPrefix(src, "198.19.")
-		if isFakeIP && id != "" {
-			if delErr := m.DeleteROS("/ip/firewall/connection/" + id); delErr == nil {
-				purged++
-			}
+		if !endpointShouldPurge(dst) && !endpointShouldPurge(src) {
+			continue
+		}
+		if delErr := m.DeleteROSContext(ctx, "/ip/firewall/connection/"+id); delErr == nil {
+			purged++
+		} else if ctx.Err() != nil {
+			break
 		}
 	}
 	return purged

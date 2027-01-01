@@ -585,7 +585,7 @@ func TestFrontDispatcher_AcceptErrorBackoff(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		disp.serveTCPForward(ln, stop.ch, &up, "test", 4)
+		disp.serveTCPForward(ln, stop.ch, stop.ch, &up, "test", 4)
 	}()
 	time.Sleep(40 * time.Millisecond)
 	stop.close()

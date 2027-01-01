@@ -1073,7 +1073,10 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 		if patchReq.Network != nil && strings.TrimSpace(patchReq.Network.TunStack) != "" {
 			rawStack = patchReq.Network.TunStack
 		}
-		s.subSyncMu.Lock()
+		if err := s.acquireConfigWriteLock(); err != nil {
+			sendJSONError(w, http.StatusConflict, err.Error())
+			return
+		}
 		curIR := s.engMgr.GetIR()
 		if curIR == nil {
 			s.subSyncMu.Unlock()
@@ -1136,7 +1139,10 @@ func (s *Server) handleConfigIR(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		newIR.UpdatedAt = time.Now()
-		s.subSyncMu.Lock()
+		if err := s.acquireConfigWriteLock(); err != nil {
+			sendJSONError(w, http.StatusConflict, err.Error())
+			return
+		}
 		if !hasExplicitAllowLAN {
 			if curIR := s.engMgr.GetIR(); curIR != nil {
 				newIR.Network.AllowLAN = curIR.Network.AllowLAN
@@ -1387,7 +1393,11 @@ func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, map[string]any{"status": "error", "error": "备份中的核心配置无效"})
 		return
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		w.WriteHeader(http.StatusConflict)
+		sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
+		return
+	}
 	defer s.subSyncMu.Unlock()
 	if err := s.backupMgr.ImportBackup(&b); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
@@ -1797,7 +1807,7 @@ func (s *Server) resolveListenPort() int {
 }
 
 func (s *Server) shouldUseLiveUpgradeDirectly() bool {
-	if s == nil || s.liveUpgrade == nil {
+	if s == nil || (s.liveUpgrade == nil && s.liveUpgradeWithReq == nil) {
 		return false
 	}
 	// Preserve direct invocation when UpgradePanel manager is absent (e.g., supervised unit tests).
@@ -1924,15 +1934,15 @@ func (s *Server) handleUpgradePanel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	force := r.URL.Query().Get("force") == "1" || strings.EqualFold(r.URL.Query().Get("force"), "true")
 	if s.shouldUseLiveUpgradeDirectly() {
-		if err := s.liveUpgrade(); err != nil {
+		if err := s.liveUpgradeFromRequest(r, force); err != nil {
 			sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
 			return
 		}
 		sendJSON(w, map[string]any{"status": "upgraded"})
 		return
 	}
-	force := r.URL.Query().Get("force") == "true"
 	ver, err := s.rosMgr.UpgradePanel(force, s.schedulePanelRestart)
 	if err != nil {
 		if strings.Contains(err.Error(), "already at the latest version") || strings.Contains(err.Error(), "已是最新") {

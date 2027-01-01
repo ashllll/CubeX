@@ -149,7 +149,7 @@ func TestPhase5Port_SwitchEngineRejectsInvalidPortWithoutStoppingActiveCore(t *t
 	clashAddr, clashPort := reserveFreeTCPAddr(t)
 
 	t.Setenv("CUBEX_ENGINE_TEST_HELPER", "1")
-	t.Setenv("CUBEX_FAKE_CLASH_ADDR", clashAddr)
+	configureSingleSlotTest(t, clashAddr)
 
 	ir := schema.NewDefaultIR()
 	ir.Meta.ActiveEngine = schema.EngineMihomo
@@ -219,7 +219,7 @@ func TestIssue16_CrossCoreHotSwapPurgesTargetStaleFakeIPCacheAndFlushesConnectio
 	eventsFile := filepath.Join(workDir, "clash_events.log")
 
 	t.Setenv("CUBEX_ENGINE_TEST_HELPER", "1")
-	t.Setenv("CUBEX_FAKE_CLASH_ADDR", clashAddr)
+	configureSingleSlotTest(t, clashAddr)
 	t.Setenv("CUBEX_FAKE_EVENTS_FILE", eventsFile)
 
 	ir := schema.NewDefaultIR()

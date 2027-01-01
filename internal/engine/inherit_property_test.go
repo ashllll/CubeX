@@ -52,3 +52,63 @@ func TestHandoffAcceptsBothEngines(t *testing.T) {
 		}
 	}
 }
+
+func TestHandoffRejectsUnappliedRules(t *testing.T) {
+	p, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ir := schema.NewDefaultIR()
+	ir.Meta.ActiveEngine = schema.EngineMihomo
+	m := &Manager{ir: ir.Clone(), runtimeIR: ir.Clone(), lastKnownGoodIR: ir.Clone(), activeEngine: ir.Meta.ActiveEngine, currentProc: p, procDone: make(chan struct{}), logPipes: [2]*os.File{os.Stdin, os.Stdin}}
+	m.coreReady.Store(true)
+	m.ir.Meta.ProxyMode = schema.ModeGlobal
+	m.runtimeIR.Meta.ProxyMode = schema.ModeRule
+	m.lastKnownGoodIR.Meta.ProxyMode = schema.ModeRule
+	called := false
+	err = m.Handoff(func(int, [2]*os.File) error { called = true; return nil })
+	if err == nil || called {
+		t.Fatal("handoff accepted an unapplied policy")
+	}
+	if m.runtimeIR.Meta.ProxyMode != schema.ModeRule || m.lastKnownGoodIR.Meta.ProxyMode != schema.ModeRule || m.ir.Meta.ProxyMode != schema.ModeGlobal {
+		t.Fatal("handoff changed configuration")
+	}
+	m.ir = m.runtimeIR.Clone()
+	if err = m.Handoff(func(int, [2]*os.File) error { return nil }); err != nil {
+		t.Fatalf("synchronized handoff failed: %v", err)
+	}
+}
+
+func TestHandoffProbeMetadataAndEmptySlices(t *testing.T) {
+	for _, variant := range []string{"empty", "probe", "token"} {
+		t.Run(variant, func(t *testing.T) {
+			p, err := os.FindProcess(os.Getpid())
+			if err != nil {
+				t.Fatal(err)
+			}
+			ir := schema.NewDefaultIR()
+			ir.Meta.ActiveEngine = schema.EngineMihomo
+			ir.Proxies = []schema.ProxyNode{{Name: "ProviderA", Server: "example.com"}}
+			m := &Manager{ir: ir.Clone(), activeEngine: ir.Meta.ActiveEngine, currentProc: p, procDone: make(chan struct{}), logPipes: [2]*os.File{os.Stdin, os.Stdin}}
+			m.coreReady.Store(true)
+			m.publishRuntimeIRLocked(m.ir, m.activeEngine)
+			switch variant {
+			case "empty":
+				m.ir.DNS.NoAAAADomains = []string{}
+				m.runtimeIR.DNS.NoAAAADomains = nil
+			case "probe":
+				m.ir.Proxies[0].Delay = 42
+				m.ir.Proxies[0].DelayStatus = "ok"
+				m.ir.Proxies[0].DelayText = "ok"
+				m.ir.UpdatedAt = m.ir.UpdatedAt.Add(1)
+			case "token":
+				m.ir.Network.ClashSecret += "changed"
+			}
+			called := false
+			err = m.Handoff(func(int, [2]*os.File) error { called = true; return nil })
+			if called != (variant != "token") || (err == nil) != called {
+				t.Fatalf("handoff called=%t err=%v", called, err)
+			}
+		})
+	}
+}

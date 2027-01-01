@@ -1199,16 +1199,33 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		}
 	}
 	cfg["proxies"] = proxiesList
+	compiledConcreteNodes := make(map[string]bool, len(proxiesList))
+	for _, p := range proxiesList {
+		if name, ok := p["name"].(string); ok && name != "" {
+			compiledConcreteNodes[name] = true
+		}
+	}
+	ir.Groups = schema.SanitizeSensitiveGroupsGraph(ir.Groups, compiledConcreteNodes)
+	filteredGroups := make([]schema.StrategyGroup, 0, len(ir.Groups))
+	for _, g := range ir.Groups {
+		if !g.Disabled && schema.IsAIOrSensitiveGroupName(g.Name) && len(g.Proxies) == 0 {
+			if !isDirectPassthrough && policy.requiredSensitiveGroups[g.Name] {
+				return nil, fmt.Errorf("sensitive strategy group %q has no safe Mihomo-supported proxy outbounds", g.Name)
+			}
+			delete(enabledTargets, g.Name)
+			continue
+		}
+		filteredGroups = append(filteredGroups, g)
+	}
+	ir.Groups = filteredGroups
 	// Build set of all known valid target names (proxies + group names)
 	validTargets := make(map[string]bool)
 	validTargets["DIRECT"] = true
 	validTargets["REJECT"] = true
 	validTargets["COMPATIBLE"] = true
 	validTargets["PASS"] = true
-	for _, p := range proxiesList {
-		if name, ok := p["name"].(string); ok {
-			validTargets[name] = true
-		}
+	for name := range compiledConcreteNodes {
+		validTargets[name] = true
 	}
 	enabledGroups := make(map[string]bool, len(ir.Groups))
 	disabledGroups := make(map[string]bool, len(ir.Groups))
@@ -1275,6 +1292,8 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	}
 	// Proxy Groups
 	groupsList := make([]map[string]any, 0, len(ir.Groups))
+	compiledGroupMembers := make(map[string][]string, len(ir.Groups))
+	compiledGroupExcludes := make(map[string][]string, len(ir.Groups))
 	for _, g := range ir.Groups {
 		gType := g.Type
 		if gType == "select" {
@@ -1284,13 +1303,26 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		} else if gType == "loadbalance" {
 			gType = "load-balance"
 		}
+		isSens := schema.IsAIOrSensitiveGroupName(g.Name)
 		proxies := make([]string, 0, len(g.Proxies))
 		for _, p := range g.Proxies {
 			if p != g.Name && validTargets[p] && !schema.IsInformationalOrInvalidNode(p) {
+				if isSens && schema.IsRestrictedForSensitiveGroupNode(p) {
+					continue
+				}
 				proxies = append(proxies, p)
 			}
 		}
 		if len(proxies) == 0 {
+			if isSens {
+				if !isDirectPassthrough && policy.requiredSensitiveGroups[g.Name] {
+					return nil, fmt.Errorf("sensitive strategy group %q has no safe reachable proxy outbounds", g.Name)
+				}
+				delete(validTargets, g.Name)
+				delete(enabledGroups, g.Name)
+				delete(enabledTargets, g.Name)
+				continue
+			}
 			// Multi-active disaster fallback: borrow healthy proxy nodes if this group's nodes were unsupported in Mihomo (e.g. AnyTLS)
 			if g.Name != "🎯 国内流量" && g.Name != "Apple 服务" && g.Name != "Microsoft" {
 				for _, p := range proxiesList {
@@ -1320,7 +1352,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 				}
 			}
 			proxies = reordered
-		} else if gType != "url-test" && gType != "fallback" && g.Now != "" && validTargets[g.Now] && !schema.IsInformationalOrInvalidNode(g.Now) {
+		} else if gType != "url-test" && gType != "fallback" && gType != "load-balance" && g.Now != "" && validTargets[g.Now] && !schema.IsInformationalOrInvalidNode(g.Now) {
 			reordered := []string{g.Now}
 			for _, p := range proxies {
 				if p != g.Now {
@@ -1376,7 +1408,14 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			}
 			gMap["interrupt-exist-connections"] = false
 		}
+		compiledGroupMembers[g.Name] = append([]string(nil), proxies...)
+		if len(g.ExcludeKeywords) > 0 {
+			compiledGroupExcludes[g.Name] = append([]string(nil), g.ExcludeKeywords...)
+		}
 		groupsList = append(groupsList, gMap)
+	}
+	if err := schema.VerifyCompiledSensitiveGroupsIsolationWithExcludes(compiledGroupMembers, compiledConcreteNodes, compiledGroupExcludes); err != nil {
+		return nil, err
 	}
 	if !portableActive {
 		probeSlotMembers := make([]string, 0, len(proxiesList)+1)
@@ -1513,10 +1552,32 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		_, ok := enabledTargets[name]
 		return ok
 	})
-	if aiTargetGroup == "" {
-		aiTargetGroup = foreignGroup
+	aiRuleRoutingDisabled := (aiTargetGroup != "" && ir.IsGroupRuleRoutingDisabled(aiTargetGroup)) ||
+		policy.ruleDisabledSensitiveGroups["AI"] ||
+		policy.ruleDisabledSensitiveGroups["AI 专线"] ||
+		policy.ruleDisabledSensitiveGroups["OpenAI"]
+	if aiTargetGroup != "" && !isGroupEnabled(aiTargetGroup) {
+		aiTargetGroup = ""
 	}
-	bizMRSMappings := buildMihomoBizRuleMappings(foreignGroup, domesticGroup, aiTargetGroup)
+	hadEnabledAIGroup := policy.enabledSensitiveGroups["AI"] ||
+		policy.enabledSensitiveGroups["AI 专线"] ||
+		policy.enabledSensitiveGroups["OpenAI"]
+	aiRejectOnly := false
+	if aiTargetGroup == "" {
+		if hadEnabledAIGroup && !isDirectPassthrough {
+			aiRejectOnly = true
+		} else if !aiRuleRoutingDisabled {
+			aiTargetGroup = foreignGroup
+		}
+	}
+	geminiRejectOnly := !isDirectPassthrough &&
+		policy.enabledSensitiveGroups["Gemini & Antigravity"] &&
+		!isGroupEnabled("Gemini & Antigravity")
+	aiMappingTarget := aiTargetGroup
+	if aiRejectOnly {
+		aiMappingTarget = "REJECT"
+	}
+	bizMRSMappings := buildMihomoBizRuleMappings(foreignGroup, domesticGroup, aiMappingTarget)
 	for _, m := range bizMRSMappings {
 		if isMRSAvailable(m.filename) {
 			addRuleProvider(m.tag, m.behavior, m.filename)
@@ -1884,7 +1945,10 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		}
 	}
 	// Orca 域名应先于 Telegram 及 QUIC cn_ip 规则集命中，避免中继连接等待 DNS 解析。
-	if aiTargetGroup != "" && isGroupEnabled(aiTargetGroup) {
+	if aiRejectOnly {
+		rulesList = append(rulesList, "DOMAIN-SUFFIX,onorca.dev,REJECT")
+		rulesList = append(rulesList, "DOMAIN-SUFFIX,orca.dev,REJECT")
+	} else if aiTargetGroup != "" && isGroupEnabled(aiTargetGroup) {
 		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,onorca.dev,%s", aiTargetGroup))
 		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,orca.dev,%s", aiTargetGroup))
 	}
@@ -1914,6 +1978,73 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		} else {
 			rulesList = append(rulesList, "AND,((NETWORK,UDP),(OR,((DST-PORT,443),(DST-PORT,8443))),(DOMAIN-SUFFIX,google.com)),REJECT")
 		}
+	}
+	// 2a-2. AI & 2a-3. Gemini & Antigravity explicit domain rules MUST precede broad overseas MRS sets
+	// (such as google_mrs, microsoft_mrs, gfw_mrs, and cn_not_domain_mrs) so sensitive services never fall open
+	// into non-compliant general groups when a specific sensitive group's candidates are exhausted or MRS is absent.
+	geminiRuleOutbound := ""
+	if isGroupEnabled("Gemini & Antigravity") {
+		geminiRuleOutbound = "Gemini & Antigravity"
+	} else if geminiRejectOnly {
+		geminiRuleOutbound = "REJECT"
+	}
+	if geminiRuleOutbound != "" {
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN,antigravity-unleash.goog,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN,antigravity.dev,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,antigravity.dev,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,antigravity.google,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,antigravity-unleash.goog,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN,generativelanguage.googleapis.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,generativelanguage.googleapis.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN,daily-cloudcode-pa.googleapis.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN,cloudcode-pa.googleapis.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,cloudcode-pa.googleapis.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN,aiplatform.googleapis.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,aiplatform.googleapis.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN,alkalimakersuite-pa.clients6.google.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,alkalimakersuite-pa.clients6.google.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN,aistudio.google.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,aistudio.google.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN,makersuite.google.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,makersuite.google.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN,bard.google.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,bard.google.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN,gemini.google.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,gemini.google.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN,gemini.google,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,gemini.google,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,ai.studio,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,deepmind.google,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,deepmind.com,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,notebooklm.google,%s", geminiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,notebooklm.google.com,%s", geminiRuleOutbound))
+	}
+	aiRuleOutbound := ""
+	if aiRejectOnly {
+		aiRuleOutbound = "REJECT"
+	} else if aiTargetGroup != "" && isGroupEnabled(aiTargetGroup) {
+		aiRuleOutbound = aiTargetGroup
+	}
+	if aiRuleOutbound != "" {
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,openai.com,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,chatgpt.com,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,oaistatic.com,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,oaiusercontent.com,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,sora.com,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,claude.ai,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,claude.com,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,anthropic.com,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,claudecdn.com,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,claudecontent.com,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,perplexity.ai,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,x.ai,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,grok.com,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,copilot.microsoft.com,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,sydney.bing.com,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,mistral.ai,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,poe.com,%s", aiRuleOutbound))
+		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,midjourney.com,%s", aiRuleOutbound))
 	}
 	// High-Performance Dynamic MRS Business Rules (Dual-Engine Symmetrical RulePruner)
 	for _, m := range bizMRSMappings {
@@ -1948,10 +2079,14 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		if disabledGroups[m.outbound] {
 			continue
 		}
-		if isGroupEnabled(m.outbound) {
+		if m.outbound == "REJECT" {
+			rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,REJECT", m.tag))
+		} else if isGroupEnabled(m.outbound) {
 			rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,%s", m.tag, m.outbound))
 		} else if m.tag == "apple_mrs" {
 			rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,DIRECT", m.tag))
+		} else if !isDirectPassthrough && policy.enabledSensitiveGroups[m.outbound] {
+			rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,REJECT", m.tag))
 		} else if hasProxyPath && isGroupEnabled(foreignGroup) && !(hasCNNotDomainMRS && hasGFWMRS) {
 			rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,%s", m.tag, foreignGroup))
 		}
@@ -1988,78 +2123,33 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,speedtestcustom.com,%s", foreignGroup))
 		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,ookla.com,%s", foreignGroup))
 	}
-	// 2a-2. AI (OpenAI / Claude / Perplexity / Copilot / Grok / LLMs)
-	if aiTargetGroup != "" && validTargets[aiTargetGroup] && !ir.IsGroupRuleRoutingDisabled(aiTargetGroup) {
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,openai.com,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,chatgpt.com,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,oaistatic.com,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,oaiusercontent.com,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,sora.com,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,claude.ai,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,claude.com,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,anthropic.com,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,claudecdn.com,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,claudecontent.com,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,perplexity.ai,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,x.ai,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,grok.com,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,copilot.microsoft.com,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,sydney.bing.com,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,mistral.ai,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,poe.com,%s", aiTargetGroup))
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,midjourney.com,%s", aiTargetGroup))
-	}
-	// 2a-3. Gemini & Antigravity (Google Gemini / Antigravity / AI Studio / DeepMind)
-
-	if validTargets["Gemini & Antigravity"] && !ir.IsGroupRuleRoutingDisabled("Gemini & Antigravity") {
-
-		rulesList = append(rulesList, "DOMAIN,antigravity-unleash.goog,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN,antigravity.dev,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,antigravity.dev,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,antigravity.google,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,antigravity-unleash.goog,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN,generativelanguage.googleapis.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,generativelanguage.googleapis.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN,daily-cloudcode-pa.googleapis.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN,cloudcode-pa.googleapis.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,cloudcode-pa.googleapis.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN,aiplatform.googleapis.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,aiplatform.googleapis.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN,alkalimakersuite-pa.clients6.google.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,alkalimakersuite-pa.clients6.google.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN,aistudio.google.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,aistudio.google.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN,makersuite.google.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,makersuite.google.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN,bard.google.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,bard.google.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN,gemini.google.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,gemini.google.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN,gemini.google,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,gemini.google,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,ai.studio,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,deepmind.google,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,deepmind.com,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,notebooklm.google,Gemini & Antigravity")
-		rulesList = append(rulesList, "DOMAIN-SUFFIX,notebooklm.google.com,Gemini & Antigravity")
-	}
 	// 2b. High-Speed Business Service Rules (Native Domain-Suffix + MRS-first with GEOSITE fallback only when MRS absent)
 
 	bizRules := sharedMihomoBizRules
 
 	for _, br := range bizRules {
-
-		if validTargets[br.group] && !ir.IsGroupRuleRoutingDisabled(br.group) {
-
+		if disabledGroups[br.group] || ir.IsGroupRuleRoutingDisabled(br.group) {
+			continue
+		}
+		target := br.group
+		if !isGroupEnabled(target) {
+			if target == "Apple 服务" {
+				target = "DIRECT"
+			} else if target == "Gemini & Antigravity" && geminiRejectOnly {
+				target = "REJECT"
+			} else if target == "AI" && aiRejectOnly {
+				target = "REJECT"
+			}
+		}
+		if isGroupEnabled(br.group) || target == "DIRECT" || target == "REJECT" {
 			for _, s := range br.suffixes {
-				rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", s, br.group))
+				rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", s, target))
 			}
 			_, hasMRS := ruleProviders[br.mrsTag]
 
 			if br.geosite != "" && !hasMRS && !hasCNDomainMRS && hasGeoSiteData {
 
-				rulesList = append(rulesList, fmt.Sprintf("GEOSITE,%s,%s", br.geosite, br.group))
+				rulesList = append(rulesList, fmt.Sprintf("GEOSITE,%s,%s", br.geosite, target))
 
 			}
 			if br.group == "Telegram" {

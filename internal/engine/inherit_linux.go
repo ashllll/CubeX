@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -101,12 +102,14 @@ func InheritCore(dir string, pid int) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
+	ir.Meta.ActiveEngine = eng
 	m := newManagerWithIR(dir, &ir, ir.Clone())
 	m.activeEngine = eng
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	done := make(chan struct{})
 	m.setCurrentProc(proc)
+	m.recordActiveBinaryIdentity(binary)
 	m.procDone = done
 	m.logPipes = pipes
 	if !m.probeCoreHealth(eng, time.Second) || proc.Signal(unix.Signal(0)) != nil {
@@ -126,6 +129,7 @@ func InheritCore(dir string, pid int) (*Manager, error) {
 		}
 	})
 	m.coreReady.Store(true)
+	m.publishRuntimeIRLocked(m.ir, eng)
 	m.clearLastCoreError()
 	m.setLifecycleState(LifecycleRunning, "接管运行中的 "+inheritedBinaryName(eng))
 	return m, nil
@@ -153,6 +157,24 @@ func (m *Manager) ActivateInherited() {
 	}
 }
 
+// Probe measurements are persisted without reloading the core. Compare copies
+// so normalization never mutates the live snapshot or its pending replacement.
+func sameHandoffConfig(live, saved *schema.ConfigIR) bool {
+	if live == nil || saved == nil {
+		return live == saved
+	}
+	a, b := live.Clone(), saved.Clone()
+	b.UpdatedAt = a.UpdatedAt
+	if len(a.Proxies) != len(b.Proxies) {
+		return false
+	}
+	for i := range b.Proxies {
+		p, q := &a.Proxies[i], &b.Proxies[i]
+		q.Delay, q.DelayStatus, q.DelayText = p.Delay, p.DelayStatus, p.DelayText
+	}
+	return reflect.DeepEqual(a, b)
+}
+
 // Handoff serializes a control-plane upgrade with engine replacements and shutdown.
 // Success transfers ownership permanently. The outgoing controller must then exit.
 func (m *Manager) Handoff(transfer func(int, [2]*os.File) error) error {
@@ -160,6 +182,12 @@ func (m *Manager) Handoff(transfer func(int, [2]*os.File) error) error {
 		return fmt.Errorf("engine switch or handoff in progress")
 	}
 	m.mu.RLock()
+	// The child reconstructs the live snapshot from disk. A pending save is not a successful reload.
+	if !sameHandoffConfig(m.runtimeIR, m.ir) {
+		m.mu.RUnlock()
+		m.switchMu.Unlock()
+		return fmt.Errorf("unapplied configuration pending; reload before handoff")
+	}
 	proc, done, pipes := m.currentProc, m.procDone, m.logPipes
 	ready := !m.stopping && inheritedEngineSupported(m.activeEngine) && m.coreReady.Load()
 	m.mu.RUnlock()

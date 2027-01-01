@@ -213,7 +213,11 @@ func (s *Server) handleSecurityRadar(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSecurityRemediate(w http.ResponseWriter, r *http.Request) {
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		w.WriteHeader(http.StatusConflict)
+		sendJSON(w, map[string]any{"ok": false, "status": "error", "error": err.Error()})
+		return
+	}
 	ir := s.engMgr.GetIR()
 	result := security.AutoRemediateAll(ir)
 	err := s.applyConfigIR(ir)
@@ -541,7 +545,11 @@ func (s *Server) handleHostFirewallApply(w http.ResponseWriter, r *http.Request)
 	// 1. 本端核心安全基线与双核规则自愈 (统一将原按钮 2 的自愈中枢全量合并入全宿主自愈总线)
 	var localRemediations []string
 	if s.engMgr != nil {
-		s.subSyncMu.Lock()
+		if err := s.acquireConfigWriteLock(); err != nil {
+			w.WriteHeader(http.StatusConflict)
+			sendJSON(w, map[string]any{"ok": false, "status": "error", "error": err.Error()})
+			return
+		}
 		ir := s.engMgr.GetIR()
 		secRes := security.AutoRemediateAll(ir)
 		err := s.applyConfigIR(ir)
@@ -664,7 +672,11 @@ func (s *Server) handleROSCleanAndReapply(w http.ResponseWriter, r *http.Request
 	// 1. 本端核心安全基线与双核规则自愈 (原按钮 2 核心功能全量合并入总线)
 	var localRemediations []string
 	if s.engMgr != nil {
-		s.subSyncMu.Lock()
+		if err := s.acquireConfigWriteLock(); err != nil {
+			w.WriteHeader(http.StatusConflict)
+			sendJSON(w, map[string]any{"ok": false, "status": "error", "error": err.Error()})
+			return
+		}
 		ir := s.engMgr.GetIR()
 		secRes := security.AutoRemediateAll(ir)
 		err := s.applyConfigIR(ir)
@@ -1182,7 +1194,9 @@ func (s *Server) reconcileWhitelistMACDrift() bool {
 	}
 	// Device discovery may wait for the router. Re-read the configuration under lock afterwards.
 	devices := s.devMgr.GetDevices()
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		return false
+	}
 	ir := s.engMgr.GetIR()
 	if !compiler.IsDeviceWhitelistActive(ir) {
 		s.subSyncMu.Unlock()
@@ -1321,7 +1335,11 @@ func (s *Server) handleDeviceBatch(w http.ResponseWriter, r *http.Request) {
 	reloaded := false
 	var reloadErr error
 	if s.engMgr != nil && batchRes.Updated > 0 {
-		s.subSyncMu.Lock()
+		if err := s.acquireConfigWriteLock(); err != nil {
+			w.WriteHeader(http.StatusConflict)
+			sendJSON(w, map[string]any{"status": "error", "error": err.Error()})
+			return
+		}
 		ir := s.engMgr.GetIR()
 		var applyErr error
 		if ir != nil {

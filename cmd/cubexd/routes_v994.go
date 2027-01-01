@@ -198,7 +198,10 @@ func (s *Server) handleConfigFakeIPFilter(w http.ResponseWriter, r *http.Request
 			}
 			req.ECSSubnet = &detected
 		}
-		s.subSyncMu.Lock()
+		if err := s.acquireConfigWriteLock(); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 		defer s.subSyncMu.Unlock()
 		ir = s.engMgr.GetIR()
 		if ir == nil {
@@ -929,7 +932,11 @@ func (s *Server) handleSystemBackupImport(w http.ResponseWriter, r *http.Request
 	} else {
 		stream = r.Body
 	}
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		w.WriteHeader(http.StatusConflict)
+		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	defer s.subSyncMu.Unlock()
 	restoredItems, err := backup.ImportConfigTarGz(s.workDir, stream, backup.MaxBackupUploadBytes)
 	if err != nil {
@@ -1205,7 +1212,10 @@ func (s *Server) handleSystemBackupV2Import(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	s.subSyncMu.Lock()
+	if err := s.acquireConfigWriteLock(); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	defer s.subSyncMu.Unlock()
 	var prevIR *schema.ConfigIR
 	if s.engMgr != nil {

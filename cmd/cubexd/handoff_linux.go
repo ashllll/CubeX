@@ -108,16 +108,35 @@ func (s *Server) enableHandoff(unit, addr string, ln net.Listener, child bool) e
 	s.handoffListener = control
 	s.handoffSocketPath = socket
 	s.handoffMu.Unlock()
-	s.liveUpgrade = func() error {
+	runLiveUpgrade := func(r *http.Request, force bool) error {
 		if s.standby.Load() || !s.handoffReady() || s.draining.Load() {
 			return fmt.Errorf("dataplane not ready for handoff")
 		}
+		callerConn := panelConnFromRequest(r)
+		var excludeReqs int64
+		if r != nil {
+			excludeReqs = 1
+		}
+		if !force && s.hasActivePanelClientsExcluding(callerConn, excludeReqs) {
+			return fmt.Errorf("active panel session in use, deferring controller handoff")
+		}
+		if !s.subSyncMu.TryLock() {
+			return fmt.Errorf("configuration or subscription update in progress")
+		}
+		defer s.subSyncMu.Unlock()
+		if s.draining.Load() || s.hasPendingConfigReload() {
+			return fmt.Errorf("pending configuration reload in progress")
+		}
+		if !force && s.hasActivePanelClientsExcluding(callerConn, excludeReqs) {
+			return fmt.Errorf("active panel session in use, deferring controller handoff")
+		}
 		return s.engMgr.Handoff(func(pid int, pipes [2]*os.File) error {
-			if err := s.transferPanel(unit, addr, tcp, pid, pipes); err != nil {
+			if err := s.transferPanel(unit, addr, tcp, pid, pipes, force, callerConn, excludeReqs); err != nil {
 				return err
 			}
 			s.handedOff.Store(true)
 			s.draining.Store(true)
+			s.cancelScheduledConfigReload()
 			engName := "core"
 			if s.engMgr != nil {
 				if active := s.engMgr.GetActiveEngine(); active != "" {
@@ -126,17 +145,25 @@ func (s *Server) enableHandoff(unit, addr string, ln net.Listener, child bool) e
 			}
 			log.Printf("Transferred control of live %s PID %d", engName, pid)
 			SafeGo("HandoffExit", func() {
-				time.Sleep(300 * time.Millisecond)
 				control.Close()
+				// Allow any initiating HTTP upgrade response to flush before stopping listeners,
+				// then stop accepting new panel sockets so arrivals go to the promoted MainPID successor.
+				time.Sleep(50 * time.Millisecond)
+				s.shutdownHTTPServers(1200 * time.Millisecond)
 				// The successor owns the core. Normal shutdown would stop it.
 				os.Exit(0)
 			})
 			return nil
 		})
 	}
+	s.liveUpgradeWithReq = runLiveUpgrade
+	s.liveUpgrade = func() error {
+		return runLiveUpgrade(nil, false)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /reload", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.liveUpgrade(); err != nil {
+		force := r.URL.Query().Get("force") == "1" || strings.EqualFold(r.URL.Query().Get("force"), "true")
+		if err := runLiveUpgrade(nil, force); err != nil {
 			log.Printf("Controller handoff rejected: %v", err)
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
@@ -173,7 +200,12 @@ func (s *Server) enableHandoff(unit, addr string, ln net.Listener, child bool) e
 	return nil
 }
 
-func (s *Server) transferPanel(unit, addr string, ln *net.TCPListener, pid int, pipes [2]*os.File) error {
+func (s *Server) transferPanel(unit, addr string, ln *net.TCPListener, pid int, pipes [2]*os.File, force bool, callerConn net.Conn, excludeReqs int64) error {
+	coreExePath := fmt.Sprintf("/proc/%d/exe", pid)
+	coreExeBefore, err := os.Stat(coreExePath)
+	if err != nil {
+		return fmt.Errorf("active core executable unavailable: %w", err)
+	}
 	lock, err := os.OpenFile("/run/lock/mihomo-maintenance.lock", os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
@@ -251,6 +283,14 @@ func (s *Server) transferPanel(unit, addr string, ln *net.TCPListener, pid int, 
 	}
 	if status[0] != 1 || !s.handoffReady() || cmd.Process.Signal(syscall.Signal(0)) != nil || unix.Kill(pid, 0) != nil {
 		return fmt.Errorf("candidate or core no longer ready")
+	}
+	// An exited-but-unreaped child still satisfies Signal(0); verify /proc/<corePID>/exe inode identity.
+	coreExeAfter, coreStatErr := os.Stat(coreExePath)
+	if coreStatErr != nil || !os.SameFile(coreExeBefore, coreExeAfter) || (s.engMgr != nil && s.engMgr.GetCurrentProcPID() != pid) {
+		return fmt.Errorf("core process exited or changed during candidate prewarm")
+	}
+	if !force && s.hasActivePanelClientsExcluding(callerConn, excludeReqs) {
+		return fmt.Errorf("active panel session arrived during prewarm, deferring controller handoff")
 	}
 	exe, err := os.Stat(fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid))
 	staged, statErr := os.Stat(next)

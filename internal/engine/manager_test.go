@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +33,10 @@ func runEngineTestHelper() {
 	// Support dry-run flags (-t for mihomo, check for sing-box)
 	for _, arg := range os.Args[1:] {
 		if arg == "-t" || arg == "check" {
+			if os.Getenv("CUBEX_FAKE_FAIL_DRYRUN") == "1" {
+				_, _ = os.Stderr.WriteString("synthetic dry-run syntax error\n")
+				os.Exit(1)
+			}
 			os.Exit(0)
 		}
 	}
@@ -53,7 +58,11 @@ func runEngineTestHelper() {
 		os.Exit(0)
 	}
 	if mode == "sleep-only" {
-		time.Sleep(2 * time.Second)
+		dur := 2 * time.Second
+		if ms, err := strconv.Atoi(strings.TrimSpace(os.Getenv("CUBEX_FAKE_SLEEP_MS"))); err == nil && ms > 0 {
+			dur = time.Duration(ms) * time.Millisecond
+		}
+		time.Sleep(dur)
 		os.Exit(0)
 	}
 
@@ -63,6 +72,7 @@ func runEngineTestHelper() {
 	}
 
 	clashAddr := ""
+	clashSecret := ""
 	mixedPort := 0
 	dnsListenAddr := ""
 	var cfgPath string
@@ -77,6 +87,7 @@ func runEngineTestHelper() {
 			if isMihomo {
 				var ym struct {
 					ExternalController string `yaml:"external-controller"`
+					Secret             string `yaml:"secret"`
 					MixedPort          int    `yaml:"mixed-port"`
 					DNS                struct {
 						Listen string `yaml:"listen"`
@@ -84,6 +95,7 @@ func runEngineTestHelper() {
 				}
 				if yaml.Unmarshal(raw, &ym) == nil {
 					clashAddr = strings.TrimSpace(ym.ExternalController)
+					clashSecret = strings.TrimSpace(ym.Secret)
 					mixedPort = ym.MixedPort
 					dnsListenAddr = strings.TrimSpace(ym.DNS.Listen)
 				}
@@ -92,6 +104,7 @@ func runEngineTestHelper() {
 					Experimental struct {
 						ClashAPI struct {
 							ExternalController string `json:"external_controller"`
+							Secret             string `json:"secret"`
 						} `json:"clash_api"`
 					} `json:"experimental"`
 					Inbounds []struct {
@@ -102,6 +115,7 @@ func runEngineTestHelper() {
 				}
 				if json.Unmarshal(raw, &sb) == nil {
 					clashAddr = strings.TrimSpace(sb.Experimental.ClashAPI.ExternalController)
+					clashSecret = strings.TrimSpace(sb.Experimental.ClashAPI.Secret)
 					for _, inb := range sb.Inbounds {
 						if inb.Type == "mixed" && inb.ListenPort > 0 {
 							mixedPort = inb.ListenPort
@@ -119,17 +133,46 @@ func runEngineTestHelper() {
 	}
 	if mixedPort > 0 {
 		if mln, mErr := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(mixedPort)); mErr == nil {
+			myPID := os.Getpid()
 			go func() {
 				for {
 					c, aErr := mln.Accept()
 					if aErr != nil {
 						return
 					}
-					_ = c.Close()
+					go func(conn net.Conn) {
+						defer conn.Close()
+						buf := make([]byte, 256)
+						for {
+							n, rErr := conn.Read(buf)
+							if n > 0 {
+								chunk := string(buf[:n])
+								if strings.HasPrefix(chunk, "IDENT\n") {
+									_, _ = conn.Write([]byte("PID=" + strconv.Itoa(myPID) + "\n"))
+									if rest := chunk[len("IDENT\n"):]; len(rest) > 0 {
+										_, _ = conn.Write([]byte(rest))
+									}
+								} else {
+									_, _ = conn.Write(buf[:n])
+								}
+							}
+							if rErr != nil {
+								return
+							}
+						}
+					}(c)
 				}
 			}()
 		}
 	}
+	if failSrv := strings.TrimSpace(os.Getenv("CUBEX_FAKE_FAIL_CANDIDATE_SERVER")); failSrv != "" && cfgPath != "" {
+		if rawCfg, rErr := os.ReadFile(cfgPath); rErr == nil && strings.Contains(string(rawCfg), failSrv) {
+			_, _ = os.Stderr.WriteString("synthetic candidate runtime startup failure for " + failSrv + "\n")
+			os.Exit(1)
+		}
+	}
+
+	var dnsDelayMs atomic.Int64
 	if dnsListenAddr != "" {
 		if _, dPort, sErr := net.SplitHostPort(dnsListenAddr); sErr == nil && dPort != "" {
 			if pc, uErr := net.ListenPacket("udp", "127.0.0.1:"+dPort); uErr == nil {
@@ -141,12 +184,58 @@ func runEngineTestHelper() {
 							return
 						}
 						if n >= 12 {
-							resp := make([]byte, n)
-							copy(resp, buf[:n])
-							resp[2] = 0x81
-							resp[3] = 0x80
-							_, _ = pc.WriteTo(resp, peer)
+							pktCopy := make([]byte, n)
+							copy(pktCopy, buf[:n])
+							delay := dnsDelayMs.Load()
+							replyFn := func(resp []byte, dst net.Addr) {
+								resp[2] = 0x81
+								resp[3] = 0x80
+								_, _ = pc.WriteTo(resp, dst)
+							}
+							if delay > 0 {
+								go func(p []byte, a net.Addr, d time.Duration) {
+									time.Sleep(d)
+									replyFn(p, a)
+								}(pktCopy, peer, time.Duration(delay)*time.Millisecond)
+							} else {
+								replyFn(pktCopy, peer)
+							}
 						}
+					}
+				}()
+			}
+			if dln, tErr := net.Listen("tcp", "127.0.0.1:"+dPort); tErr == nil {
+				myPID := os.Getpid()
+				go func() {
+					for {
+						c, aErr := dln.Accept()
+						if aErr != nil {
+							return
+						}
+						go func(conn net.Conn) {
+							defer conn.Close()
+							buf := make([]byte, 512)
+							for {
+								n, rErr := conn.Read(buf)
+								if n > 0 {
+									chunk := string(buf[:n])
+									if strings.HasPrefix(chunk, "IDENT\n") {
+										_, _ = conn.Write([]byte("PID=" + strconv.Itoa(myPID) + "\n"))
+									} else if n >= 14 {
+										resp := make([]byte, n)
+										copy(resp, buf[:n])
+										resp[4] = 0x81
+										resp[5] = 0x80
+										_, _ = conn.Write(resp)
+									} else {
+										_, _ = conn.Write(buf[:n])
+									}
+								}
+								if rErr != nil {
+									return
+								}
+							}
+						}(c)
 					}
 				}()
 			}
@@ -157,24 +246,254 @@ func runEngineTestHelper() {
 		if err != nil {
 			os.Exit(2)
 		}
+		var stateMu sync.Mutex
+		liveProxies := make(map[string]map[string]any)
+		liveConns := make([]map[string]any, 0)
+		loadProxiesFromConfig := func() {
+			if raw := strings.TrimSpace(os.Getenv("CUBEX_FAKE_PROXIES_JSON")); raw != "" {
+				var parsed struct {
+					Proxies map[string]map[string]any `json:"proxies"`
+				}
+				if json.Unmarshal([]byte(raw), &parsed) == nil && len(parsed.Proxies) > 0 {
+					stateMu.Lock()
+					liveProxies = parsed.Proxies
+					stateMu.Unlock()
+					return
+				}
+			}
+			if cfgPath == "" {
+				return
+			}
+			raw, rErr := os.ReadFile(cfgPath)
+			if rErr != nil {
+				return
+			}
+			loaded := make(map[string]map[string]any)
+			if isMihomo {
+				var ym struct {
+					ProxyGroups []struct {
+						Name    string   `yaml:"name"`
+						Type    string   `yaml:"type"`
+						Proxies []string `yaml:"proxies"`
+					} `yaml:"proxy-groups"`
+				}
+				if yaml.Unmarshal(raw, &ym) == nil {
+					for _, g := range ym.ProxyGroups {
+						now := ""
+						if len(g.Proxies) > 0 {
+							now = g.Proxies[0]
+						}
+						gType := "Selector"
+						if g.Type == "url-test" {
+							gType = "URLTest"
+						} else if g.Type == "load-balance" {
+							gType = "LoadBalance"
+						} else if g.Type == "fallback" {
+							gType = "Fallback"
+						}
+						loaded[g.Name] = map[string]any{
+							"type": gType,
+							"now":  now,
+							"all":  g.Proxies,
+						}
+					}
+				}
+			} else {
+				var sb struct {
+					Outbounds []struct {
+						Tag       string   `json:"tag"`
+						Type      string   `json:"type"`
+						Outbounds []string `json:"outbounds"`
+					} `json:"outbounds"`
+				}
+				if json.Unmarshal(raw, &sb) == nil {
+					for _, ob := range sb.Outbounds {
+						if ob.Type != "selector" && ob.Type != "urltest" {
+							continue
+						}
+						now := ""
+						if len(ob.Outbounds) > 0 {
+							now = ob.Outbounds[0]
+						}
+						gType := "Selector"
+						if ob.Type == "urltest" {
+							gType = "URLTest"
+						}
+						loaded[ob.Tag] = map[string]any{
+							"type": gType,
+							"now":  now,
+							"all":  ob.Outbounds,
+						}
+					}
+				}
+			}
+			if len(loaded) > 0 {
+				stateMu.Lock()
+				liveProxies = loaded
+				stateMu.Unlock()
+			}
+		}
+		loadProxiesFromConfig()
+
+		var hangVersion atomic.Bool
 		mux := http.NewServeMux()
+		mux.HandleFunc("/fault", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			var req struct {
+				Action string `json:"action"`
+				Ms     int64  `json:"ms"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			switch req.Action {
+			case "hang_version":
+				hangVersion.Store(true)
+				w.WriteHeader(http.StatusNoContent)
+			case "unhang_version":
+				hangVersion.Store(false)
+				w.WriteHeader(http.StatusNoContent)
+			case "dns_delay_ms":
+				dnsDelayMs.Store(req.Ms)
+				w.WriteHeader(http.StatusNoContent)
+			case "exit":
+				w.WriteHeader(http.StatusNoContent)
+				go func() {
+					time.Sleep(15 * time.Millisecond)
+					os.Exit(1)
+				}()
+			default:
+				http.Error(w, "unknown action", http.StatusBadRequest)
+			}
+		})
 		mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
-			_ = json.NewEncoder(w).Encode(map[string]any{"version": "v1.19.0"})
+			if hangVersion.Load() {
+				<-r.Context().Done()
+				return
+			}
+			if clashSecret != "" && os.Getenv("CUBEX_FAKE_ENFORCE_SECRET") == "1" {
+				if r.Header.Get("Authorization") != "Bearer "+clashSecret {
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+			}
+			ver := strings.TrimSpace(os.Getenv("CUBEX_FAKE_VERSION"))
+			if ver == "" {
+				ver = "v1.19.0"
+			}
+			if !isMihomo {
+				ver = "sing-box 1.14.9"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"meta":    isMihomo,
+				"version": ver,
+			})
+		})
+		mux.HandleFunc("/configs", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPut {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if os.Getenv("CUBEX_FAKE_REJECT_PUT_CONFIGS") == "1" {
+				http.Error(w, `{"message":"reload rejected"}`, http.StatusBadRequest)
+				return
+			}
+			loadProxiesFromConfig()
+			if evFile := os.Getenv("CUBEX_FAKE_EVENTS_FILE"); evFile != "" {
+				eng := "singbox"
+				if isMihomo {
+					eng = "mihomo"
+				}
+				if f, fErr := os.OpenFile(evFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); fErr == nil {
+					_, _ = f.WriteString("PUT_CONFIGS:" + eng + "\n")
+					_ = f.Close()
+				}
+			}
+			w.WriteHeader(http.StatusNoContent)
 		})
 		mux.HandleFunc("/proxies", func(w http.ResponseWriter, r *http.Request) {
-			_ = json.NewEncoder(w).Encode(map[string]any{"proxies": map[string]any{}})
+			stateMu.Lock()
+			cp := make(map[string]any, len(liveProxies))
+			for k, v := range liveProxies {
+				entry := make(map[string]any, len(v))
+				for ek, ev := range v {
+					entry[ek] = ev
+				}
+				cp[k] = entry
+			}
+			stateMu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"proxies": cp})
 		})
 		mux.HandleFunc("/proxies/", func(w http.ResponseWriter, r *http.Request) {
-			if path := os.Getenv("CUBEX_FAKE_RESTORED"); path != "" && r.Method == http.MethodPut && r.URL.Path == "/proxies/Proxy" {
+			if r.Method == http.MethodPut {
 				var selection struct{ Name string }
-				if json.NewDecoder(r.Body).Decode(&selection) == nil {
+				_ = json.NewDecoder(r.Body).Decode(&selection)
+				grp := strings.TrimPrefix(r.URL.Path, "/proxies/")
+				if delayMs, dErr := strconv.Atoi(strings.TrimSpace(os.Getenv("CUBEX_FAKE_PUT_PROXY_DELAY_MS"))); dErr == nil && delayMs > 0 {
+					time.Sleep(time.Duration(delayMs) * time.Millisecond)
+				}
+				if os.Getenv("CUBEX_FAKE_FAIL_PROXY_GROUP") != "" && grp == os.Getenv("CUBEX_FAKE_FAIL_PROXY_GROUP") {
+					http.Error(w, `{"message":"group switch rejected"}`, http.StatusBadRequest)
+					return
+				}
+				stateMu.Lock()
+				memberInvalid := false
+				if cur, ok := liveProxies[grp]; ok {
+					if allList, hasAll := cur["all"].([]string); hasAll && len(allList) > 0 {
+						found := false
+						for _, cand := range allList {
+							if cand == selection.Name {
+								found = true
+								break
+							}
+						}
+						if !found {
+							memberInvalid = true
+						}
+					}
+					if !memberInvalid {
+						cur["now"] = selection.Name
+					}
+				} else {
+					liveProxies[grp] = map[string]any{"type": "Selector", "now": selection.Name, "all": []string{selection.Name}}
+				}
+				stateMu.Unlock()
+				if memberInvalid {
+					http.Error(w, `{"message":"proxy not exist"}`, http.StatusBadRequest)
+					return
+				}
+				if path := os.Getenv("CUBEX_FAKE_RESTORED"); path != "" && r.URL.Path == "/proxies/Proxy" {
 					_ = os.WriteFile(path, []byte(selection.Name), 0600)
+				}
+				if evFile := os.Getenv("CUBEX_FAKE_EVENTS_FILE"); evFile != "" {
+					if f, fErr := os.OpenFile(evFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); fErr == nil {
+						_, _ = f.WriteString("RESTORE_PROXY:" + grp + "=" + selection.Name + "\n")
+						_ = f.Close()
+					}
 				}
 			}
 			w.WriteHeader(http.StatusNoContent)
 		})
 		mux.HandleFunc("/connections", func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodDelete {
+			switch r.Method {
+			case http.MethodPost:
+				var req struct {
+					ID string `json:"id"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if req.ID == "" {
+					req.ID = "conn-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+				}
+				stateMu.Lock()
+				liveConns = append(liveConns, map[string]any{"id": req.ID})
+				stateMu.Unlock()
+				w.WriteHeader(http.StatusCreated)
+			case http.MethodDelete:
+				stateMu.Lock()
+				liveConns = nil
+				stateMu.Unlock()
 				if evFile := os.Getenv("CUBEX_FAKE_EVENTS_FILE"); evFile != "" {
 					eng := "singbox"
 					if isMihomo {
@@ -182,14 +501,17 @@ func runEngineTestHelper() {
 					}
 					f, fErr := os.OpenFile(evFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 					if fErr == nil {
-						_, _ = f.WriteString("DELETE_CONNS:" + eng + "\n")
+						_, _ = f.WriteString("DELETE_CONNS:" + eng + ":pid=" + strconv.Itoa(os.Getpid()) + "\n")
 						_ = f.Close()
 					}
 				}
 				w.WriteHeader(http.StatusNoContent)
-				return
+			default:
+				stateMu.Lock()
+				cp := append([]map[string]any(nil), liveConns...)
+				stateMu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{"connections": cp})
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"connections": []any{}})
 		})
 		mux.HandleFunc("/cache/fakeip/flush", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
@@ -347,7 +669,9 @@ func TestSwitchEngine_BlockedWhenTunUnavailable(t *testing.T) {
 	}
 
 	tmpDir := t.TempDir()
-	mgr := NewManager(tmpDir, schema.NewDefaultIR())
+	ir := schema.NewDefaultIR()
+	ir.Network.DNSPort, ir.Network.MixedPort, ir.Network.ClashAPIPort = reserveDispatcherPorts(t)
+	mgr := NewManager(tmpDir, ir)
 	defer mgr.Stop()
 	res, err := mgr.SwitchEngine(schema.EngineSingbox)
 	if err == nil || res == nil || res.Success {
@@ -839,6 +1163,14 @@ func setupFakeCoreBinaries(t *testing.T, workDir string) {
 	}
 }
 
+// These fixtures model a single core owning the external controller, without
+// a dispatcher, TUN, or system routes. Dual-slot cases use the slot-aware harness.
+func configureSingleSlotTest(t *testing.T, clashAddr string) {
+	t.Helper()
+	t.Setenv("CUBEX_FAKE_CLASH_ADDR", clashAddr)
+	t.Setenv("CUBEX_DISABLE_MBB", "1")
+}
+
 func reserveFreeTCPAddr(t *testing.T) (addr string, port int) {
 	t.Helper()
 	port, release := holdTestPort(t)
@@ -859,7 +1191,7 @@ func TestSwitchEngine_ProbeFailRollbackRestoresWithoutDeadlock(t *testing.T) {
 	t.Setenv("CUBEX_FAKE_MODE", "rollback-deadlock")
 	restored := filepath.Join(workDir, "selection")
 	t.Setenv("CUBEX_FAKE_RESTORED", restored)
-	t.Setenv("CUBEX_FAKE_CLASH_ADDR", clashAddr)
+	configureSingleSlotTest(t, clashAddr)
 
 	ir := schema.NewDefaultIR()
 	ir.Meta.ActiveEngine = schema.EngineMihomo
@@ -921,7 +1253,7 @@ func TestDualEngineFailoverCircuitBreaker_RealSwitchEngineSemantics(t *testing.T
 
 	t.Setenv("CUBEX_ENGINE_TEST_HELPER", "1")
 	t.Setenv("CUBEX_FAKE_MODE", "circuit-breaker-4")
-	t.Setenv("CUBEX_FAKE_CLASH_ADDR", clashAddr)
+	configureSingleSlotTest(t, clashAddr)
 
 	ir := schema.NewDefaultIR()
 	ir.Meta.ActiveEngine = schema.EngineSingbox
@@ -1001,7 +1333,7 @@ func TestConcurrentSwitchEngineAndReload_SerializedWithoutRaceOrPostStopLeak(t *
 	clashAddr, clashPort := reserveFreeTCPAddr(t)
 
 	t.Setenv("CUBEX_ENGINE_TEST_HELPER", "1")
-	t.Setenv("CUBEX_FAKE_CLASH_ADDR", clashAddr)
+	configureSingleSlotTest(t, clashAddr)
 
 	ir := schema.NewDefaultIR()
 	ir.Meta.ActiveEngine = schema.EngineMihomo
