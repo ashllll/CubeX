@@ -8,6 +8,13 @@
 
 ---
 
+## [v10.3.1] - 2027-01-01
+
+* **DNS 临时端口**：前置分派器自动选端口时，若 UDP 选中的端口已被 TCP 占用，会释放 UDP 后重新选择，最多尝试 16 次。指定端口仍在冲突时立即报错。
+* **双核切换回归测试**：成组分配互不重复的 DNS、代理和控制端口，分别验证串行切换和 Linux MBB，使用新连接检查切换后的 Clash API，按排空窗口检查旧进程回收。串行路径验证预编译缓存损坏，两种模式均验证端口冲突回滚。
+
+---
+
 ## [v10.3.0] - 2026-12-31
 ### 本版更新重点
 * **全仓 P0/P1/P2 深度审计清零与跨平台宿主防火墙加固**：系统性修复控制面（`decodeJSONBody` 统一请求体上限与 HTTP `413`、`Server.mutateIR` 串行化并发配置写回与侧车回滚）、双槽 MBB 前置分派回滚与排空锁序、Linux Netfilter（`nftables` 独立 `dns_prerouting` NAT 链、`reserved_ip` 无重叠 `auto-merge` 区间集合、`meta l4proto` TProxy）、双核 6 层路由与 `!EnableFakeIP`/局域网 CNAME 编译对齐、OpenWrt `fw4` `chain-pre` LAN 作用域 `counter accept` 硬件加速豁免（消除基链 `return` 丢包黑洞）与旁路 DNS Hairpin MASQUERADE、RouterOS 撤回旁路前清理单设备 Mangle 标记防悬空引用与动态控制端口注入、Docker `entrypoint.sh` 无损迁移防丢数据、供应链下载执行前 SHA-256 强校验、解析态 SSRF 与跨域/明文 HTTP DNS Rebinding 防护。

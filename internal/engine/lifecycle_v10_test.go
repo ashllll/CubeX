@@ -156,26 +156,35 @@ func setupRealDualCoreSingleStoreSandbox(t *testing.T) (workDir string, layout c
 	return workDir, layout
 }
 
-func reserveFreeTCPAndUDPPort(t *testing.T) int {
+func reserveDispatcherPorts(t *testing.T) (dns, mixed, clash int) {
 	t.Helper()
-	for i := 0; i < 16; i++ {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
+	// Keep every listener open until all three ports have been assigned.
+	loopback := net.IPv4(127, 0, 0, 1)
+	udp, tcp, err := listenDNSPair(&net.UDPAddr{IP: loopback}, net.Listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	defer tcp.Close()
+	dns = udp.LocalAddr().(*net.UDPAddr).Port
+	for _, port := range []*int{&mixed, &clash} {
+		ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: loopback})
 		if err != nil {
-			t.Fatalf("reserve tcp port: %v", err)
+			t.Fatal(err)
 		}
-		port := ln.Addr().(*net.TCPAddr).Port
-		_ = ln.Close()
-		if port == 53 || port == 1053 {
-			continue
-		}
-		udpConn, uErr := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", port))
-		if uErr == nil {
-			_ = udpConn.Close()
-			return port
+		defer ln.Close()
+		*port = ln.Addr().(*net.TCPAddr).Port
+	}
+	return dns, mixed, clash
+}
+
+func TestDispatcherPortsDistinct(t *testing.T) {
+	for i := 0; i < 64; i++ {
+		dns, mixed, clash := reserveDispatcherPorts(t)
+		if dns == mixed || mixed == clash || clash == dns || dns <= 0 || mixed <= 0 || clash <= 0 {
+			t.Fatalf("invalid dispatcher ports: DNS=%d mixed=%d Clash=%d", dns, mixed, clash)
 		}
 	}
-	t.Fatal("failed to reserve free TCP+UDP port")
-	return 0
 }
 
 func isPIDAlive(pid int) bool {
@@ -199,11 +208,15 @@ func isPIDAlive(pid int) bool {
 	return p.Signal(syscall.Signal(0)) == nil
 }
 
-func verifyClashAPIVersionAndProxyForward(t *testing.T, clashPort, mixedPort int, wantEngine schema.EngineType, targetEchoURL string) string {
+func verifyClashAPIVersion(t *testing.T, clashPort int, wantEngine schema.EngineType) string {
 	t.Helper()
-	httpCli := &http.Client{Timeout: 2 * time.Second}
+	// MBB drains established TCP sessions on the previous slot.
+	httpCli := &http.Client{
+		Timeout:   2 * time.Second,
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}
 
-	// 1. Verify Clash API /version matches target engine persona
+	// Verify the engine handling new control connections.
 	verResp, err := httpCli.Get(fmt.Sprintf("http://127.0.0.1:%d/version", clashPort))
 	if err != nil {
 		t.Fatalf("GET Clash API /version for %s failed: %v", wantEngine, err)
@@ -228,7 +241,14 @@ func verifyClashAPIVersionAndProxyForward(t *testing.T, clashPort, mixedPort int
 		t.Fatalf("expected sing-box Clash API (version containing 'sing-box'), got %+v", verPayload)
 	}
 
-	// 2. Verify MixedPort HTTP proxy forwards traffic to local target server with 0 external network dependency
+	return verPayload.Version
+}
+
+func verifyClashAPIVersionAndProxyForward(t *testing.T, clashPort, mixedPort int, wantEngine schema.EngineType, targetEchoURL string) string {
+	t.Helper()
+	version := verifyClashAPIVersion(t, clashPort, wantEngine)
+
+	// Verify MixedPort HTTP proxy forwards traffic to local target server with 0 external network dependency
 	proxyURL, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", mixedPort))
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +270,7 @@ func verifyClashAPIVersionAndProxyForward(t *testing.T, clashPort, mixedPort int
 			body, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK && strings.TrimSpace(string(body)) == "cubex-v10-dataplane-ok" {
-				return verPayload.Version
+				return version
 			}
 			lastErr = fmt.Errorf("unexpected status=%d body=%q", resp.StatusCode, string(body))
 		} else {
@@ -262,6 +282,34 @@ func verifyClashAPIVersionAndProxyForward(t *testing.T, clashPort, mixedPort int
 	return ""
 }
 
+func TestClashProbeFollowsNewConnections(t *testing.T) {
+	start := func(version string) string {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"meta":true,"version":%q}`, version)
+		}))
+		t.Cleanup(server.Close)
+		return server.Listener.Addr().String()
+	}
+	dispatcher := NewFrontDispatcher()
+	if err := dispatcher.StartWithAddrs("", "", "127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer dispatcher.Close()
+	_, _, addr := dispatcher.LocalAddrs()
+	front, err := net.ResolveTCPAddr("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := start("mihomo")
+	next := start("sing-box")
+	for i := 0; i < 3; i++ {
+		dispatcher.SetUpstreams("", "", legacy)
+		verifyClashAPIVersion(t, front.Port, schema.EngineMihomo)
+		dispatcher.SetUpstreams("", "", next)
+		verifyClashAPIVersion(t, front.Port, schema.EngineSingbox)
+	}
+}
+
 func containsLifecycleState(states []CoreLifecycleState, want CoreLifecycleState) bool {
 	for _, s := range states {
 		if s == want {
@@ -271,9 +319,21 @@ func containsLifecycleState(states []CoreLifecycleState, want CoreLifecycleState
 	return false
 }
 
-// TestPhase5_RealDualCoreFourRoundtripHotSwapAndLKGRollback drives real sing-box v1.14.7 and Mihomo v1.19.34
-// binaries inside an isolated no-proxy single_store sandbox to verify DoD #2 & #5 end-to-end.
 func TestPhase5_RealDualCoreFourRoundtripHotSwapAndLKGRollback(t *testing.T) {
+	t.Run("classic", func(t *testing.T) {
+		t.Setenv("CUBEX_DISABLE_MBB", "1")
+		testRealDualCoreLifecycle(t, false)
+	})
+	if runtime.GOOS == "linux" {
+		t.Run("mbb", func(t *testing.T) {
+			t.Setenv("CUBEX_DISABLE_MBB", "")
+			t.Setenv("CUBEX_MBB_DRAIN_SEC", "1")
+			testRealDualCoreLifecycle(t, true)
+		})
+	}
+}
+
+func testRealDualCoreLifecycle(t *testing.T, mbb bool) {
 	t.Setenv("HTTP_PROXY", "")
 	t.Setenv("HTTPS_PROXY", "")
 	t.Setenv("ALL_PROXY", "")
@@ -295,9 +355,7 @@ func TestPhase5_RealDualCoreFourRoundtripHotSwapAndLKGRollback(t *testing.T) {
 	}))
 	defer echoSrv.Close()
 
-	_, clashPort := reserveFreeTCPAddr(t)
-	_, mixedPort := reserveFreeTCPAddr(t)
-	dnsPort := reserveFreeTCPAndUDPPort(t)
+	dnsPort, mixedPort, clashPort := reserveDispatcherPorts(t)
 
 	ir := schema.NewDefaultIR()
 	ir.Meta.ActiveEngine = schema.EngineMihomo
@@ -337,6 +395,15 @@ func TestPhase5_RealDualCoreFourRoundtripHotSwapAndLKGRollback(t *testing.T) {
 	}
 	if mgr.GetLifecycleState() != LifecycleRunning {
 		t.Fatalf("lifecycle after cold boot = %q, want %q", mgr.GetLifecycleState(), LifecycleRunning)
+	}
+	activeSlot := func() string {
+		mgr.mbbMu.Lock()
+		defer mgr.mbbMu.Unlock()
+		return mgr.activeSlot
+	}
+	slot := activeSlot()
+	if (slot != "") != mbb {
+		t.Fatalf("unexpected switching mode: active slot=%q, want MBB=%t", slot, mbb)
 	}
 	mhVer := verifyClashAPIVersionAndProxyForward(t, clashPort, mixedPort, schema.EngineMihomo, echoSrv.URL)
 	bootPID := mgr.GetCurrentProcPID()
@@ -378,6 +445,11 @@ func TestPhase5_RealDualCoreFourRoundtripHotSwapAndLKGRollback(t *testing.T) {
 		if mgr.GetLifecycleState() != LifecycleRunning || res.LifecycleState != LifecycleRunning {
 			t.Fatalf("hot-swap #%d lifecycle=%s/%s, want running", idx+1, mgr.GetLifecycleState(), res.LifecycleState)
 		}
+		next := activeSlot()
+		if (next != "") != mbb || (mbb && next == slot) {
+			t.Fatalf("hot-swap #%d unexpected slot transition %q -> %q (MBB=%t)", idx+1, slot, next, mbb)
+		}
+		slot = next
 		ver := verifyClashAPIVersionAndProxyForward(t, clashPort, mixedPort, target, echoSrv.URL)
 		if target == schema.EngineSingbox {
 			sbVer = ver
@@ -388,6 +460,9 @@ func TestPhase5_RealDualCoreFourRoundtripHotSwapAndLKGRollback(t *testing.T) {
 		}
 		// Previous core PID must be cleanly terminated
 		deadline := time.Now().Add(1500 * time.Millisecond)
+		if mbb {
+			deadline = deadline.Add(time.Second) // Include the test drain window.
+		}
 		for time.Now().Before(deadline) && isPIDAlive(prevPID) {
 			time.Sleep(25 * time.Millisecond)
 		}
@@ -405,36 +480,54 @@ func TestPhase5_RealDualCoreFourRoundtripHotSwapAndLKGRollback(t *testing.T) {
 		t.Fatalf("expected real sing-box Clash API version to contain 1.14.9, got %q", sbVer)
 	}
 
-	// 3A. Fault Injection #1 (Pre-flight dry-run on real mihomo.exe -t catches corrupt config & restores LKG IR without dropping active core)
-	badIR := mgr.GetIR()
-	badIR.Meta.ActiveProfile = "corrupted-attempt"
-	if err := mgr.UpdateIRWithErr(badIR); err != nil {
-		t.Fatalf("UpdateIRWithErr(badIR) failed: %v", err)
-	}
-	// Inject corrupt YAML into precompiled cache so real `mihomo.exe -t` executes and rejects it during LifecycleValidating
-	mgr.precompiledMu.Lock()
-	mgr.precompiledConfig[schema.EngineMihomo] = []byte("mixed-port: [unclosed-corrupt-yaml\n")
-	mgr.precompiledMu.Unlock()
+	if mbb {
+		// Slot configs are compiled on demand. Reject an invalid port before starting the candidate.
+		badIR := mgr.GetIR()
+		goodPort := badIR.Network.RedirPort
+		badIR.Network.RedirPort = 65536
+		if err := mgr.UpdateIRWithErr(badIR); err != nil {
+			t.Fatal(err)
+		}
+		res, err := mgr.SwitchEngine(schema.EngineMihomo)
+		if err == nil || !strings.Contains(err.Error(), "invalid redir_port") || res == nil || res.Success || !res.RolledBack {
+			t.Fatalf("expected slot preflight rejection, got err=%v res=%+v", err, res)
+		}
+		if activeSlot() != slot || mgr.GetCurrentProcPID() != prevPID || mgr.GetIR().Network.RedirPort != goodPort || mgr.GetLifecycleState() != LifecycleRunning {
+			t.Fatalf("preflight rollback: slot=%q want %q, PID=%d want %d, redir=%d want %d state=%s", activeSlot(), slot, mgr.GetCurrentProcPID(), prevPID, mgr.GetIR().Network.RedirPort, goodPort, mgr.GetLifecycleState())
+		}
+		verifyClashAPIVersionAndProxyForward(t, clashPort, mixedPort, schema.EngineSingbox, echoSrv.URL)
+	} else {
+		// Only the classic engine consumes the precompiled config cache.
+		badIR := mgr.GetIR()
+		badIR.Meta.ActiveProfile = "corrupted-attempt"
+		if err := mgr.UpdateIRWithErr(badIR); err != nil {
+			t.Fatalf("UpdateIRWithErr(badIR) failed: %v", err)
+		}
+		// Inject corrupt YAML into precompiled cache so real `mihomo.exe -t` executes and rejects it during LifecycleValidating
+		mgr.precompiledMu.Lock()
+		mgr.precompiledConfig[schema.EngineMihomo] = []byte("mixed-port: [unclosed-corrupt-yaml\n")
+		mgr.precompiledMu.Unlock()
 
-	preDryPID := mgr.GetCurrentProcPID()
-	failRes1, failErr1 := mgr.SwitchEngine(schema.EngineMihomo)
-	if failErr1 == nil || failRes1 == nil || failRes1.Success {
-		t.Fatalf("expected SwitchEngine with corrupt YAML to fail real mihomo -t dry-run, got err=%v res=%+v", failErr1, failRes1)
-	}
-	if !strings.Contains(failRes1.ErrorMessage, "dry-run") {
-		t.Fatalf("expected dry-run error message, got %q", failRes1.ErrorMessage)
-	}
-	if !failRes1.RolledBack || mgr.GetLifecycleState() != LifecycleRunning {
-		t.Fatalf("expected dry-run failure to rollback IR and stay running, got res=%+v state=%s", failRes1, mgr.GetLifecycleState())
-	}
-	if mgr.GetCurrentProcPID() != preDryPID {
-		t.Fatalf("expected active sing-box PID %d to survive dry-run rejection uninterrupted, got %d", preDryPID, mgr.GetCurrentProcPID())
-	}
-	if gotProfile := mgr.GetIR().Meta.ActiveProfile; gotProfile != "balanced" {
-		t.Fatalf("expected memory ConfigIR ActiveProfile restored to LKG 'balanced', got %q", gotProfile)
+		preDryPID := mgr.GetCurrentProcPID()
+		failRes1, failErr1 := mgr.SwitchEngine(schema.EngineMihomo)
+		if failErr1 == nil || failRes1 == nil || failRes1.Success {
+			t.Fatalf("expected SwitchEngine with corrupt YAML to fail real mihomo -t dry-run, got err=%v res=%+v", failErr1, failRes1)
+		}
+		if !strings.Contains(failRes1.ErrorMessage, "dry-run") {
+			t.Fatalf("expected dry-run error message, got %q", failRes1.ErrorMessage)
+		}
+		if !failRes1.RolledBack || mgr.GetLifecycleState() != LifecycleRunning {
+			t.Fatalf("expected dry-run failure to rollback IR and stay running, got res=%+v state=%s", failRes1, mgr.GetLifecycleState())
+		}
+		if mgr.GetCurrentProcPID() != preDryPID {
+			t.Fatalf("expected active sing-box PID %d to survive dry-run rejection uninterrupted, got %d", preDryPID, mgr.GetCurrentProcPID())
+		}
+		if gotProfile := mgr.GetIR().Meta.ActiveProfile; gotProfile != "balanced" {
+			t.Fatalf("expected memory ConfigIR ActiveProfile restored to LKG 'balanced', got %q", gotProfile)
+		}
 	}
 
-	// 3B. Fault Injection #2 (Runtime port collision / startup probe failure triggers process-level rollback to LKG core & IR)
+	// A conflicting control port must restore the last working IR in both modes.
 	blockerLn, err := net.Listen("tcp", "0.0.0.0:0")
 	if err != nil {
 		t.Fatalf("listen blocker: %v", err)
@@ -456,6 +549,9 @@ func TestPhase5_RealDualCoreFourRoundtripHotSwapAndLKGRollback(t *testing.T) {
 	}
 	if !failRes2.RolledBack {
 		t.Fatalf("expected process-level rollback to succeed (RolledBack=true), got res=%+v", failRes2)
+	}
+	if mbb && (activeSlot() != slot || mgr.GetCurrentProcPID() != prevPID) {
+		t.Fatal("failed dispatcher rebind displaced the running slot")
 	}
 	snap := mgr.GetLifecycleSnapshot()
 	if snap.State != LifecycleRunning || !containsLifecycleState(snap.RecentStates, LifecycleRollingBack) {

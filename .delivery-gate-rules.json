@@ -1,0 +1,23 @@
+{
+  "schema": "delivery-gate.variant-rules.v1",
+  "rules": [
+    {
+      "id": "CUBEX_CLASH_PROBE_SHARED_TRANSPORT",
+      "severity": "P1",
+      "extensions": [
+        ".go"
+      ],
+      "pattern": "\\b(?:httpCli|clashProbeClient)\\s*:=\\s*&http\\.Client\\{\\s*Timeout:\\s*2\\s*\\*\\s*time\\.Second\\s*,?\\s*\\}",
+      "message": "Clash switch probes can reuse a connection to a draining slot",
+      "fix_hint": "Probe the published endpoint using an independent transport with keep-alive disabled."
+    },
+    {
+      "id": "CUBEX_DNS_PAIR_SINGLE_BIND",
+      "severity": "P1",
+      "extensions": [".go"],
+      "pattern": "net\\.Listen\\(\\s*\"tcp\"\\s*,\\s*\\w*udp\\w*\\.LocalAddr\\(\\)\\.String\\(\\)\\s*\\)",
+      "message": "A UDP ephemeral port can already be in use by TCP",
+      "fix_hint": "Use listenDNSPair to bind both DNS protocols together."
+    }
+  ]
+}

@@ -125,24 +125,11 @@ func TestFrontDispatcherClashBindHost(t *testing.T) {
 	}
 }
 
-func reserveFreeTCPPort(t *testing.T) int {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen tcp: %v", err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-	return port
-}
-
 func TestEnsureFrontDispatcherWithErr_RebindFailureRestoresPreviousAndReturnsError(t *testing.T) {
 	t.Setenv("CUBEX_DISABLE_MBB", "")
 	t.Setenv("CUBEX_LOCAL_CONTROLLER_ONLY", "1")
 
-	dnsPort := reserveFreeTCPPort(t)
-	mixedPort := reserveFreeTCPPort(t)
-	clashPort := reserveFreeTCPPort(t)
+	dnsPort, mixedPort, clashPort := reserveDispatcherPorts(t)
 
 	ir := schema.NewDefaultIR()
 	ir.Network.AllowLAN = false

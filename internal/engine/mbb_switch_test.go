@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -99,6 +100,57 @@ func startMockTCPServer(t *testing.T, prefix byte) (string, func()) {
 		}
 	}()
 	return ln.Addr().String(), func() { _ = ln.Close() }
+}
+
+func TestDNSPairEphemeralPortCollision(t *testing.T) {
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	calls := 0
+	udp, tcp, err := listenDNSPair(addr, func(network, address string) (net.Listener, error) {
+		calls++
+		if calls == 1 {
+			return nil, &net.OpError{Op: "listen", Net: network, Err: syscall.EADDRINUSE}
+		}
+		return net.Listen(network, address)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	defer tcp.Close()
+	if calls < 2 || udp.LocalAddr().String() != tcp.Addr().String() {
+		t.Fatal("expected TCP and UDP on the same available port after collision")
+	}
+}
+
+func TestDNSPairRetryLimits(t *testing.T) {
+	for cause, want := range map[error]int{syscall.EADDRINUSE: 16, syscall.EACCES: 1} {
+		calls := 0
+		_, _, err := listenDNSPair(&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, func(string, string) (net.Listener, error) {
+			calls++
+			return nil, cause
+		})
+		if !errors.Is(err, cause) || calls != want {
+			t.Fatalf("cause=%v calls=%d want=%d err=%v", cause, calls, want, err)
+		}
+	}
+}
+
+func TestDNSPairRejectsFixedPortConflict(t *testing.T) {
+	dns, _, _ := reserveDispatcherPorts(t)
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: dns}
+	calls := 0
+	_, _, err := listenDNSPair(addr, func(string, string) (net.Listener, error) {
+		calls++
+		return nil, syscall.EADDRINUSE
+	})
+	if !errors.Is(err, syscall.EADDRINUSE) || calls != 1 {
+		t.Fatalf("fixed port: calls=%d err=%v", calls, err)
+	}
+	rebound, err := net.ListenUDP("udp", addr)
+	if err != nil {
+		t.Fatalf("failed bind leaked UDP socket: %v", err)
+	}
+	rebound.Close()
 }
 
 func TestFrontDispatcher_AtomicDNSSwitchAndLongLivedTCPDrain(t *testing.T) {

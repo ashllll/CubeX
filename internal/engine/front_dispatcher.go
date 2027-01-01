@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/zyeyefyass/CubeX/internal/netutil"
@@ -222,6 +223,25 @@ func (d *FrontDispatcher) limits() (maxTCP, maxUDP, udpQueue int, handshake, idl
 	return
 }
 
+func listenDNSPair(addr *net.UDPAddr, listenTCP func(string, string) (net.Listener, error)) (*net.UDPConn, net.Listener, error) {
+	// UDP port zero does not reserve the same port in the TCP namespace.
+	const maxAttempts = 16
+	for attempt := 1; ; attempt++ {
+		udp, err := net.ListenUDP("udp", addr)
+		if err != nil {
+			return nil, nil, err
+		}
+		tcp, err := listenTCP("tcp", udp.LocalAddr().String())
+		if err == nil {
+			return udp, tcp, nil
+		}
+		_ = udp.Close()
+		if addr.Port != 0 || !errors.Is(err, syscall.EADDRINUSE) || attempt >= maxAttempts {
+			return nil, nil, err
+		}
+	}
+}
+
 // StartWithAddrs 绑定指定的外部监听地址（生产为 :53 / :7890 / :9090，单测可使用 127.0.0.1:0）
 func (d *FrontDispatcher) StartWithAddrs(dnsAddr, mixedAddr, clashAddr string) error {
 	d.mu.Lock()
@@ -255,14 +275,8 @@ func (d *FrontDispatcher) StartWithAddrs(dnsAddr, mixedAddr, clashAddr string) e
 			d.mu.Unlock()
 			return err
 		}
-		udpConn, err = net.ListenUDP("udp", uAddr)
+		udpConn, dnsTCP, err = listenDNSPair(uAddr, net.Listen)
 		if err != nil {
-			d.mu.Unlock()
-			return err
-		}
-		dnsTCP, err = net.Listen("tcp", udpConn.LocalAddr().String())
-		if err != nil {
-			cleanup()
 			d.mu.Unlock()
 			return err
 		}
