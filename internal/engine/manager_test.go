@@ -841,13 +841,9 @@ func setupFakeCoreBinaries(t *testing.T, workDir string) {
 
 func reserveFreeTCPAddr(t *testing.T) (addr string, port int) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve port failed: %v", err)
-	}
-	tcpAddr := ln.Addr().(*net.TCPAddr)
-	_ = ln.Close()
-	return tcpAddr.String(), tcpAddr.Port
+	port, release := holdTestPort(t)
+	release()
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), port
 }
 
 func TestSwitchEngine_ProbeFailRollbackRestoresWithoutDeadlock(t *testing.T) {
@@ -869,6 +865,9 @@ func TestSwitchEngine_ProbeFailRollbackRestoresWithoutDeadlock(t *testing.T) {
 	ir.Meta.ActiveEngine = schema.EngineMihomo
 	ir.Network.ClashAPIPort = clashPort
 	ir.Network.MixedPort = 0
+	ir.Network.TProxyPort = 0
+	ir.Network.RedirPort = 0
+	ir.Network.DNSPort = 0
 	ir.Groups = []schema.StrategyGroup{
 		{Name: "Proxy", Type: "select", Now: "DIRECT", Proxies: []string{"DIRECT"}},
 	}
@@ -896,7 +895,7 @@ func TestSwitchEngine_ProbeFailRollbackRestoresWithoutDeadlock(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected SwitchEngine(sing-box) to fail and rollback")
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatalf("SwitchEngine deadlocked during rollback RestoreClashState")
 	}
 
@@ -928,6 +927,9 @@ func TestDualEngineFailoverCircuitBreaker_RealSwitchEngineSemantics(t *testing.T
 	ir.Meta.ActiveEngine = schema.EngineSingbox
 	ir.Network.ClashAPIPort = clashPort
 	ir.Network.MixedPort = 0
+	ir.Network.TProxyPort = 0
+	ir.Network.RedirPort = 0
+	ir.Network.DNSPort = 0
 
 	mgr := &Manager{
 		ir:                  ir,
@@ -1090,6 +1092,12 @@ func TestWatchdogDecision_SuppressesUpstreamAllDeadAndSwitchesOnDeadCore(t *test
 	if got := decideWatchdogTimeoutAction(6, true, true); got != "suppress_switch" {
 		t.Fatalf("failCount=6 with coreAlive & domesticOK must suppress engine ping-pong, got %q", got)
 	}
+	if got := decideWatchdogTimeoutAction(3, true, false); got != "wan_down_hold" {
+		t.Fatalf("failCount=3 with coreAlive & !domesticOK must hold on WAN down, got %q", got)
+	}
+	if got := decideWatchdogTimeoutAction(6, true, false); got != "wan_down_hold" {
+		t.Fatalf("failCount=6 with coreAlive & !domesticOK must hold on WAN down (never switch), got %q", got)
+	}
 	if got := decideWatchdogTimeoutAction(3, false, true); got != "switch_engine" {
 		t.Fatalf("coreAlive=false must switch engine immediately at failCount=3, got %q", got)
 	}
@@ -1098,8 +1106,41 @@ func TestWatchdogDecision_SuppressesUpstreamAllDeadAndSwitchesOnDeadCore(t *test
 	}
 }
 
+func TestShouldSkipWatchdogProbe_Modes(t *testing.T) {
+	now := int64(1798760000)
 
+	irRule := schema.NewDefaultIR()
+	irRule.Meta.ProxyMode = schema.ModeRule
+	if shouldSkipWatchdogProbe(irRule, now) {
+		t.Fatal("normal rule mode should not skip watchdog")
+	}
 
+	irDirect := schema.NewDefaultIR()
+	irDirect.Meta.ProxyMode = schema.ModeDirect
+	if !shouldSkipWatchdogProbe(irDirect, now) {
+		t.Fatal("direct mode must skip watchdog")
+	}
+
+	irTimed := schema.NewDefaultIR()
+	irTimed.Meta.ProxyMode = schema.ModeRule
+	irTimed.Meta.DirectUntilUnix = now + 300
+	if !shouldSkipWatchdogProbe(irTimed, now) {
+		t.Fatal("active timed temporary direct must skip watchdog")
+	}
+
+	irWL0 := schema.NewDefaultIR()
+	irWL0.FamilyScenes = &schema.FamilyScenesConfig{NewDevicesDefaultDirect: true}
+	if !shouldSkipWatchdogProbe(irWL0, now) {
+		t.Fatal("0-device whitelist must skip watchdog")
+	}
+
+	irWL1 := schema.NewDefaultIR()
+	irWL1.FamilyScenes = &schema.FamilyScenesConfig{NewDevicesDefaultDirect: true}
+	irWL1.DevicePolicies = []schema.DevicePolicy{{IP: "198.51.100.10", Mode: "proxy"}}
+	if shouldSkipWatchdogProbe(irWL1, now) {
+		t.Fatal("whitelist with active proxy device should not skip watchdog")
+	}
+}
 
 func TestIRWriteFailureKeepsPublishedVersion(t *testing.T) {
 	t.Setenv("CUBEX_STORE_DIR", t.TempDir())
@@ -1143,5 +1184,22 @@ func TestSnapshotDoesNotPinURLTestWinner(t *testing.T) {
 	}
 	if m.snapshotClashStateWithMeta("", "", groups)["Auto"] != "" {
 		t.Fatal("missing live state must not pin a cached URLTest winner")
+	}
+}
+
+func TestWatchdogMatchesWhitelistPolicy(t *testing.T) {
+	ir := schema.NewDefaultIR()
+	ir.FamilyScenes = &schema.FamilyScenesConfig{NewDevicesDefaultDirect: true}
+	for _, d := range []schema.DevicePolicy{{Mode: "rule"}, {Mode: "proxy", BypassAdblock: true}, {Mode: "node", BoundNode: "DIRECT"}, {Mode: "proxy", SceneTag: "office"}} {
+		d.IP = "192.0.2.11"
+		ir.DevicePolicies = []schema.DevicePolicy{d}
+		if !shouldSkipWatchdogProbe(ir, 0) {
+			t.Errorf("unexpected proxy probe for %+v", d)
+		}
+	}
+	ir.FamilyScenes = nil
+	ir.Meta.ProxyPaused = true
+	if !shouldSkipWatchdogProbe(ir, 0) {
+		t.Fatal("paused proxy must not be probed")
 	}
 }

@@ -8,7 +8,7 @@
           <span>宿主共生与系统运维</span>
         </h2>
         <p class="text-xs cbx-text-sub tracking-normal font-medium">
-          自动识别 RouterOS / 爱快 iKuai / OpenWrt / 飞牛 / PVE / Linux 底座 · 策略路由与防火墙自愈 · 四维在线无缝热更
+          自动识别 RouterOS / 爱快 / OpenWrt / 飞牛 / PVE · 策略回指自愈与在线热更
         </p>
       </div>
     </div>
@@ -33,7 +33,7 @@
                 </span>
               </div>
               <p class="text-xs cbx-text-sub mt-0.5 font-medium">
-                {{ app.routerHW.model ? `${app.routerHW.model} · 固件 ${app.routerHW.version || 'v7.x'}` : 'RouterOS / 爱快 iKuai / OpenWrt / 飞牛 fnOS 原生共生' }} · 硬件底层毫秒透视 · 0秒逃生不伤主网
+                {{ app.routerHW.model ? `${app.routerHW.model} · 固件 ${app.routerHW.version || 'v7.x'}` : '三大主路由与飞牛容器原生共生 · 0 秒逃生' }}
               </p>
             </div>
           </div>
@@ -124,7 +124,7 @@
               </span>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
-              <span class="text-[11px] cbx-text-muted font-mono font-medium">可选配置 · 不填凭据即为纯旁路由独立运行，绝不改动主路由 · 仅存本地</span>
+              <span class="text-[11px] cbx-text-muted font-mono font-medium">不填凭据即为纯旁路由独立运行 · 仅存本地</span>
               <button
                 v-if="hasSavedHostCredentials"
                 type="button"
@@ -146,6 +146,7 @@
               <span class="cbx-text-sub">账号: {{ app.hostConfig.user || 'admin' }}</span>
               <span class="text-[11px] px-2 py-0.5 rounded-md cbx-badge-ok font-bold">✓ 密码已加密脱敏保存</span>
               <span v-if="app.hostConfig.preserve_host_dhcp" class="text-[11px] px-2 py-0.5 rounded-md cbx-badge-warn border font-bold">跳过修改主路由 DHCP</span>
+              <span v-if="app.hostConfig.route_telegram_cidrs !== false" class="text-[11px] px-2 py-0.5 rounded-md cbx-badge-info border font-bold">协同 Telegram 裸 IP 回指</span>
             </div>
             <button type="button" @click="hostCredsExpanded = true"
               class="px-3 py-1 rounded-lg cbx-btn-ghost text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0">
@@ -191,32 +192,56 @@
           </div>
 
           <!-- PreserveHostDHCP：跳过修改主路由 DHCP -->
-          <label for="preserve-host-dhcp-toggle"
-            class="p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer select-none transition"
-            style="border-color: var(--cbx-border-soft); background: var(--cbx-surface-card);">
-            <input id="preserve-host-dhcp-toggle" type="checkbox" v-model="app.hostConfig.preserve_host_dhcp"
-              class="mt-0.5 rounded accent-cyan-500 cursor-pointer shrink-0" />
-            <div class="min-w-0 space-y-0.5">
-              <div class="text-xs font-bold cbx-text-main">
-                跳过修改主路由 DHCP（仅注入 198.18.0.0/15 回指与防泄露）
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <label for="preserve-host-dhcp-toggle"
+              class="p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer select-none transition"
+              style="border-color: var(--cbx-border-soft); background: var(--cbx-surface-card);">
+              <input id="preserve-host-dhcp-toggle" type="checkbox" v-model="app.hostConfig.preserve_host_dhcp"
+                class="mt-0.5 rounded accent-cyan-500 cursor-pointer shrink-0" />
+              <div class="min-w-0 space-y-0.5">
+                <div class="text-xs font-bold cbx-text-main">
+                  跳过修改主路由 DHCP（仅注入 198.18.0.0/15 回指与防泄露）
+                </div>
+                <div class="text-[11px] cbx-text-muted leading-relaxed">
+                  不改主路由 DHCP Option 6 与 DNS，分流终端请手动将 DNS 指向本机。
+                </div>
               </div>
-              <div class="text-[11px] cbx-text-muted leading-relaxed">
-                适合主路由已由 AdGuard Home / 上游 DNS 或特定终端自管理场景：联动与撤回均不触碰主路由 DHCP Option 6 与 DNS，分流终端请手动将 DNS 指向本机。
+            </label>
+
+            <!-- RouteTelegramCIDRs：同步下发 Telegram 裸 IP 段回指 -->
+            <label for="route-telegram-cidrs-toggle"
+              class="p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer select-none transition"
+              style="border-color: var(--cbx-border-soft); background: var(--cbx-surface-card);">
+              <input id="route-telegram-cidrs-toggle" type="checkbox" v-model="app.hostConfig.route_telegram_cidrs"
+                class="mt-0.5 rounded accent-cyan-500 cursor-pointer shrink-0" />
+              <div class="min-w-0 space-y-1">
+                <div class="text-xs font-bold cbx-text-main">
+                  同步下发 Telegram 官方裸 IP 段回指路由（默认开启）
+                </div>
+                <div class="text-[11px] cbx-text-muted leading-relaxed">
+                  解决 TG 原生客户端直连官方裸 IP 转圈问题；OpenWrt 同步放行 fw4。
+                </div>
+                <details class="text-[11px] cbx-text-sub" @click.stop>
+                  <summary class="cursor-pointer font-semibold select-none">转圈排查提示</summary>
+                  <div class="mt-1 leading-relaxed">① 检查 9 段 IPv4 回指是否生效；② 关闭终端 IPv6 DNS 绕行；③ 临时直指 Mixed :7890 自测。</div>
+                </details>
               </div>
-            </div>
-          </label>
+            </label>
+          </div>
 
           <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
             <p v-if="app.hostConfig.password === '******'" class="text-[11px] font-bold font-mono" style="color: var(--cbx-ok-fg);">
-              ✓ 密码已加密脱敏保存（不修改将沿用已存凭据）
+              ✓ 凭据已脱敏保存（留空备用 DNS · 纯旁路由默认开放 Mixed :7890）
             </p>
             <p v-else-if="app.hostConfig.platform_type === 'generic_router'" class="text-[11px] cbx-text-muted leading-relaxed">
-              通用硬路由 SSH 模式仅写入 / 撤回 198.18.0.0/15 静态回指与 UCI 路由项，绝不修改 dnsmasq、防火墙或重启无线；DHCP 首选 DNS 仍需在路由器管理页手动指向本机。
-              <a href="/deploy?platform=generic" class="underline font-semibold ml-1 whitespace-nowrap" style="color: var(--cbx-accent-fg);">查看硬路由 2 步引导 ↗</a>
+              SSH 模式仅注入/撤回 198.18.0.0/15 回指；备用 DNS 留空，DHCP 首选 DNS 手动指本机。
+              <a href="/deploy?platform=generic" class="underline font-semibold ml-1 whitespace-nowrap" style="color: var(--cbx-accent-fg);">硬路由引导 ↗</a>
             </p>
             <p v-else class="text-[11px] cbx-text-muted leading-relaxed">
-              <strong class="cbx-text-main">未填写主路由凭据时，CubeX 仅以纯旁路由独立运行，绝不触碰或修改主路由任何配置。</strong>如需全自动写入 198.18.0.0/15 回指与逃生，可在此填写 RouterOS / 爱快 / OpenWrt / SSH 硬路由凭据；也可选择手工 2 步配置。
-              <a href="/deploy?platform=generic" class="underline font-semibold ml-1 whitespace-nowrap" style="color: var(--cbx-accent-fg);">查看硬路由 2 步引导 ↗</a>
+              <strong class="cbx-text-main">未填凭据即纯旁路由独立运行（Mixed :7890）</strong>，推荐备用 DNS 留空。
+              <button type="button" @click="app.showGuideModal = true" class="underline font-semibold ml-1.5 cursor-pointer whitespace-nowrap" style="color: var(--cbx-accent-fg);">
+                纯旁路手动抄作业卡 →
+              </button>
             </p>
             <div class="flex items-center gap-2 flex-wrap shrink-0">
               <button type="button" @click="app.openHostPreviewModal" :disabled="app.hostPreviewModal.loading"
@@ -352,7 +377,7 @@
               </span>
             </h3>
             <p class="text-xs cbx-text-sub mt-1 font-medium">
-              支持 CubeX 主控守护进程、Mihomo / sing-box 双内核、217heidai 规则库及宿主共生固件的一键云端版本核对与在线无缝平滑热更
+              双核、规则库与宿主联动版本巡检热更
             </p>
           </div>
 
@@ -811,6 +836,147 @@
         </fieldset>
       </form>
 
+      <!-- 五段式极简体检摘要（原生 details 默认折叠，按需触发，零主动测速流量） -->
+      <details class="cbx-card overflow-hidden group" @toggle="(e) => { if (e.target.open && !app.doctorReport) app.fetchDoctorSummary() }">
+        <summary class="px-4 sm:px-5 py-3.5 cursor-pointer select-none flex flex-wrap items-center justify-between gap-2 list-none">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <CbxIcon name="activity" :size="16" class="shrink-0 cbx-text-sub" />
+            <span class="text-sm font-extrabold cbx-text-main tracking-wide">五段式环境体检摘要</span>
+            <span v-if="app.doctorReport?.summary_stages?.length"
+              class="text-[11px] px-2 py-0.5 rounded-full border font-bold tabular-nums"
+              :class="app.doctorReport.summary_stages.every(s => s.passed) ? 'cbx-badge-ok' : 'cbx-badge-warn'">
+              {{ app.doctorReport.summary_stages.filter(s => s.passed).length }}/{{ app.doctorReport.summary_stages.length }} 通过
+            </span>
+            <span v-else class="text-[11px] cbx-text-muted">展开按需检查（不触发测速流量）</span>
+          </div>
+          <span class="text-[11px] font-semibold cbx-text-muted group-open:hidden whitespace-nowrap">点击展开 ▾</span>
+          <span class="text-[11px] font-semibold cbx-text-muted hidden group-open:inline whitespace-nowrap">收起 ▴</span>
+        </summary>
+        <div class="px-4 sm:px-5 pb-4 pt-2 border-t space-y-3" style="border-color: var(--cbx-border-soft);">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-[11px] cbx-text-muted">顺序核查：主路由网关可达 → 本地 53 端口 → 双核存活 → DNS 零污染 → 出口延迟与缓存吞吐</span>
+            <div class="flex items-center gap-2 shrink-0 flex-wrap">
+              <button type="button" @click="app.fetchDoctorSummary()" :disabled="app.loadingDoctorSummary"
+                class="px-3 py-1.5 rounded-lg cbx-btn-ghost text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap">
+                <CbxIcon name="refresh" :size="12" :class="{ 'animate-spin': app.loadingDoctorSummary }" />
+                <span>{{ app.loadingDoctorSummary ? '体检中...' : '刷新五段体检' }}</span>
+              </button>
+              <button type="button" @click="app.copyDoctorCard()" :disabled="app.copyingDoctorCard"
+                class="px-3 py-1.5 rounded-lg cbx-btn-ghost text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap">
+                <CbxIcon name="clipboard" :size="12" />
+                <span>{{ app.copyingDoctorCard ? '生成中...' : '复制脱敏报告' }}</span>
+              </button>
+              <button type="button" data-testid="download-privacy-bundle-btn" @click="app.downloadPrivacyBundle()" :disabled="app.downloadingPrivacyBundle"
+                class="px-3 py-1.5 rounded-lg cbx-btn-primary text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap">
+                <CbxIcon name="download" :size="12" />
+                <span>{{ app.downloadingPrivacyBundle ? '导出中...' : '导出零隐私诊断包' }}</span>
+              </button>
+            </div>
+          </div>
+          <p class="text-[11px] cbx-text-muted leading-relaxed">
+            隐私声明：诊断包仅包含版本、运行计数、内存与经二次洗刷的摘要日志，彻底剔除订阅地址、密码、UUID、私钥、Webhook、MAC、设备名与所有 IP（不可用于恢复配置，上限 512 KiB）。
+          </p>
+          <ol v-if="app.doctorReport?.summary_stages?.length" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+            <li v-for="st in app.doctorReport.summary_stages" :key="st.id"
+              class="p-2.5 rounded-xl border min-w-0 space-y-1"
+              style="border-color: var(--cbx-border-soft); background: var(--cbx-surface-card);">
+              <div class="flex items-center justify-between gap-1.5">
+                <span class="text-[11px] font-bold cbx-text-main truncate">{{ st.stage }}. {{ st.title }}</span>
+                <span class="text-[11px] px-1.5 py-0.5 rounded-md border font-bold shrink-0 tabular-nums"
+                  :class="st.passed ? 'cbx-badge-ok' : 'cbx-badge-warn'">
+                  {{ st.passed ? 'OK' : 'WARN' }}
+                </span>
+              </div>
+              <p class="text-[11px] cbx-text-muted leading-relaxed break-words tabular-nums">{{ st.summary }}</p>
+            </li>
+          </ol>
+          <p v-else-if="app.loadingDoctorSummary" class="text-xs cbx-text-muted py-2">正在执行轻量五段式环境体检（短超时，不消耗代理测速流量）...</p>
+          <p v-else class="text-xs cbx-text-muted py-2">暂无体检结果，点击「刷新五段体检」即可快速检查。</p>
+        </div>
+      </details>
+
+      <!-- 引导磁盘占用诊断与白名单安全瘦身卡片 -->
+      <section class="p-4 sm:p-5 cbx-card space-y-3" aria-label="引导磁盘占用与安全瘦身">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-10 h-10 cbx-sub-card flex items-center justify-center shrink-0 cbx-text-sub">
+              <CbxIcon name="archive" :size="20" />
+            </div>
+            <div class="min-w-0">
+              <h4 class="text-sm sm:text-base font-extrabold cbx-text-main tracking-wide flex items-center gap-2 flex-wrap">
+                <span>引导磁盘空间审计与安全瘦身</span>
+                <span v-if="app.storageReport?.low_disk_warning || (app.storageReport?.used_percent >= 85)"
+                  class="text-[11px] px-2 py-0.5 rounded-full cbx-badge-danger border font-bold tabular-nums">
+                  空间紧张 ({{ Math.round(app.storageReport?.used_percent || 0) }}%)
+                </span>
+                <span v-else-if="app.storageReport"
+                  class="text-[11px] px-2 py-0.5 rounded-full cbx-badge-ok border font-bold tabular-nums">
+                  可用 {{ Math.round(app.storageReport?.avail_mb || 0) }} MiB
+                </span>
+              </h4>
+              <p class="text-[11px] cbx-text-sub font-mono tabular-nums mt-0.5">
+                仅清理超额旧备份、残余安装包、APK 缓存并原地截断大日志，绝不删除运行数据库与 WAL 事务日志
+              </p>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2 shrink-0 flex-wrap">
+            <button type="button" @click="app.fetchStorageReport()" :disabled="app.storageLoading"
+              class="px-3 py-1.5 rounded-lg cbx-btn-ghost text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap">
+              <CbxIcon name="refresh" :size="13" :class="{ 'animate-spin': app.storageLoading }" />
+              <span>刷新占用</span>
+            </button>
+            <button type="button" @click="app.cleanSafeStorage()" :disabled="app.cleaningStorage"
+              class="px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              :class="(app.storageReport?.low_disk_warning || (app.storageReport?.used_percent >= 85)) ? 'cbx-btn-primary' : 'cbx-btn-ghost'">
+              <CbxIcon v-if="app.cleaningStorage" name="refresh" :size="13" class="animate-spin" />
+              <CbxIcon v-else name="wrench" :size="13" />
+              <span>{{ app.cleaningStorage ? '正在安全瘦身...' : '一键安全瘦身' }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div v-if="app.storageReport" class="space-y-2.5">
+          <div class="flex items-center justify-between text-xs font-mono tabular-nums">
+            <span class="cbx-text-sub">
+              磁盘已用 <strong class="cbx-text-main">{{ (app.storageReport.used_percent || 0).toFixed(1) }}%</strong>
+              (总量 {{ app.storageReport.total_mb || 0 }} MiB / 剩余 {{ app.storageReport.avail_mb || 0 }} MiB)
+            </span>
+            <span class="cbx-text-main font-bold">
+              安全可回收约 {{ ((app.storageReport.reclaimable_bytes || 0) / (1024 * 1024)).toFixed(2) }} MiB
+            </span>
+          </div>
+          <progress
+            class="cbx-disk-progress w-full h-2.5 block"
+            max="100"
+            :value="Math.min(100, Math.max(0, Number(app.storageReport.used_percent || 0)))"
+            :style="{ '--cbx-progress-fill': (app.storageReport.used_percent >= 85 || app.storageReport.low_disk_warning) ? '#ef4444' : 'var(--cubex-primary, #0284c7)' }"
+            aria-label="引导磁盘已用空间百分比"
+          ></progress>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono tabular-nums">
+            <div class="p-2 rounded-lg cbx-sub-card">
+              <div class="cbx-text-muted">日志文件</div>
+              <div class="cbx-text-main font-bold mt-0.5">{{ ((app.storageReport.logs_bytes || 0) / (1024 * 1024)).toFixed(2) }} MiB</div>
+            </div>
+            <div class="p-2 rounded-lg cbx-sub-card">
+              <div class="cbx-text-muted">过期配置备份</div>
+              <div class="cbx-text-main font-bold mt-0.5">{{ ((app.storageReport.old_backups_bytes || 0) / (1024 * 1024)).toFixed(2) }} MiB</div>
+            </div>
+            <div class="p-2 rounded-lg cbx-sub-card">
+              <div class="cbx-text-muted">旧版内核/升级包/APK 缓存</div>
+              <div class="cbx-text-main font-bold mt-0.5">{{ (((app.storageReport.stale_core_bytes || 0) + (app.storageReport.archive_cache_bytes || 0) + (app.storageReport.apk_cache_bytes || 0)) / (1024 * 1024)).toFixed(2) }} MiB</div>
+            </div>
+            <div class="p-2 rounded-lg cbx-sub-card">
+              <div class="cbx-text-muted">临时文件</div>
+              <div class="cbx-text-main font-bold mt-0.5">{{ ((app.storageReport.tmp_files_bytes || 0) / (1024 * 1024)).toFixed(2) }} MiB</div>
+            </div>
+          </div>
+          <div role="status" aria-live="polite" v-if="app.storageLastResult" class="text-xs cbx-badge-ok border rounded-lg px-3 py-2 font-mono tabular-nums">
+            {{ app.storageLastResult }}
+          </div>
+        </div>
+      </section>
+
       <!-- 第二层：日常运维与安全（等高双栏 Bento，零底栏红字重置区） -->
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch pt-2">
         <!-- 左栏：配置备份与维保 -->
@@ -822,32 +988,39 @@
                   <CbxIcon name="archive" :size="20" />
                 </div>
                 <div class="min-w-0">
-                  <h4 class="text-sm sm:text-base font-extrabold cbx-text-main tracking-wide">配置备份与维保</h4>
-                  <span class="text-[11px] font-mono font-medium cbx-text-sub">脱敏配置迁移包 (.tar.gz) · 秒级恢复</span>
+                  <h4 class="text-sm sm:text-base font-extrabold cbx-text-main tracking-wide">配置备份与跨架构迁移</h4>
+                  <span class="text-[11px] font-mono font-medium cbx-text-sub">AES-256-GCM 加密换机 (.cubex-backup.json)</span>
                 </div>
               </div>
               <span class="cbx-dot-badge font-mono shrink-0">
-                轻量迁移包
+                双模恢复
               </span>
             </div>
-            <p class="text-xs cbx-text-sub mt-3.5 leading-relaxed">
-              一键导出包含订阅、规则、覆写、DNS 重写与基础设置的脱敏配置压缩包（<code class="font-mono">.tar.gz</code>，不含运行日志与数据库），支持跨设备导入恢复并自动重新编排。
+            <p class="text-xs cbx-text-sub mt-3 leading-relaxed">
+              支持全量加密换机（无损保留订阅与节点密钥）与无口令脱敏分享，导入失败自动回滚。
             </p>
           </div>
 
           <div class="space-y-3 pt-2">
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button @click="app.exportBackup" :disabled="app.exportingBackup" class="h-11 rounded-xl cbx-btn-ghost text-xs sm:text-[13px] font-semibold transition flex items-center justify-center gap-2 active:scale-95 cursor-pointer select-none disabled:opacity-50">
-                <CbxIcon v-if="app.exportingBackup" name="refresh" :size="15" class="animate-spin" />
-                <CbxIcon v-else name="download" :size="15" />
-                <span>{{ app.exportingBackup ? '打包导出中...' : '导出备份 (.tar.gz)' }}</span>
+              <button
+                type="button"
+                data-testid="system-backup-v2-export-btn"
+                @click="app.openBackupMigrationModal('export')"
+                class="h-11 rounded-xl cbx-btn-primary text-xs sm:text-[13px] font-bold transition flex items-center justify-center gap-2 active:scale-95 cursor-pointer select-none"
+              >
+                <CbxIcon name="lock" :size="15" />
+                <span>加密换机导出 (.json)</span>
               </button>
-              <label class="h-11 rounded-xl cbx-btn-ghost text-xs sm:text-[13px] font-semibold transition flex items-center justify-center gap-2 active:scale-95 cursor-pointer text-center select-none" :class="app.importingBackup ? 'opacity-60 pointer-events-none' : ''">
-                <CbxIcon v-if="app.importingBackup" name="refresh" :size="15" class="animate-spin" />
-                <CbxIcon v-else name="upload" :size="15" />
-                <span>{{ app.importingBackup ? '导入恢复中...' : '导入恢复 (.tar.gz)' }}</span>
-                <input type="file" accept=".tar.gz,.tgz,application/gzip,application/x-gzip" @change="app.importBackup" class="hidden" />
-              </label>
+              <button
+                type="button"
+                data-testid="system-backup-v2-import-btn"
+                @click="app.openBackupMigrationModal('import')"
+                class="h-11 rounded-xl cbx-btn-ghost text-xs sm:text-[13px] font-semibold transition flex items-center justify-center gap-2 active:scale-95 cursor-pointer select-none"
+              >
+                <CbxIcon name="upload" :size="15" />
+                <span>导入还原 (.json)</span>
+              </button>
               <button @click="app.triggerHotRestart" :disabled="app.isHotRestarting" class="h-11 rounded-xl cbx-btn-ghost text-xs sm:text-[13px] font-semibold transition flex items-center justify-center gap-2 active:scale-95 cursor-pointer disabled:opacity-50 select-none" title="平滑热重载双核代理引擎">
                 <CbxIcon v-if="app.isHotRestarting" name="refresh" :size="15" class="animate-spin" />
                 <CbxIcon v-else name="bolt" :size="15" />
@@ -858,6 +1031,24 @@
                 <span>整机重启</span>
               </button>
             </div>
+            <details class="text-xs cbx-text-sub pt-1">
+              <summary class="cursor-pointer select-none text-[11px] cbx-text-muted hover:cbx-text-main inline-flex items-center gap-1">
+                兼容旧版脱敏归档 (.tar.gz)
+              </summary>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-2">
+                <button @click="app.exportBackup" :disabled="app.exportingBackup" class="h-9 rounded-lg cbx-btn-ghost text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50">
+                  <CbxIcon v-if="app.exportingBackup" name="refresh" :size="14" class="animate-spin" />
+                  <CbxIcon v-else name="download" :size="14" />
+                  <span>{{ app.exportingBackup ? '打包中...' : '导出 .tar.gz' }}</span>
+                </button>
+                <label class="h-9 rounded-lg cbx-btn-ghost text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer" :class="app.importingBackup ? 'opacity-60 pointer-events-none' : ''">
+                  <CbxIcon v-if="app.importingBackup" name="refresh" :size="14" class="animate-spin" />
+                  <CbxIcon v-else name="upload" :size="14" />
+                  <span>{{ app.importingBackup ? '导入中...' : '恢复 .tar.gz' }}</span>
+                  <input type="file" accept=".tar.gz,.tgz,application/gzip,application/x-gzip" @change="app.importBackup" class="hidden" />
+                </label>
+              </div>
+            </details>
           </div>
         </div>
 
@@ -959,15 +1150,343 @@
           </div>
         </div>
       </div>
+      <!-- 第三层：极简通用 Webhook 告警（纯标准 HTTP POST JSON，零外部 IM 依赖） -->
+      <section data-testid="webhook-settings-card" class="p-5 sm:p-6 cbx-card space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-10 h-10 cbx-sub-card flex items-center justify-center shrink-0 cbx-text-sub">
+              <CbxIcon name="bell" :size="20" />
+            </div>
+            <div class="min-w-0">
+              <h4 id="webhook-card-heading" class="text-sm sm:text-base font-extrabold cbx-text-main tracking-wide">通用 Webhook 告警通知</h4>
+              <span class="text-[11px] cbx-text-sub">纯标准 HTTP POST JSON · 支持可选 HMAC-SHA256 签名 · 异步非阻塞派发</span>
+            </div>
+          </div>
+          <span class="cbx-dot-badge font-mono shrink-0">
+            <span class="cbx-dot" :style="{ background: webhookForm.enabled ? 'var(--cbx-ok-fg)' : 'var(--cbx-text-muted)' }"></span>
+            <span>{{ webhookForm.enabled ? '已启用' : '未启用' }}</span>
+          </span>
+        </div>
+
+        <form aria-labelledby="webhook-card-heading" class="space-y-3.5" @submit.prevent="saveWebhookConfig">
+          <div class="flex items-center gap-2.5">
+            <input
+              id="webhook-enabled"
+              v-model="webhookForm.enabled"
+              type="checkbox"
+              class="w-4 h-4 accent-sky-400 cursor-pointer"
+            />
+            <label for="webhook-enabled" class="text-xs font-bold cbx-text-main cursor-pointer">
+              启用通用 Webhook 事件推送
+            </label>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div class="md:col-span-2 space-y-1">
+              <label for="webhook-url" class="block text-[11px] font-semibold cbx-text-sub">
+                目标 URL（仅支持 http:// 或 https://）
+              </label>
+              <input
+                id="webhook-url"
+                v-model="webhookForm.url"
+                type="url"
+                name="webhook_url"
+                autocomplete="off"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                placeholder="https://example.com/hook 或 http://内网接收器:8080/alert"
+                aria-describedby="webhook-url-hint"
+                :aria-invalid="webhookUrlError ? 'true' : 'false'"
+                @blur="validateWebhookUrlField"
+                @input="webhookUrlError = ''"
+                class="w-full h-10 px-3 rounded-lg border text-xs font-mono cbx-text-main cbx-webhook-input"
+              />
+              <p id="webhook-url-hint" class="text-[11px]" :style="{ color: webhookUrlError ? 'var(--cbx-danger-fg)' : 'var(--cbx-text-muted)' }">
+                {{ webhookUrlError || '允许局域网私有接收地址；自动拦截云元数据 (169.254.0.0/16)、0.0.0.0 与重定向跳转。' }}
+              </p>
+            </div>
+
+            <div class="space-y-1">
+              <label for="webhook-cooldown" class="block text-[11px] font-semibold cbx-text-sub">
+                同类事件冷却（分钟）
+              </label>
+              <input
+                id="webhook-cooldown"
+                v-model="webhookForm.cooldown_minutes"
+                type="text"
+                inputmode="numeric"
+                pattern="[0-9]*"
+                name="webhook_cooldown"
+                aria-describedby="webhook-cooldown-hint"
+                class="w-full h-10 px-3 rounded-lg border text-xs font-mono tabular-nums cbx-text-main cbx-webhook-input"
+              />
+              <p id="webhook-cooldown-hint" class="text-[11px] cbx-text-muted">默认 15 分钟防抖（1–1440）</p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+            <div class="space-y-1">
+              <label for="webhook-secret" class="block text-[11px] font-semibold cbx-text-sub">
+                HMAC-SHA256 签名密钥（可选，留空保持原值）
+              </label>
+              <input
+                id="webhook-secret"
+                v-model="webhookForm.secret"
+                type="password"
+                name="webhook_secret"
+                autocomplete="new-password"
+                autocorrect="off"
+                autocapitalize="none"
+                spellcheck="false"
+                :placeholder="webhookHasSecret ? '已保存密钥（留空或保持 ****** 不修改）' : '未设置密钥（不附带签名头）'"
+                class="w-full h-10 px-3 rounded-lg border text-xs font-mono cbx-text-main cbx-webhook-input"
+              />
+              <div v-if="webhookHasSecret" class="flex items-center gap-2 pt-0.5">
+                <input
+                  id="webhook-clear-secret"
+                  v-model="webhookForm.clear_secret"
+                  type="checkbox"
+                  class="w-3.5 h-3.5 accent-sky-400 cursor-pointer"
+                />
+                <label for="webhook-clear-secret" class="text-[11px] cbx-text-muted cursor-pointer">保存时清空已存签名密钥</label>
+              </div>
+            </div>
+
+            <fieldset class="space-y-1.5">
+              <legend class="text-[11px] font-semibold cbx-text-sub mb-1">订阅告警事件</legend>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] cbx-text-main">
+                <label class="inline-flex items-center gap-2 cursor-pointer">
+                  <input v-model="webhookForm.events.sub_update_failed" type="checkbox" class="w-3.5 h-3.5 accent-sky-400" />
+                  <span>订阅连续更新失败</span>
+                </label>
+                <label class="inline-flex items-center gap-2 cursor-pointer">
+                  <input v-model="webhookForm.events.region_failover" type="checkbox" class="w-3.5 h-3.5 accent-sky-400" />
+                  <span>地区全灭跨区逃生</span>
+                </label>
+                <label class="inline-flex items-center gap-2 cursor-pointer">
+                  <input v-model="webhookForm.events.disk_cleanup" type="checkbox" class="w-3.5 h-3.5 accent-sky-400" />
+                  <span>低盘自动瘦身</span>
+                </label>
+                <label class="inline-flex items-center gap-2 cursor-pointer">
+                  <input v-model="webhookForm.events.core_crash_recovered" type="checkbox" class="w-3.5 h-3.5 accent-sky-400" />
+                  <span>双核崩溃自愈</span>
+                </label>
+              </div>
+            </fieldset>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2.5 pt-1">
+            <button
+              type="submit"
+              data-testid="webhook-save-btn"
+              :disabled="webhookSaving"
+              class="h-10 px-4 rounded-xl cbx-btn-primary text-xs font-bold cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+            >
+              <span>{{ webhookSaving ? '保存中...' : '保存告警配置' }}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="webhook-test-btn"
+              :disabled="webhookTesting"
+              @click="sendWebhookTest"
+              class="h-10 px-4 rounded-xl border cbx-btn-ghost text-xs font-semibold cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+            >
+              <span>{{ webhookTesting ? '发送中...' : '发送测试告警' }}</span>
+            </button>
+            <span
+              v-if="webhookNotice"
+              role="status"
+              aria-live="polite"
+              data-testid="webhook-status-msg"
+              class="text-xs font-semibold"
+              :style="{ color: webhookNoticeOk ? 'var(--cbx-ok-fg)' : 'var(--cbx-danger-fg)' }"
+            >{{ webhookNotice }}</span>
+          </div>
+        </form>
+
+        <details class="pt-1 border-t" style="border-color: var(--cbx-border-soft);">
+          <summary class="cursor-pointer select-none text-[11px] font-semibold cbx-text-sub py-1">
+            最近本地发送记录（{{ webhookHistory.length }} / 20 条）
+          </summary>
+          <div v-if="webhookHistory.length === 0" class="text-[11px] cbx-text-muted py-2">
+            暂无发送记录。
+          </div>
+          <div v-else class="overflow-x-auto mt-2 rounded-lg border" style="border-color: var(--cbx-border-soft); background: var(--cbx-surface-card);">
+            <table class="w-full text-left border-collapse text-[11px] font-mono tabular-nums">
+              <thead>
+                <tr class="border-b cbx-text-muted" style="border-color: var(--cbx-border-soft);">
+                  <th class="py-1.5 px-2">时间</th>
+                  <th class="py-1.5 px-2">事件</th>
+                  <th class="py-1.5 px-2">状态</th>
+                  <th class="py-1.5 px-2">耗时</th>
+                  <th class="py-1.5 px-2">详情</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(item, idx) in webhookHistory" :key="idx" class="border-b last:border-b-0" style="border-color: var(--cbx-border-soft);">
+                  <td class="py-1 px-2 whitespace-nowrap cbx-text-sub">{{ formatWebhookTime(item.timestamp) }}</td>
+                  <td class="py-1 px-2 whitespace-nowrap font-sans cbx-text-main">{{ item.title || item.event }}</td>
+                  <td class="py-1 px-2 whitespace-nowrap font-bold" :style="{ color: item.success ? 'var(--cbx-ok-fg)' : 'var(--cbx-danger-fg)' }">
+                    {{ item.success ? `成功 (${item.http_status})` : (item.http_status ? `失败 (${item.http_status})` : '失败') }}
+                  </td>
+                  <td class="py-1 px-2 whitespace-nowrap cbx-text-sub">{{ item.duration_ms }}ms</td>
+                  <td class="py-1 px-2 font-sans cbx-text-sub truncate max-w-[220px]">{{ item.error || '-' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </section>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, inject, onMounted, ref, watch } from 'vue'
+import { computed, inject, onMounted, reactive, ref, watch } from 'vue'
 import CbxIcon from '../CbxIcon.vue'
+import { apiFetch } from '../../utils/apiFetch'
 
 const app = inject('cubexApp')
+const webhookForm = reactive({
+  enabled: false,
+  url: '',
+  secret: '',
+  clear_secret: false,
+  cooldown_minutes: '15',
+  events: {
+    sub_update_failed: true,
+    region_failover: true,
+    disk_cleanup: true,
+    core_crash_recovered: true,
+  },
+})
+const webhookHasSecret = ref(false)
+const webhookHistory = ref([])
+const webhookSaving = ref(false)
+const webhookTesting = ref(false)
+const webhookNotice = ref('')
+const webhookNoticeOk = ref(true)
+const webhookUrlError = ref('')
+
+function applyWebhookState(data) {
+  const cfg = data?.config || {}
+  webhookForm.enabled = Boolean(cfg.enabled)
+  webhookForm.url = String(cfg.url || '')
+  webhookForm.secret = cfg.has_secret ? '******' : ''
+  webhookForm.clear_secret = false
+  webhookForm.cooldown_minutes = String(cfg.cooldown_minutes || 15)
+  webhookHasSecret.value = Boolean(cfg.has_secret)
+  webhookForm.events = {
+    sub_update_failed: cfg.events?.sub_update_failed !== false,
+    region_failover: cfg.events?.region_failover !== false,
+    disk_cleanup: cfg.events?.disk_cleanup !== false,
+    core_crash_recovered: cfg.events?.core_crash_recovered !== false,
+  }
+  webhookHistory.value = Array.isArray(data?.history) ? data.history : []
+}
+
+async function fetchWebhookConfig() {
+  try {
+    const res = await apiFetch('/api/v1/system/webhook')
+    if (!res.ok) return
+    const data = await res.json()
+    if (data?.ok) applyWebhookState(data)
+  } catch (_) {}
+}
+
+function validateWebhookUrlField() {
+  const val = webhookForm.url.trim()
+  if (!val) {
+    webhookUrlError.value = webhookForm.enabled ? '启用推送时必须填写有效的 http:// 或 https:// 地址' : ''
+    return !webhookForm.enabled
+  }
+  if (!/^https?:\/\/\S+$/i.test(val)) {
+    webhookUrlError.value = 'URL 必须以 http:// 或 https:// 开头'
+    return false
+  }
+  webhookUrlError.value = ''
+  return true
+}
+
+async function saveWebhookConfig() {
+  if (webhookSaving.value) return
+  if (!validateWebhookUrlField()) return
+  const cooldown = Number.parseInt(String(webhookForm.cooldown_minutes || '15'), 10)
+  if (!Number.isFinite(cooldown) || cooldown < 1 || cooldown > 1440) {
+    webhookNoticeOk.value = false
+    webhookNotice.value = '冷却时间须为 1–1440 之间的整数'
+    return
+  }
+  webhookSaving.value = true
+  webhookNotice.value = ''
+  try {
+    const res = await apiFetch('/api/v1/system/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        enabled: webhookForm.enabled,
+        url: webhookForm.url.trim(),
+        secret: webhookForm.secret,
+        clear_secret: webhookForm.clear_secret,
+        cooldown_minutes: cooldown,
+        events: webhookForm.events,
+      }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || !data?.ok) {
+      webhookNoticeOk.value = false
+      webhookNotice.value = data?.error || `保存失败 (HTTP ${res.status})`
+      return
+    }
+    applyWebhookState(data)
+    webhookNoticeOk.value = true
+    webhookNotice.value = '已保存 Webhook 配置'
+  } catch (err) {
+    webhookNoticeOk.value = false
+    webhookNotice.value = `保存异常: ${err?.message || '网络错误'}`
+  } finally {
+    webhookSaving.value = false
+  }
+}
+
+async function sendWebhookTest() {
+  if (webhookTesting.value) return
+  webhookTesting.value = true
+  webhookNotice.value = ''
+  try {
+    const res = await apiFetch('/api/v1/system/webhook/test', { method: 'POST' })
+    const data = await res.json().catch(() => ({}))
+    if (Array.isArray(data?.history)) webhookHistory.value = data.history
+    if (!res.ok || !data?.ok) {
+      webhookNoticeOk.value = false
+      webhookNotice.value = data?.error || `测试失败 (HTTP ${res.status})`
+      return
+    }
+    const rec = data.record || {}
+    webhookNoticeOk.value = true
+    webhookNotice.value = `测试成功 (HTTP ${rec.http_status || 200} · ${rec.duration_ms ?? 0}ms)`
+  } catch (err) {
+    webhookNoticeOk.value = false
+    webhookNotice.value = `测试异常: ${err?.message || '网络错误'}`
+  } finally {
+    webhookTesting.value = false
+  }
+}
+
+function formatWebhookTime(ts) {
+  if (!ts) return '-'
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ts
+  return d.toLocaleTimeString('zh-CN', { hour12: false })
+}
+
+onMounted(() => {
+  if (app && typeof app.fetchStorageReport === 'function' && !app.storageReport) {
+    app.fetchStorageReport()
+  }
+  fetchWebhookConfig()
+})
 const refreshingHW = ref(false)
 onMounted(() => {
   if (app && typeof app.fetchQuicDegradation === 'function') app.fetchQuicDegradation()
@@ -1030,3 +1549,19 @@ async function refreshHW() {
   }
 }
 </script>
+
+<style scoped>
+.cbx-webhook-input {
+  background: var(--cbx-surface-sub);
+  border-color: var(--cbx-border);
+  color: var(--cbx-text-primary);
+}
+.cbx-webhook-input:focus-visible {
+  outline: 2px solid var(--cbx-accent-fg);
+  outline-offset: 1px;
+}
+.cbx-webhook-input:user-invalid,
+.cbx-webhook-input[aria-invalid="true"] {
+  border-color: var(--cbx-danger-fg);
+}
+</style>

@@ -18,6 +18,54 @@ class InstallerSHA256Test(unittest.TestCase):
         script = f'. "{COMMON}"\n{body}'
         return subprocess.run(["sh", "-c", script], text=True, capture_output=True, env=env)
 
+    def test_installer_uses_published_fork_release_and_direct_checksum(self):
+        installer = Path(ROOT, "install.sh").read_text()
+        prefix = installer.split("cubex_sha256_file()", 1)[0]
+        cmd = prefix + """
+CUBEX_FASTEST_MIRROR=DIRECT
+CUBEX_GH_MIRRORS=DIRECT
+_cubex_http_get() {
+    case "$1" in
+        */main/meta.json) echo '{"version":"v99.0.0"}' ;;
+        https://api.github.com/repos/ashllll/CubeX/releases/latest) echo '{"tag_name":"v1.2.3"}' ;;
+        *) return 1 ;;
+    esac
+}
+curl() { return 1; }
+cubex_resolve_latest_tag ""
+[ "$REL_TAG" = "v1.2.3" ]
+"""
+        proc = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(installer, Path(ROOT, "scripts/install.sh").read_text())
+        self.assertIn('https://github.com/${CUBEX_RELEASE_REPO}/releases/download/${_cfes_tag}/SHA256SUMS', installer)
+
+    def test_unsafe_release_tags_are_rejected_before_download(self):
+        result = self.run_shell("""
+CUBEX_RELEASE_REPO=example-owner/CubeX
+CUBEX_FASTEST_MIRROR=DIRECT
+CUBEX_GH_MIRRORS=DIRECT
+_cubex_http_get() {
+    case "$1" in
+        */releases/latest) printf '{"tag_name":"%s"}' "$bad" ;;
+        *) echo "unexpected checksum fetch" >&2; return 1 ;;
+    esac
+}
+curl() { printf 'Location: https://example.com/releases/tag/%s\\r\\n' "$bad"; }
+for bad in v1..2 v1/invalid v1?preview v2. 'v2 bad' 'v1#test'; do
+    cubex_resolve_latest_tag "" || exit 1
+    [ "$REL_TAG" = "$CUBEX_DEFAULT_TAG" ] || exit 2
+    if cubex_resolve_latest_tag "$bad"; then exit 3; fi
+    if cubex_fetch_expected_sha256 "$bad" CubeX.zip; then exit 4; fi
+done
+_cubex_http_get() { return 1; }
+bad=v3.2.1
+cubex_resolve_latest_tag "" && [ "$REL_TAG" = v3.2.1 ] || exit 5
+cubex_resolve_latest_tag v1.2.3-rc.1 && [ "$REL_TAG" = v1.2.3-rc.1 ]
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("unexpected checksum fetch", result.stderr)
+
     def test_missing_or_malformed_expected_hash_fails_closed(self):
         for expected in ("", "abcd", "g" * 64):
             with self.subTest(expected=expected):

@@ -71,12 +71,13 @@ cubex_verify_sha256 "{archive}" "{digest}"
             script = f"""
 set -e
 . "{COMMON_SH}"
+CUBEX_RELEASE_REPO=example-owner/CubeX
 REL_TAG="v10.2.9"
 CUBEX_GH_MIRRORS="DIRECT"
 CUBEX_FASTEST_MIRROR="DIRECT"
 _cubex_http_get() {{
     case "$1" in
-        https://github.com/zyeyefyass/CubeX/releases/download/v10.2.9/SHA256SUMS)
+        https://github.com/example-owner/CubeX/releases/download/v10.2.9/SHA256SUMS)
             cat "{sums}"
             return 0
             ;;
@@ -94,7 +95,7 @@ curl() {{
     done
     cp "{archive}" "$_out"
 }}
-cubex_download_with_mirrors "https://github.com/zyeyefyass/CubeX/releases/download/v10.2.9/{archive.name}" "{out_zip}" "zip_is_valid" "30" "0"
+cubex_download_with_mirrors "https://github.com/example-owner/CubeX/releases/download/v10.2.9/{archive.name}" "{out_zip}" "zip_is_valid" "30" "0"
 """
             ok = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
             self.assertEqual(ok.returncode, 0, ok.stderr + ok.stdout)

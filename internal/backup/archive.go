@@ -43,6 +43,7 @@ var allowlistedConfigFiles = []string{
 	"host-config.json",
 	"ros-config.json",
 	"ai-config.json",
+	"webhook.json",
 }
 
 var allowlistedConfigSet = func() map[string]bool {
@@ -205,6 +206,14 @@ func desensitizeConfigFile(name string, raw []byte) ([]byte, error) {
 			return nil, fmt.Errorf("%s marshal failed: %w", name, err)
 		}
 		return out, nil
+	case "webhook.json":
+		var cfgMap map[string]any
+		if err := json.Unmarshal(raw, &cfgMap); err != nil {
+			return nil, err
+		}
+		// Completely wipe Webhook secret on desensitized export so sharing never leaks signing keys.
+		delete(cfgMap, "secret")
+		return json.MarshalIndent(cfgMap, "", "  ")
 	}
 	return raw, nil
 }
@@ -344,7 +353,14 @@ func ImportConfigTarGz(rootDir string, r io.Reader, maxCompressedBytes int64) ([
 		maxCompressedBytes = MaxBackupUploadBytes
 	}
 	limited := io.LimitReader(r, maxCompressedBytes+1)
-	gz, err := gzip.NewReader(limited)
+	head := make([]byte, 4096)
+	n, _ := io.ReadFull(limited, head)
+	prefix := head[:n]
+	if IsPrivacyDiagnosticBundle(prefix) || (bytes.Contains(bytes.TrimSpace(prefix), []byte(`"`+PrivacyBundleType+`"`))) {
+		return nil, fmt.Errorf("该文件为零隐私社区诊断包（restorable=false），仅用于排障反馈，禁止作为配置备份恢复")
+	}
+	combined := io.MultiReader(bytes.NewReader(prefix), limited)
+	gz, err := gzip.NewReader(combined)
 	if err != nil {
 		return nil, fmt.Errorf("invalid gzip stream: %w", err)
 	}

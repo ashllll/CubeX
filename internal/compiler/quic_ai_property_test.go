@@ -31,7 +31,13 @@ func TestPropertyOrcaAIRoutingBeforeIP(t *testing.T) {
 	if err := os.MkdirAll(rules, 0755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(rules, "cn_ip.mrs"), make([]byte, 256), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(rules, "telegram_ip.mrs"), make([]byte, 256), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rules, "geosite-cn.srs"), make([]byte, 128), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(rules, "telegram_ip.srs"), make([]byte, 128), 0644); err != nil {

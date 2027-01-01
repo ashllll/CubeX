@@ -76,6 +76,18 @@
                   <span>平铺明细</span>
                 </button>
               </div>
+              <div v-if="connViewMode === 'device'" class="flex items-center bg-white/5 p-0.5 rounded-xl border border-white/10 shrink-0">
+                <button type="button" @click="deviceSubMode = 'group'"
+                  :class="['px-2 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0',
+                    deviceSubMode === 'group' ? 'bg-emerald-500/20 cbx-term-ok border border-emerald-400/40' : 'cbx-term-muted hover:text-white']">
+                  按出站组
+                </button>
+                <button type="button" @click="deviceSubMode = 'domain'"
+                  :class="['px-2 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0',
+                    deviceSubMode === 'domain' ? 'bg-emerald-500/20 cbx-term-ok border border-emerald-400/40' : 'cbx-term-muted hover:text-white']">
+                  按目标站点
+                </button>
+              </div>
               <input v-model="connSearch" placeholder="过滤域名/IP/节点..."
                 class="px-2.5 py-1 rounded-xl bg-black/40 border border-white/15 cbx-term-text text-[11px] focus:outline-none w-32 shrink-0" />
               <button type="button" @click="fetchConnections(true)" class="px-2 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 cbx-term-text hover:text-white active:scale-95 transition cursor-pointer inline-flex items-center justify-center whitespace-nowrap shrink-0" title="刷新连接" aria-label="刷新连接">
@@ -199,8 +211,42 @@
                 </div>
               </div>
 
-              <!-- Level 2 & 3: Collapsible Target Domains & Conns -->
+              <!-- Level 2 & 3: Collapsible Outbound Groups or Target Domains -->
               <div v-if="isExpanded(devGroup.key)" class="p-3 pl-6 space-y-2 bg-black/20 border-t border-white/5">
+                <template v-if="deviceSubMode === 'group'">
+                  <div v-for="grp in devGroup.outboundGroups" :key="grp.groupName"
+                    class="rounded-xl bg-white/[0.02] border border-white/5 p-2.5 modern-cv-auto">
+                    <div @click="toggleExpand(devGroup.key + ':grp:' + grp.groupName)"
+                      class="flex items-center justify-between gap-2 cursor-pointer select-none">
+                      <div class="flex items-center gap-2 truncate">
+                        <span class="text-[11px] cbx-term-muted font-bold"
+                          :class="{'rotate-90': isExpanded(devGroup.key + ':grp:' + grp.groupName)}">▶</span>
+                        <span class="font-bold cbx-term-info text-xs truncate max-w-[260px]">{{ grp.groupName }}</span>
+                        <span class="text-[11px] font-mono px-1.5 py-0.2 rounded bg-white/10 cbx-term-muted tabular-nums">{{ grp.conns.length }} 流</span>
+                      </div>
+                      <div class="flex items-center gap-3 text-[11px] font-mono cbx-term-muted tabular-nums shrink-0">
+                        <span>↓ {{ formatBytes(grp.down) }}</span>
+                        <span>↑ {{ formatBytes(grp.up) }}</span>
+                      </div>
+                    </div>
+                    <div v-if="isExpanded(devGroup.key + ':grp:' + grp.groupName)" class="mt-2 space-y-1 pl-4 border-l border-white/10">
+                      <div v-for="conn in grp.conns" :key="conn.id"
+                        class="flex items-center justify-between text-[11px] font-mono cbx-term-text hover:bg-white/[0.04] px-2 py-1 rounded modern-cv-auto">
+                        <div class="flex items-center gap-2 truncate">
+                          <span class="text-white truncate max-w-[220px]">{{ conn.host || conn.destination_ip }}</span>
+                          <span class="cbx-term-muted">→</span>
+                          <span class="cbx-term-ok truncate max-w-[140px]">{{ conn.leaf_node || (conn.chains && conn.chains.length ? conn.chains[0] : 'DIRECT') }}</span>
+                          <span v-if="conn.whitelist_direct" class="text-[11px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-400/30 shrink-0">白名单兜底直连</span>
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0 cbx-term-muted tabular-nums">
+                          <span>↓ {{ formatBytes(conn.download_bytes) }}</span>
+                          <span>{{ conn.duration_sec }}s</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+                <template v-else>
                 <div v-for="domGroup in devGroup.domainGroups" :key="domGroup.domain"
                   class="rounded-xl bg-white/[0.02] border border-white/5 p-2.5 modern-cv-auto">
                   <!-- Level 2: Target Domain Header with Override Action -->
@@ -268,6 +314,7 @@
                     </div>
                   </div>
                 </div>
+                </template>
               </div>
             </div>
           </div>
@@ -394,6 +441,7 @@ const app = inject('cubexApp')
 const dialogRef = ref(null)
 const activeModalTab = ref('logs') // 'logs' | 'connections'
 const connViewMode = ref('device') // 'device' | 'domain' | 'flat'
+const deviceSubMode = ref('group') // 'group' | 'domain'
 const connSearch = ref('')
 const connections = ref([])
 const downloadTotal = ref(0)
@@ -528,9 +576,9 @@ const deviceTree = computed(() => {
     if (!map[key]) {
       let devName = c.client_device || c.source_ip
       let icon = 'device'
-      const isInternal = c.source_ip === '172.19.0.1' || (c.source_ip && c.source_ip.startsWith('172.19.'))
+      const isInternal = c.client_mac === '本机系统'
       const isLoopback = c.source_ip === '127.0.0.1' || c.source_ip === '::1'
-      if (isInternal) {
+      if (isInternal && !isLoopback) {
         devName = 'CubeX 旁路由系统内部 (TUN网卡回环)'
         icon = 'desktop'
       } else if (isLoopback) {
@@ -547,7 +595,8 @@ const deviceTree = computed(() => {
         conns: [],
         down: 0,
         up: 0,
-        domainMap: {}
+        domainMap: {},
+        groupMap: {}
       }
     }
     map[key].conns.push(c)
@@ -564,11 +613,25 @@ const deviceTree = computed(() => {
       }
     }
     map[key].domainMap[dom].conns.push(c)
+
+    const topGrp = c.top_group || (c.chains && c.chains.length ? c.chains[c.chains.length - 1] : 'DIRECT')
+    if (!map[key].groupMap[topGrp]) {
+      map[key].groupMap[topGrp] = {
+        groupName: topGrp,
+        down: 0,
+        up: 0,
+        conns: []
+      }
+    }
+    map[key].groupMap[topGrp].down += c.download_bytes || 0
+    map[key].groupMap[topGrp].up += c.upload_bytes || 0
+    map[key].groupMap[topGrp].conns.push(c)
   })
 
   return Object.values(map).map(dev => ({
     ...dev,
-    domainGroups: Object.values(dev.domainMap)
+    domainGroups: Object.values(dev.domainMap),
+    outboundGroups: Object.values(dev.groupMap).sort((a, b) => b.conns.length - a.conns.length)
   }))
 })
 

@@ -285,6 +285,12 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		},
 	}
 	isDirectPassthrough := policy.DirectPassthrough
+
+	isGlobalMode := !isDirectPassthrough && ir.Meta.ProxyMode == schema.ModeGlobal
+	whitelistActive := IsDeviceWhitelistActive(ir) && !isDirectPassthrough
+	whitelistCIDRs := CollectWhitelistDeviceCIDRs(ir)
+	whitelistEmpty := whitelistActive && len(whitelistCIDRs) == 0
+
 	// 1. DNS Section (v1.14+ compliant)
 	directDNSAddr := "223.5.5.5"
 	if len(dns.DirectDNS) > 0 {
@@ -299,6 +305,43 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	if foreignDetour == "" {
 		foreignDetour = "direct"
 	}
+
+	preValidSBTargets := map[string]bool{"direct": true, "DIRECT": true}
+	for _, g := range ir.Groups {
+		if !g.Disabled && g.Name != "" {
+			preValidSBTargets[g.Name] = true
+		}
+	}
+	for _, p := range ir.Proxies {
+		if p.Disabled || p.Name == "" || p.Server == "" || p.Port <= 0 || schema.IsInformationalOrInvalidNode(p.Name) {
+			continue
+		}
+		pt := strings.ToLower(p.Type)
+		if pt == "direct" || pt == "block" || pt == "reject" || pt == "" {
+			continue
+		}
+		preValidSBTargets[p.Name] = true
+	}
+	resolveSBGlobalTarget := func(validSet map[string]bool) string {
+		if !isGlobalMode {
+			return foreignDetour
+		}
+		cand := strings.TrimSpace(ir.Meta.GlobalTarget)
+		if cand != "" && cand != schema.ProbeSlotGroupName && !strings.EqualFold(cand, "REJECT") && !strings.EqualFold(cand, "block") {
+			if strings.EqualFold(cand, "DIRECT") || strings.EqualFold(cand, "direct") {
+				return "direct"
+			}
+			if validSet[cand] {
+				return cand
+			}
+		}
+		if foreignDetour != "" && validSet[foreignDetour] {
+			return foreignDetour
+		}
+		return "direct"
+	}
+	preGlobalDetour := resolveSBGlobalTarget(preValidSBTargets)
+
 	directServer := makeSingboxDNSServer("dns-direct", directDNSAddr, "direct")
 	if directServer["type"] == "udp" && directServer["server_port"] == nil {
 		directServer["server_port"] = 53
@@ -306,10 +349,16 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	if srvHost, ok := directServer["server"].(string); ok && srvHost != "" && !isIPAddress(srvHost) {
 		directServer["domain_resolver"] = "dns-bootstrap"
 	}
-	hasRealProxy := policy.HasUsableProxies
-	hasProxyPath := policy.HasProxyPath
+
+	hasRealProxy := hasUsableProxyNodes(ir)
+	remoteDNSDetourTarget := foreignDetour
+	if isGlobalMode && preGlobalDetour != "" && preGlobalDetour != "direct" && preGlobalDetour != "DIRECT" {
+		remoteDNSDetourTarget = preGlobalDetour
+	}
+	hasProxyPath := !isDirectPassthrough && hasRealProxy && remoteDNSDetourTarget != "" && remoteDNSDetourTarget != "direct" && remoteDNSDetourTarget != "DIRECT"
+
 	effectiveRemoteAddr := remoteDNSAddr
-	effectiveRemoteDetour := foreignDetour
+	effectiveRemoteDetour := remoteDNSDetourTarget
 	if !hasProxyPath {
 		effectiveRemoteDetour = "direct"
 		if isOverseasDNSEndpoint(effectiveRemoteAddr) || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(effectiveRemoteAddr)), "https://") {
@@ -324,6 +373,22 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		remoteServer["domain_resolver"] = "dns-hosts"
 	}
 	dnsPolicy := policy.DNSPolicy
+
+	ecsCIDR := ""
+	if !portableActive && dns.ECSEnabled {
+		if normalizedECS, err := schema.ValidateAndNormalizeECSSubnet(dns.ECSSubnet); err == nil && normalizedECS != "" {
+			ecsCIDR = normalizedECS
+		}
+	}
+	withDirectECS := func(rule map[string]any) map[string]any {
+		if ecsCIDR != "" && rule != nil {
+			if srv, _ := rule["server"].(string); srv == "dns-direct" {
+				rule["client_subnet"] = ecsCIDR
+			}
+		}
+		return rule
+	}
+
 	// Collect all proxy server domains & camouflage SNIs so they NEVER resolve to Fake-IP
 	proxyDirectDomains := make([]string, 0)
 	proxyDirectDomainMap := make(map[string]bool)
@@ -391,7 +456,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		directServer,
 		remoteServer,
 	}
-	useFakeIP := !isDirectPassthrough && dns.EnableFakeIP
+	useFakeIP := !isDirectPassthrough && !whitelistEmpty && dns.EnableFakeIP
 	if useFakeIP {
 		dnsServers = append(dnsServers, map[string]any{
 			"tag":         "dns-fakeip",
@@ -445,7 +510,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 				case schema.DNSRewriteTypeCNAME:
 					// Route CN->overseas CNAME rewrite source domains through Fake-IP or remote resolver,
 					// while keeping LAN/domestic CNAME rules on dns-direct so local domains are never hijacked into Fake-IP.
-					if !isDirectPassthrough && policy.HasProxyPath && isCNToOverseasCNAMERewrite(rw) {
+					if !isDirectPassthrough && !whitelistEmpty && policy.HasProxyPath && isCNToOverseasCNAMERewrite(rw) {
 						cnameRewriteRules = append(cnameRewriteRules, makeProxyDNSRule(map[string]any{
 							"domain": []string{domainClean},
 						}))
@@ -472,7 +537,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 								"answer": []string{fmt.Sprintf("%s. 300 IN AAAA %s", domainClean, ip.String())},
 							})
 						}
-					} else if !isDirectPassthrough && policy.HasProxyPath && isCNToOverseasCNAMERewrite(rw) {
+					} else if !isDirectPassthrough && !whitelistEmpty && policy.HasProxyPath && isCNToOverseasCNAMERewrite(rw) {
 						cnameRewriteRules = append(cnameRewriteRules, makeProxyDNSRule(map[string]any{
 							"domain": []string{domainClean},
 						}))
@@ -499,8 +564,18 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 					"answer": []string{fmt.Sprintf("%s. 60 IN A %s", CubexLocalHostname, cubexLocalIP)},
 				})
 			}
-			if isDirectPassthrough {
-				// 安全直通暂停模式：保留 53 端口在线与 DNS 重写，彻底关闭 Fake-IP 劫持，全部解析走 dns-direct 返回真实公网 IP
+
+			if len(dnsPolicy.NoAAAADomains) > 0 {
+				rules = append(rules, map[string]any{
+					"domain_suffix": dnsPolicy.NoAAAADomains,
+					"query_type":    []string{"AAAA"},
+					"action":        "predefined",
+					"rcode":         "NOERROR",
+				})
+			}
+
+			if isDirectPassthrough || whitelistEmpty {
+				// 安全直通暂停或 0 台白名单模式：保留 53 端口在线与 DNS 重写，彻底关闭 Fake-IP 劫持，全部解析走 dns-direct 返回真实公网 IP
 				directPassthroughRules := []map[string]any{
 					{
 						"domain": []string{"probe.test", "probe.internal"},
@@ -529,6 +604,12 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 					},
 				}
 				directPassthroughRules = append(directPassthroughRules, cnameRewriteRules...)
+				if ecsCIDR != "" {
+					directPassthroughRules = append(directPassthroughRules, withDirectECS(map[string]any{
+						"query_type": []string{"A", "AAAA"},
+						"server":     "dns-direct",
+					}))
+				}
 				return append(rules, directPassthroughRules...)
 			}
 			baseRules := []map[string]any{
@@ -573,15 +654,39 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 					"server": "dns-bootstrap",
 				})
 			}
-			baseRules = append(baseRules,
-				map[string]any{
+			if whitelistActive && len(whitelistCIDRs) > 0 {
+				// 白名单 DNS 隔离：仅放行白名单设备及转发器源 IP（回环/默认网关/SHIM_IP/OpenWrt 宿主）进入 Fake-IP 规则，其余直连解析真实 IP
+				exemptCIDRs := CollectDNSForwarderExemptCIDRs(ir, gatewayIP)
+				allowedDNS := make([]string, 0, len(whitelistCIDRs)+len(exemptCIDRs))
+				seenDNS := make(map[string]struct{}, len(whitelistCIDRs)+len(exemptCIDRs))
+				for _, c := range append(append([]string(nil), whitelistCIDRs...), exemptCIDRs...) {
+					if _, dup := seenDNS[c]; !dup {
+						seenDNS[c] = struct{}{}
+						allowedDNS = append(allowedDNS, c)
+					}
+				}
+				baseRules = append(baseRules, withDirectECS(map[string]any{
+					"source_ip_cidr": allowedDNS,
+					"invert":         true,
+					"server":         "dns-direct",
+				}))
+			}
+			baseRules = append(baseRules, []map[string]any{
+				withDirectECS(map[string]any{
+
 					"clash_mode": "direct",
-					"server":     "dns-direct",
-				},
+
+					"server": "dns-direct",
+				}),
+
 				makeProxyDNSRule(map[string]any{
 					"clash_mode": "global",
 				}),
-			)
+			}...)
+			if isGlobalMode {
+				baseRules = append(baseRules, makeProxyDNSRule(map[string]any{"query_type": []string{"A", "AAAA"}}))
+				return append(rules, baseRules...)
+			}
 			// User override DNS rules strictly precede hardcoded overseas domain suffixes
 			// so adding e.g. cloudflare.com / google.com to ForceDirectDomains returns real IP.
 			for _, fg := range dnsPolicy.ForceGroupRules {
@@ -694,21 +799,28 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 					"server":       "dns-direct",
 				})
 			}
-			baseRules = append(baseRules, map[string]any{
-				"rule_set": []string{"geosite-cn"},
-				"server":   "dns-direct",
-			})
+			hasGeositeCNSRS := !(portableActive && strings.TrimSpace(slot.RuleBaseURL) == "") &&
+				(isSRSAvailable("rules/geosite-cn.srs") || isSRSAvailable("rules/cn_domain.srs"))
+			if hasGeositeCNSRS {
+				baseRules = append(baseRules, withDirectECS(map[string]any{
+					"rule_set": []string{"geosite-cn"},
+					"server":   "dns-direct",
+				}))
+			}
+
 			if useFakeIP {
 				baseRules = append(baseRules, map[string]any{
-					"query_type":  []string{"A", "AAAA"},
-					"server":      "dns-fakeip",
+					"query_type": []string{"A", "AAAA"},
+
+					"server": "dns-fakeip",
+
 					"rewrite_ttl": 1,
 				})
 			}
 			return append(rules, baseRules...)
 		}(),
 		"final": func() string {
-			if isDirectPassthrough {
+			if isDirectPassthrough || whitelistEmpty {
 				return "dns-direct"
 			}
 			return "dns-remote"
@@ -1051,13 +1163,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 				}
 			}
 			if ports != "" {
-				var portList []string
-				for _, part := range strings.Split(ports, ",") {
-					part = strings.TrimSpace(part)
-					if part != "" {
-						portList = append(portList, strings.ReplaceAll(part, "-", ":"))
-					}
-				}
+				portList, _ := SanitizePortRange(ports, ":")
 				if len(portList) > 0 {
 					nodeMap["server_ports"] = portList
 					delete(nodeMap, "server_port")
@@ -1359,7 +1465,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 	}
 	isGroupEnabled := func(name string) bool {
-		return enabledGroups[name] && validOutbounds[name]
+		return enabledGroups[name] && validOutbounds[name] && !ir.IsGroupRuleRoutingDisabled(name)
 	}
 	subNameByID := make(map[string]string, len(ir.Subscriptions))
 	for _, s := range ir.Subscriptions {
@@ -1373,33 +1479,27 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 			proxyMetaByName[pr.Name] = pr
 		}
 	}
+	sbNodeDialer := make(map[string]string)
 	for _, ob := range outbounds {
 		tag, _ := ob["tag"].(string)
 		if tag == "" {
 			continue
 		}
 		pr, found := proxyMetaByName[tag]
-		if !found || pr.RawConfig == nil {
+		if !found {
 			continue
 		}
-		var rawDetour string
-		for _, k := range []string{"detour", "dialer-proxy", "underlying-proxy"} {
-			if v, exists := pr.RawConfig[k]; exists && v != nil {
-				if s := strings.TrimSpace(fmt.Sprintf("%v", v)); s != "" {
-					rawDetour = s
-					break
-				}
-			}
-		}
+		rawDetour := schema.ExtractProxyDialerTarget(pr)
 		if rawDetour == "" {
 			continue
 		}
 		resolved, _, ok := ResolveDialerProxyTarget(tag, pr.SubID, rawDetour, subNameByID, validOutbounds)
-		if !ok || strings.EqualFold(resolved, "DIRECT") || strings.EqualFold(resolved, "REJECT") || strings.EqualFold(resolved, "block") {
+		if !ok || schema.IsReservedChainTarget(resolved) {
 			delete(ob, "detour")
 			log.Printf("⚠️ [Singbox] 节点 [%s] 的前置链式目标 %q 不存在或不可链路化，已自动剥离以防内核启动失败", tag, rawDetour)
 		} else {
 			ob["detour"] = resolved
+			sbNodeDialer[tag] = resolved
 		}
 	}
 	// Strategy groups -> sing-box selector / urltest
@@ -1493,6 +1593,33 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		}
 		outbounds = append(outbounds, gOutbound)
 	}
+
+	if len(sbNodeDialer) > 0 {
+		sbGroupMembers := make(map[string][]string, len(ir.Groups))
+		for _, ob := range outbounds {
+			obType, _ := ob["type"].(string)
+			if obType != "selector" && obType != "urltest" {
+				continue
+			}
+			tag, _ := ob["tag"].(string)
+			if tag == "" {
+				continue
+			}
+			if members, ok := ob["outbounds"].([]string); ok {
+				sbGroupMembers[tag] = members
+			}
+		}
+		if strippedCycles := BreakDialerCycles(sbNodeDialer, sbGroupMembers); len(strippedCycles) > 0 {
+			for _, ob := range outbounds {
+				tag, _ := ob["tag"].(string)
+				if oldHop, bad := strippedCycles[tag]; bad {
+					delete(ob, "detour")
+					log.Printf("⚠️ [Singbox] 检测到链式代理环路，已自动剥离节点 [%s] 的前置中转 %q", tag, oldHop)
+				}
+			}
+		}
+	}
+
 	if !portableActive {
 		defaultSlot := "direct"
 		if foreignDetour != "" && foreignDetour != "direct" && foreignDetour != "DIRECT" && foreignDetour != "block" && foreignDetour != "REJECT" && validOutbounds[foreignDetour] {
@@ -1521,11 +1648,28 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	}
 	cfg["outbounds"] = outbounds
 	// 4. Route Section with Adaptive sing-box Rule-Sets (.srs)
-	ruleSets := []map[string]any{
-		newSingboxLocalSRS("217heidai-ads", "rules/adblocksingbox.srs"),
-		newSingboxLocalSRS("privacy-tracking", "rules/privacy.srs"),
-		newSingboxLocalSRS("geosite-cn", "rules/geosite-cn.srs"),
-		newSingboxLocalSRS("geoip-cn", "rules/geoip-cn.srs"),
+
+	ruleSets := make([]map[string]any, 0, 16)
+	hasActiveSRS := make(map[string]bool, 16)
+	addLocalSRS := func(tag, path string) {
+		if isSRSAvailable(path) {
+			ruleSets = append(ruleSets, newSingboxLocalSRS(tag, path))
+			hasActiveSRS[tag] = true
+		} else if !portableActive {
+			log.Printf("⚠️ [Singbox] 本地规则集 %s 缺失，已自动降级跳过引用（建议前往控制台「规则管理」同步规则库）", path)
+		}
+	}
+	addLocalSRS("217heidai-ads", "rules/adblocksingbox.srs")
+	addLocalSRS("privacy-tracking", "rules/privacy.srs")
+	if isSRSAvailable("rules/geosite-cn.srs") {
+		addLocalSRS("geosite-cn", "rules/geosite-cn.srs")
+	} else {
+		addLocalSRS("geosite-cn", "rules/cn_domain.srs")
+	}
+	if isSRSAvailable("rules/geoip-cn.srs") {
+		addLocalSRS("geoip-cn", "rules/geoip-cn.srs")
+	} else {
+		addLocalSRS("geoip-cn", "rules/cn_ip.srs")
 	}
 	// Dynamically register available business strategy SRS rule sets
 	aiTargetGroup := MatchAIGroupName(ir.Groups, func(name string) bool {
@@ -1597,6 +1741,51 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		"ip_is_private": true,
 		"outbound":      "direct",
 	})
+
+	resolveValidSBDeviceCIDR := func(rawIP string) (string, bool) {
+		ip := strings.TrimSpace(rawIP)
+		if ip == "" || ip == "-" {
+			return "", false
+		}
+		if !strings.Contains(ip, "/") {
+			if parsed := stdnet.ParseIP(ip); parsed == nil {
+				return "", false
+			}
+			if strings.Contains(ip, ":") {
+				return ip + "/128", true
+			}
+			return ip + "/32", true
+		}
+		if _, _, err := stdnet.ParseCIDR(ip); err != nil {
+			return "", false
+		}
+		return ip, true
+	}
+
+	// Global and whitelist modes may return before the normal device layer.
+	if !isDirectPassthrough {
+		for _, dev := range ir.DevicePolicies {
+			if dev.Mode == "block" {
+				if isGlobalMode || whitelistActive {
+					if cidr, ok := resolveValidSBDeviceCIDR(dev.IP); ok {
+						routeRules = append(routeRules, map[string]any{"source_ip_cidr": []string{cidr}, "action": "reject", "method": "default"})
+					}
+				}
+				continue
+			}
+			if !dev.BypassAdblock && !strings.EqualFold(strings.TrimSpace(dev.SceneTag), "office") {
+				continue
+			}
+			if cidr, ok := resolveValidSBDeviceCIDR(dev.IP); ok {
+				routeRules = append(routeRules, map[string]any{
+					"source_ip_cidr": []string{cidr},
+					"outbound":       "direct",
+				})
+			}
+		}
+	}
+
+	// Domestic DNS IP-CIDR & domain direct routing rules (prevents bypass/detour even if 🎯 国内流量 is non-DIRECT)
 	routeRules = append(routeRules, map[string]any{
 		"ip_cidr": []string{
 			"223.5.5.5/32",
@@ -1632,24 +1821,230 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		})
 	}
 	if !portableActive && hasProxyPath && validOutbounds[schema.ProbeSlotGroupName] {
-		// 控制面双栈环回隔离规则：仅 127.0.0.0/8 与 ::1/128 访问 speed.cloudflare.com 走隔离抽检槽位，零影响局域网终端
+		// 控制面双栈环回隔离规则：仅 127.0.0.0/8 与 ::1/128 访问抽检端点走隔离槽位，零影响局域网终端
 		routeRules = append(routeRules, map[string]any{
 			"source_ip_cidr": []string{"127.0.0.0/8", "::1/128"},
-			"domain":         []string{"speed.cloudflare.com"},
+			"domain":         []string{"speed.cloudflare.com", "cloudflare.com"},
 			"outbound":       schema.ProbeSlotGroupName,
 		})
 	}
 	// Overseas DoH IP-CIDR proxy routing rule (prevents direct timeout when proxy path is active)
-	if hasProxyPath && isGroupEnabled(foreignDetour) {
+	dohTarget := foreignDetour
+	if isGlobalMode && validOutbounds[remoteDNSDetourTarget] {
+		dohTarget = remoteDNSDetourTarget
+	}
+	if hasProxyPath && validOutbounds[dohTarget] {
 		dohCIDRs := []string{"1.1.1.1/32", "8.8.8.8/32"}
 		if srvIP, ok := remoteServer["server"].(string); ok && srvIP != "" && srvIP != "1.1.1.1" && srvIP != "8.8.8.8" && isIPAddress(srvIP) && !strings.Contains(srvIP, ":") {
 			dohCIDRs = append(dohCIDRs, srvIP+"/32")
 		}
 		routeRules = append(routeRules, map[string]any{
 			"ip_cidr":  dohCIDRs,
-			"outbound": foreignDetour,
+			"outbound": dohTarget,
 		})
 	}
+
+	if whitelistActive {
+		routeRules = append(routeRules,
+			map[string]any{"ip_is_private": true, "outbound": "direct"},
+			map[string]any{"network": []string{"udp"}, "port": []int{123}, "outbound": "direct"},
+			map[string]any{
+				"domain_suffix": []string{"pool.ntp.org", "ntp.org", "time.windows.com", "time.apple.com", "time.google.com", "time.cloudflare.com", "time.edu.cn", "ntp.aliyun.com", "ntp.tencent.com", "cloud.mikrotik.com", "routeros.com", "mikrotik.com"},
+				"outbound":      "direct",
+			},
+		)
+		if whitelistEmpty {
+			var dnsCfgMap map[string]any
+			if dMap, ok := cfg["dns"].(map[string]any); ok {
+				dnsCfgMap = dMap
+			}
+			availSet := make(map[string]struct{}, len(ruleSets))
+			for _, rs := range ruleSets {
+				if tag, _ := rs["tag"].(string); tag != "" {
+					availSet[tag] = struct{}{}
+				}
+			}
+			routeRules = filterSingboxRulesForActiveSets(routeRules, availSet)
+			if dnsCfgMap != nil {
+				if dr, ok := dnsCfgMap["rules"].([]map[string]any); ok {
+					dnsCfgMap["rules"] = filterSingboxRulesForActiveSets(dr, availSet)
+				}
+			}
+			optEmpty, _ := OptimizeSingboxRules(routeRules)
+			activeEmptyRS := pruneUnusedSingboxRuleSets(ruleSets, dnsCfgMap, optEmpty)
+			routeObj := map[string]any{
+				"auto_detect_interface":   portableActive,
+				"default_domain_resolver": "dns-direct",
+				"rules":                   optEmpty,
+				"final":                   "direct",
+			}
+			if !portableActive {
+				routeObj["default_interface"] = detectDefaultInterface()
+			}
+			if len(activeEmptyRS) > 0 {
+				routeObj["rule_set"] = activeEmptyRS
+			}
+			cfg["route"] = routeObj
+			memProf := ResolveMemoryTierProfile()
+			clashCtrlHost := "0.0.0.0"
+			cacheDBPath := memProf.SingboxCacheDBPath
+			if slotActive {
+				clashCtrlHost = "127.0.0.1"
+				cacheDBPath = slotIsolatedCacheDBPath(cacheDBPath, slot)
+			} else if portableActive {
+				cacheDBPath = "cache.db"
+			}
+			expObj := map[string]any{
+				"cache_file": map[string]any{
+					"enabled":      true,
+					"path":         cacheDBPath,
+					"store_fakeip": false,
+					"store_dns":    true,
+				},
+			}
+			if !portableActive {
+				expObj["cache_file"].(map[string]any)["store_fakeip"] = memProf.StoreFakeIPPersist
+				expObj["clash_api"] = map[string]any{
+					"external_controller": fmt.Sprintf("%s:%d", clashCtrlHost, net.ClashAPIPort),
+					"secret":              net.ClashSecret,
+					"default_mode":        string(schema.ModeRule),
+				}
+			}
+			cfg["experimental"] = expObj
+			return json.MarshalIndent(cfg, "", "  ")
+		}
+		routeRules = append(routeRules, map[string]any{
+			"source_ip_cidr": AppendLoopbackCIDRs(whitelistCIDRs),
+			"invert":         true,
+			"outbound":       "direct",
+		})
+	}
+
+	if isGlobalMode {
+		// 全局出站模式（保留直连/办公设备、私有网段/NTP/引导DNS/代理节点自身防自环，其余全量经 globalTarget 出站）
+		for _, dev := range ir.DevicePolicies {
+			if dev.Mode != "direct" && dev.Mode != "bypass" && !(dev.Mode == "node" && strings.EqualFold(strings.TrimSpace(dev.BoundNode), "DIRECT")) {
+				continue
+			}
+			if dev.BypassAdblock || strings.EqualFold(strings.TrimSpace(dev.SceneTag), "office") {
+				// Already prepended at top of routeRules
+				continue
+			}
+			if cidr, ok := resolveValidSBDeviceCIDR(dev.IP); ok {
+				routeRules = append(routeRules, map[string]any{
+					"source_ip_cidr": []string{cidr},
+					"outbound":       "direct",
+				})
+			}
+		}
+		routeRules = append(routeRules,
+			map[string]any{"ip_is_private": true, "outbound": "direct"},
+			map[string]any{"network": []string{"udp"}, "port": []int{123}, "outbound": "direct"},
+			map[string]any{
+				"domain_suffix": []string{"pool.ntp.org", "ntp.org", "time.windows.com", "time.apple.com", "time.google.com", "time.cloudflare.com", "time.edu.cn", "ntp.aliyun.com", "ntp.tencent.com", "cloud.mikrotik.com", "routeros.com", "mikrotik.com"},
+				"outbound":      "direct",
+			},
+		)
+		var gNodeDomains, gNodeIPs []string
+		for _, p := range ir.Proxies {
+			if p.Server == "" {
+				continue
+			}
+			if isIPAddress(p.Server) {
+				cidr := p.Server
+				if !strings.Contains(cidr, "/") {
+					if strings.Contains(cidr, ":") {
+						cidr += "/128"
+					} else {
+						cidr += "/32"
+					}
+				}
+				gNodeIPs = append(gNodeIPs, cidr)
+			} else {
+				gNodeDomains = append(gNodeDomains, p.Server)
+			}
+			if p.SNI != "" && !isIPAddress(p.SNI) {
+				gNodeDomains = append(gNodeDomains, p.SNI)
+			}
+		}
+		if len(gNodeDomains) > 0 || len(gNodeIPs) > 0 {
+			nr := map[string]any{"outbound": "direct"}
+			if len(gNodeDomains) > 0 {
+				nr["domain"] = gNodeDomains
+			}
+			if len(gNodeIPs) > 0 {
+				nr["ip_cidr"] = gNodeIPs
+			}
+			routeRules = append(routeRules, nr)
+		}
+
+		globalSBFinal := resolveSBGlobalTarget(validOutbounds)
+		if !validOutbounds[globalSBFinal] {
+			globalSBFinal = "direct"
+		}
+		var dnsCfgMap map[string]any
+		if dMap, ok := cfg["dns"].(map[string]any); ok {
+			dnsCfgMap = dMap
+		}
+		availSet := make(map[string]struct{}, len(ruleSets))
+		for _, rs := range ruleSets {
+			if tag, _ := rs["tag"].(string); tag != "" {
+				availSet[tag] = struct{}{}
+			}
+		}
+		routeRules = filterSingboxRulesForActiveSets(routeRules, availSet)
+		if dnsCfgMap != nil {
+			if dr, ok := dnsCfgMap["rules"].([]map[string]any); ok {
+				dnsCfgMap["rules"] = filterSingboxRulesForActiveSets(dr, availSet)
+			}
+		}
+		_ = hasActiveSRS
+		optimizedGlobalRules, _ := OptimizeSingboxRules(routeRules)
+		var activeGlobalRuleSets []map[string]any
+		routeObj := map[string]any{
+			"auto_detect_interface":   portableActive,
+			"default_domain_resolver": "dns-direct",
+			"rules":                   optimizedGlobalRules,
+			"final":                   globalSBFinal,
+		}
+		if !portableActive {
+			routeObj["default_interface"] = detectDefaultInterface()
+		}
+		if len(activeGlobalRuleSets) > 0 {
+			routeObj["rule_set"] = activeGlobalRuleSets
+		}
+		cfg["route"] = routeObj
+		memProf := ResolveMemoryTierProfile()
+		clashCtrlHost := "0.0.0.0"
+		cacheDBPath := memProf.SingboxCacheDBPath
+		if slotActive {
+			clashCtrlHost = "127.0.0.1"
+			cacheDBPath = slotIsolatedCacheDBPath(cacheDBPath, slot)
+		} else if portableActive {
+			cacheDBPath = "cache.db"
+		}
+		expObj := map[string]any{
+			"cache_file": map[string]any{
+				"enabled":      true,
+				"path":         cacheDBPath,
+				"store_fakeip": false,
+				"store_dns":    true,
+			},
+		}
+		if !portableActive {
+			expObj["cache_file"].(map[string]any)["store_fakeip"] = memProf.StoreFakeIPPersist
+			expObj["clash_api"] = map[string]any{
+				"external_controller": fmt.Sprintf("%s:%d", clashCtrlHost, net.ClashAPIPort),
+				"secret":              net.ClashSecret,
+				"default_mode":        string(schema.ModeRule),
+			}
+		}
+		cfg["experimental"] = expObj
+		return json.MarshalIndent(cfg, "", "  ")
+	}
+
+	// C. Direct Private IP & NTP (Port 123)
+
 	routeRules = append(routeRules, map[string]any{
 		"network":  []string{"udp"},
 		"port":     []int{123},
@@ -1787,7 +2182,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		})
 	}
 	// Layer 2: Ads REJECT (Adblock native sing-box; privacy.srs maps to private.srs so never reject it)
-	if ir.AdBlockEnabled {
+	if ir.AdBlockEnabled && !ir.IsGroupRuleRoutingDisabled("🛑 广告拦截") {
 		routeRules = append(routeRules, map[string]any{
 			"rule_set": []string{"217heidai-ads"},
 			"action":   "reject",
@@ -1795,24 +2190,18 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	}
 	// Layer 3: Device Policies (block / bypass / node / media / direct) + NASMediaPTGuard
 	for _, dev := range ir.DevicePolicies {
-		ip := strings.TrimSpace(dev.IP)
-		if ip == "" || ip == "-" {
+		if dev.Mode != "block" && (dev.BypassAdblock || strings.EqualFold(strings.TrimSpace(dev.SceneTag), "office")) {
+			// Already prepended before UserOverrides & all adblock filters
 			continue
 		}
-		cidr := ip
-		if !strings.Contains(cidr, "/") {
-			if parsed := stdnet.ParseIP(cidr); parsed == nil {
-				continue
-			}
-			if strings.Contains(cidr, ":") {
-				cidr = cidr + "/128"
-			} else {
-				cidr = cidr + "/32"
-			}
-		} else if _, _, err := stdnet.ParseCIDR(cidr); err != nil {
+		cidr, ok := resolveValidSBDeviceCIDR(dev.IP)
+		if !ok {
 			continue
 		}
 		if dev.Mode == "block" {
+			if whitelistActive {
+				continue
+			}
 			routeRules = append(routeRules, map[string]any{
 				"source_ip_cidr": []string{cidr},
 				"action":         "reject",
@@ -2345,6 +2734,7 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 		return "", false
 	}
 	// I. Custom / User Defined Generic Rules (Deduplicated)
+
 	for _, r := range policy.NormalizeRules(validOutbounds) {
 		// Deduplicate built-in rules
 		val := strings.ToLower(NormalizeGeoRuleValue(r.Value))
@@ -2469,18 +2859,17 @@ func BuildSingBoxWithResolvConfAndSlot(ir *schema.ConfigIR, resolvConfPath strin
 	} else if isGroupEnabled("🐟 漏网之鱼") {
 		finalOutbound = "🐟 漏网之鱼"
 	}
-	if portableActive {
-		availSet := make(map[string]struct{}, len(ruleSets))
-		for _, rs := range ruleSets {
-			if tag, _ := rs["tag"].(string); tag != "" {
-				availSet[tag] = struct{}{}
-			}
+
+	availSet := make(map[string]struct{}, len(ruleSets))
+	for _, rs := range ruleSets {
+		if tag, _ := rs["tag"].(string); tag != "" {
+			availSet[tag] = struct{}{}
 		}
-		routeRules = filterSingboxRulesForActiveSets(routeRules, availSet)
-		if dMap, ok := cfg["dns"].(map[string]any); ok {
-			if dr, ok := dMap["rules"].([]map[string]any); ok {
-				dMap["rules"] = filterSingboxRulesForActiveSets(dr, availSet)
-			}
+	}
+	routeRules = filterSingboxRulesForActiveSets(routeRules, availSet)
+	if dMap, ok := cfg["dns"].(map[string]any); ok {
+		if dr, ok := dMap["rules"].([]map[string]any); ok {
+			dMap["rules"] = filterSingboxRulesForActiveSets(dr, availSet)
 		}
 	}
 	// Compact Radix Tree Optimization for route rules

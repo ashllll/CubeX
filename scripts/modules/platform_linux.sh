@@ -19,6 +19,15 @@ EOF
         exit 1
     fi
     cubex_preflight_check_deps
+    _lin_p53=""
+    if command -v ss >/dev/null 2>&1; then
+        _lin_p53=$(ss -lntup 2>/dev/null | awk '$5 ~ /:53$/ && $0 !~ /mihomo|sing-box|cubexd/ {print; exit}' || true)
+    elif command -v netstat >/dev/null 2>&1; then
+        _lin_p53=$(netstat -lntup 2>/dev/null | awk '$4 ~ /:53$/ && $0 !~ /mihomo|sing-box|cubexd/ {print; exit}' || true)
+    fi
+    if [ -n "$_lin_p53" ]; then
+        msg "${YELLOW}⚠️ [预检提示] 检测到宿主机 :53 端口已被占用 (常见为 systemd-resolved / dnsmasq)，安装不会粗暴终止进程；部署后可在 Web 控制台【环境体检】一键安全切换或改用 :1053。${NC}"
+    fi
 
     detect_target_arch
     msg "${GREEN}🔍 检测到处理器架构: ${BOLD}${TARGET_ARCH}${NC}"
@@ -323,7 +332,7 @@ EOF
             msg "${CYAN}🌐 正在从 GitHub Releases 加速源拉取最新完整发布包 (无损迁入 store 单卷存储)...${NC}"
             cubex_resolve_latest_tag "${CUSTOM_VER:-}"
             ZIP_NAME="CubeX-${REL_TAG}-linux-${TARGET_ARCH}.zip"
-            ZIP_URL="https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/${ZIP_NAME}"
+            ZIP_URL="https://github.com/${CUBEX_RELEASE_REPO}/releases/download/${REL_TAG}/${ZIP_NAME}"
             TMP_DL_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cubex-native.XXXXXX") || { msg "${RED}❌ 无法创建临时目录${NC}"; exit 1; }
             CLEANUP_LINUX_PKG_TMP() {
                 if [ -n "${TMP_DL_DIR:-}" ]; then

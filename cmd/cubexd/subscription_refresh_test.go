@@ -451,16 +451,16 @@ func TestSubscriptionRefresherNoGuardUsesReloadNotice(t *testing.T) {
 	h.reloadErr = errors.New("reload boom")
 	h.fetcher.results["https://sub.example.com/auto"] = newAutoSubResult("New-1", "New-2")
 	res := h.refresher.UpdateOne(context.Background(), "auto-on", false)
-	if res.Err != nil || res.Body["ok"] != true || res.Body["status"] != "updated" {
-		t.Fatalf("expected updated body despite notice error, got err=%v body=%v", res.Err, res.Body)
+	if res.Err == nil || res.Body["ok"] != false || res.Body["status"] != "error" {
+		t.Fatalf("expected failed refresh after rollback, got err=%v body=%v", res.Err, res.Body)
 	}
 	if !strings.Contains(fmt.Sprintf("%v", res.Body["warning"]), "reload boom") || !strings.Contains(fmt.Sprintf("%v", res.Body["reload_error"]), "reload boom") {
 		t.Fatalf("expected reload notice fields in response, body=%v", res.Body)
 	}
-	if h.reloadNoticeCalls != 1 || h.reloadCalls != 0 || len(h.applied) != 1 || len(h.snapshots.calls) != 1 || len(h.probes) != 1 || h.gcCalls != 1 {
+	if h.reloadNoticeCalls != 1 || h.reloadCalls != 0 || len(h.applied) != 2 || len(h.snapshots.calls) != 1 || len(h.probes) != 0 || h.gcCalls != 0 {
 		t.Fatalf("unexpected no-guard side effects notice=%d reload=%d applied=%d snapshots=%d probes=%v gc=%d", h.reloadNoticeCalls, h.reloadCalls, len(h.applied), len(h.snapshots.calls), h.probes, h.gcCalls)
 	}
-	if got := strings.Join(h.events, ","); got != "lock,apply,reload_with_notice,probe,gc,unlock" {
+	if got := strings.Join(h.events, ","); got != "lock,apply,reload_with_notice,apply,unlock" {
 		t.Fatalf("unexpected event order: %s", got)
 	}
 }
@@ -576,7 +576,7 @@ func TestSubscriptionRefresherBatchGuardOutcomes(t *testing.T) {
 		if err == nil || err.Error() != "batch reload failed" || updated != 2 || total != 3 || len(failures) != 0 {
 			t.Fatalf("unexpected reload error result updated=%d total=%d failures=%v err=%v", updated, total, failures, err)
 		}
-		if len(h.applied) != 1 || len(h.snapshots.calls) != 2 || h.reloadCalls != 1 || len(h.probes) != 0 || h.gcCalls != 0 {
+		if len(h.applied) != 2 || len(h.snapshots.calls) != 2 || h.reloadCalls != 1 || len(h.probes) != 0 || h.gcCalls != 0 {
 			t.Fatalf("unexpected reload failure side effects applied=%d snaps=%d reload=%d probes=%v gc=%d", len(h.applied), len(h.snapshots.calls), h.reloadCalls, h.probes, h.gcCalls)
 		}
 	})

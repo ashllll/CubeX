@@ -18,8 +18,8 @@ const (
 	DefaultFakeIPRange   = "198.18.0.0/15"
 	DefaultFakeIPv6Range = "fc00::/18"
 
-	DefaultSingBoxVersion = "v1.14.9"
-	DefaultMihomoVersion  = "v1.19.35"
+	DefaultSingBoxVersion = "v1.14.13"
+	DefaultMihomoVersion  = "v1.19.36"
 )
 
 // MetaCoreVersions 从 meta.json 单一真源读取当前随包对齐的双核版本，缺失时安全回退默认版本。
@@ -58,12 +58,12 @@ func MetaCoreVersions(metaPaths ...string) (singboxVer, mihomoVer string) {
 // RuntimeSpec 统一收口全项目所有网络端点、探针目标与资源配额，彻底消灭硬编码
 type RuntimeSpec struct {
 	// 1. 网络与端口绑定（取代写死 IP 假兜底, 2026, 7890, 9090, 53, "cubex-tun"）
-	CubeXHostIP       string        `json:"cubex_host_ip"`       // 动态嗅探本机主网卡 IP，零假兜底
-	ControlListenAddr string        `json:"control_listen_addr"` // 默认 ":2026"
-	ClashAPIAddr      string        `json:"clash_api_addr"`      // 仅环境变量 CUBEX_CLASH_API 显式覆盖时非空（已规范化为 http://host:port）；为空时由 ResolveClashAPIBase 按 IR 端口推导
-	MixedProxyAddr    string        `json:"mixed_proxy_addr"`    // 仅环境变量 CUBEX_MIXED_ADDR 显式覆盖时非空（host:port）；为空时由 ResolveMixedProxyAddr 按 IR 端口推导
-	DNSListenPort     int           `json:"dns_listen_port"`     // 默认 53
-	TunInterfaceName  string        `json:"tun_interface_name"`  // 默认 "cubex-tun"
+	CubeXHostIP       string `json:"cubex_host_ip"`       // 动态嗅探本机主网卡 IP，零假兜底
+	ControlListenAddr string `json:"control_listen_addr"` // 默认 ":2026"
+	ClashAPIAddr      string `json:"clash_api_addr"`      // 仅环境变量 CUBEX_CLASH_API 显式覆盖时非空（已规范化为 http://host:port）；为空时由 ResolveClashAPIBase 按 IR 端口推导
+	MixedProxyAddr    string `json:"mixed_proxy_addr"`    // 仅环境变量 CUBEX_MIXED_ADDR 显式覆盖时非空（host:port）；为空时由 ResolveMixedProxyAddr 按 IR 端口推导
+	DNSListenPort     int    `json:"dns_listen_port"`     // 默认 53
+	TunInterfaceName  string `json:"tun_interface_name"`  // 默认 "cubex-tun"
 	// 2. 逃生 DNS 与 EWMA 探针目标（取代硬编码的 "223.5.5.5" 与 "gstatic.com"）
 	FallbackDNS  string        `json:"fallback_dns"`  // 默认 "223.5.5.5,119.29.29.29"
 	ProbeURLs    []string      `json:"probe_urls"`    // 支持主备探针 URL 列表，防止单一 gstatic 被阻断

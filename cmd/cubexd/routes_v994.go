@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/diagnostics"
 	"github.com/zyeyefyass/CubeX/internal/dnsrewrite"
 	"github.com/zyeyefyass/CubeX/internal/netutil"
+	"github.com/zyeyefyass/CubeX/internal/perf"
 	"github.com/zyeyefyass/CubeX/internal/schema"
 )
 
@@ -86,14 +88,65 @@ func newActiveRateTracker() *activeRateTracker {
 func (s *Server) registerV994Routes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/config/fakeip-filter", s.handleConfigFakeIPFilter)
 	mux.HandleFunc("/api/v1/diagnostics/three-light-check", s.handleThreeLightCheck)
+	mux.HandleFunc("/api/v1/diagnostics/privacy-bundle", s.handlePrivacyDiagnosticBundle)
 	mux.HandleFunc("/api/v1/system/backup/export", s.handleSystemBackupExport)
 	mux.HandleFunc("/api/v1/system/backup/import", s.handleSystemBackupImport)
+	mux.HandleFunc("/api/v1/system/backup/v2/export", s.handleSystemBackupV2Export)
+	mux.HandleFunc("/api/v1/system/backup/v2/import", s.handleSystemBackupV2Import)
 	mux.HandleFunc("/api/v1/proxy/active-rates", s.handleProxyActiveRates)
 }
 
 // --------------------------------------------------------------------------
 // API 1: Fake-IP Compatible Whitelist Management
 // --------------------------------------------------------------------------
+
+var publicIPv4ExtractRe = regexp.MustCompile(`\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b`)
+
+// probePublicIPv4Slash24 performs a strict direct (no-proxy) short-timeout lookup
+// of the WAN egress public IPv4 and sanitizes it into a /24 CIDR for domestic DNS ECS.
+func probePublicIPv4Slash24(ctx context.Context) (string, error) {
+	tr := &http.Transport{
+		Proxy:               nil,
+		DisableKeepAlives:   true,
+		TLSHandshakeTimeout: 1200 * time.Millisecond,
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   1500 * time.Millisecond,
+	}
+	endpoints := []string{
+		"https://4.ipw.cn",
+		"http://members.3322.org/dyndns/getip",
+		"https://myip.ipip.net",
+	}
+	for _, ep := range endpoints {
+		cCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		req, reqErr := http.NewRequestWithContext(cCtx, http.MethodGet, ep, nil)
+		if reqErr != nil {
+			cancel()
+			continue
+		}
+		req.Header.Set("User-Agent", "CubeX-ECS-Probe/1.0")
+		resp, err := client.Do(req)
+		if err != nil {
+			cancel()
+			continue
+		}
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		_ = resp.Body.Close()
+		cancel()
+		if resp.StatusCode != http.StatusOK {
+			continue
+		}
+		for _, cand := range publicIPv4ExtractRe.FindAllString(string(bodyBytes), 4) {
+			if cidr, normErr := schema.ValidateAndNormalizeECSSubnet(cand); normErr == nil && cidr != "" {
+				return cidr, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("公网出口 IP 探测超时或离线，请手动填写公网 IPv4 /24 子网")
+}
 
 func (s *Server) handleConfigFakeIPFilter(w http.ResponseWriter, r *http.Request) {
 	if s.engMgr == nil {
@@ -111,51 +164,116 @@ func (s *Server) handleConfigFakeIPFilter(w http.ResponseWriter, r *http.Request
 	case http.MethodGet:
 		custom := make([]string, len(ir.DNS.FakeIPFilter))
 		copy(custom, ir.DNS.FakeIPFilter)
+		noAAAA := make([]string, len(ir.DNS.NoAAAADomains))
+		copy(noAAAA, ir.DNS.NoAAAADomains)
 		sendJSON(w, map[string]any{
 			"builtin_enabled": ir.DNS.IsFakeIPBuiltinEnabled(),
 			"builtin_count":   schema.BuiltinFakeIPFilterCount(),
 			"custom_domains":  custom,
+			"no_aaaa_domains": noAAAA,
+			"ecs_enabled":     ir.DNS.ECSEnabled,
+			"ecs_subnet":      ir.DNS.ECSSubnet,
 		})
 		return
 	case http.MethodPost:
 		var req struct {
-			BuiltinEnabled *bool    `json:"builtin_enabled"`
-			CustomDomains  []string `json:"custom_domains"`
+			BuiltinEnabled *bool     `json:"builtin_enabled"`
+			CustomDomains  *[]string `json:"custom_domains"`
+			NoAAAADomains  *[]string `json:"no_aaaa_domains"`
+			ECSEnabled     *bool     `json:"ecs_enabled"`
+			ECSSubnet      *string   `json:"ecs_subnet"`
+			AutoDetectECS  bool      `json:"auto_detect_ecs"`
 		}
 		if err := decodeJSONBody(w, r, 1<<20, &req, false); err != nil {
 			writeDecodeJSONError(w, err)
 			return
 		}
-		normalized, err := schema.NormalizeFakeIPDomains(req.CustomDomains)
-		if err != nil {
+
+		if req.AutoDetectECS {
+			detected, err := probePublicIPv4Slash24(r.Context())
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				sendJSON(w, map[string]any{"error": err.Error()})
+				return
+			}
+			req.ECSSubnet = &detected
+		}
+		s.subSyncMu.Lock()
+		defer s.subSyncMu.Unlock()
+		ir = s.engMgr.GetIR()
+		if ir == nil {
+			http.Error(w, "IR not initialized", http.StatusServiceUnavailable)
+			return
+		}
+		nextFilters := append([]string(nil), ir.DNS.FakeIPFilter...)
+		if req.CustomDomains != nil {
+			normalized, err := schema.NormalizeFakeIPDomains(*req.CustomDomains)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				sendJSON(w, map[string]any{"error": err.Error()})
+				return
+			}
+			nextFilters = normalized
+		}
+
+		nextNoAAAA := append([]string(nil), ir.DNS.NoAAAADomains...)
+		if req.NoAAAADomains != nil {
+			cleanNoAAAA, err := schema.NormalizeNoAAAADomains(*req.NoAAAADomains)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				sendJSON(w, map[string]any{"error": err.Error()})
+				return
+			}
+			nextNoAAAA = cleanNoAAAA
+		}
+
+		nextECSEnabled := ir.DNS.ECSEnabled
+		if req.ECSEnabled != nil {
+			nextECSEnabled = *req.ECSEnabled
+		}
+		nextECSSubnet := ir.DNS.ECSSubnet
+		if req.ECSSubnet != nil {
+			normSubnet, err := schema.ValidateAndNormalizeECSSubnet(*req.ECSSubnet)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				sendJSON(w, map[string]any{"error": err.Error()})
+				return
+			}
+			nextECSSubnet = normSubnet
+		}
+
+		if nextECSEnabled && strings.TrimSpace(nextECSSubnet) == "" {
 			w.WriteHeader(http.StatusBadRequest)
-			sendJSON(w, map[string]any{"error": err.Error()})
+			sendJSON(w, map[string]any{"error": "启用国内 ECS 优化前，请先填写公网 IPv4 /24 子网或点击自动识别"})
 			return
 		}
 		builtinEnabled := ir.DNS.IsFakeIPBuiltinEnabled()
-		if _, _, err := s.mutateIR(ConfigApplyDebouncedReload, 50*time.Millisecond, func(cur *schema.ConfigIR) error {
-			be := cur.DNS.IsFakeIPBuiltinEnabled()
-			if req.BuiltinEnabled != nil {
-				be = *req.BuiltinEnabled
-			}
-			cur.DNS.SetFakeIPBuiltinEnabled(be)
-			cur.DNS.FakeIPFilter = normalized
-			cur.UpdatedAt = time.Now()
-			builtinEnabled = be
-			return nil
-		}); err != nil {
+		if req.BuiltinEnabled != nil {
+			builtinEnabled = *req.BuiltinEnabled
+		}
+		ir.DNS.SetFakeIPBuiltinEnabled(builtinEnabled)
+		ir.DNS.FakeIPFilter = nextFilters
+		ir.DNS.NoAAAADomains = nextNoAAAA
+		ir.DNS.ECSEnabled = nextECSEnabled
+		ir.DNS.ECSSubnet = nextECSSubnet
+		ir.UpdatedAt = time.Now()
+
+		if err := s.applyConfigIRDebounced(ir, 50*time.Millisecond); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			sendJSON(w, map[string]any{"error": "failed to persist IR: " + err.Error()})
 			return
 		}
 		if s.logBuffer != nil {
-			s.logBuffer.Add("INFO", "DNS", fmt.Sprintf("Fake-IP 兼容白名单已更新 (builtin=%v, builtin_count=%d, custom=%d)",
-				builtinEnabled, schema.BuiltinFakeIPFilterCount(), len(normalized)))
+			s.logBuffer.Add("INFO", "DNS", fmt.Sprintf("DNS 策略已更新 (builtin=%v, custom=%d, no_aaaa=%d, ecs=%v/%s)",
+				builtinEnabled, len(nextFilters), len(nextNoAAAA), nextECSEnabled, nextECSSubnet))
 		}
 		sendJSON(w, map[string]any{
 			"builtin_enabled": builtinEnabled,
 			"builtin_count":   schema.BuiltinFakeIPFilterCount(),
-			"custom_domains":  normalized,
+			"custom_domains":  nextFilters,
+			"no_aaaa_domains": nextNoAAAA,
+			"ecs_enabled":     nextECSEnabled,
+			"ecs_subnet":      nextECSSubnet,
 		})
 		return
 	default:
@@ -901,6 +1019,245 @@ func (s *Server) handleSystemBackupImport(w http.ResponseWriter, r *http.Request
 	sendJSON(w, map[string]any{
 		"ok":             true,
 		"restored_items": restoredItems,
+	})
+}
+
+func (s *Server) handlePrivacyDiagnosticBundle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	memSnap := s.getLiveMemorySnapshot()
+	in := backup.PrivacyBundleInput{
+		DataDir:     s.dataDir(),
+		Version:     version,
+		AppVmRSSMB:  memSnap.appVmRSS,
+		CoreVmRSSMB: memSnap.coreVmRSS,
+		TotalRAMMB:  int(perf.DetectTotalRAMMb()),
+	}
+	if s.engMgr != nil {
+		in.ActiveEngine = string(s.engMgr.GetActiveEngine())
+		if ir := s.engMgr.GetIR(); ir != nil {
+			in.ProxyMode = string(ir.Meta.ProxyMode)
+			if ir.DNS.EnableFakeIP {
+				in.DNSMode = "fake-ip"
+			} else {
+				in.DNSMode = "real-ip"
+			}
+			caps := s.buildCapabilitiesPayload(ir)
+			if cv, ok := caps["core_versions"].(map[string]string); ok {
+				in.CoreVersions = cv
+			} else if cvAny, ok := caps["core_versions"].(map[string]any); ok {
+				m := make(map[string]string, len(cvAny))
+				for k, v := range cvAny {
+					m[k] = fmt.Sprintf("%v", v)
+				}
+				in.CoreVersions = m
+			}
+		}
+	}
+	if s.webhookMgr != nil {
+		mc := s.webhookMgr.GetMaskedConfig()
+		in.WebhookEnabled = mc.Enabled
+		in.WebhookHasSec = mc.HasSecret
+		in.WebhookCooldown = mc.CooldownMinutes
+		in.WebhookRecords = len(s.webhookMgr.GetHistory())
+	}
+	if s.logBuffer != nil {
+		rawLogs := s.logBuffer.GetLogs(40)
+		in.RecentLogs = make([]backup.PrivacyLogEntry, 0, len(rawLogs))
+		for _, entry := range rawLogs {
+			in.RecentLogs = append(in.RecentLogs, backup.PrivacyLogEntry{
+				Time:    entry.Timestamp,
+				Level:   entry.Level,
+				Source:  entry.Module,
+				Message: entry.Message,
+			})
+		}
+	}
+	if s.rosMgr != nil {
+		if cfg := s.rosMgr.GetConfig(); cfg != nil {
+			in.ExtraSecrets = append(in.ExtraSecrets, cfg["host"], cfg["user"], cfg["password"])
+		}
+	}
+
+	raw, _, err := backup.BuildPrivacyDiagnosticBundle(in)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	filename := fmt.Sprintf("cubex-privacy-diagnostics-%s-%s.json", time.Now().Format("20060102-150405"), version)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) handleSystemBackupV2Export(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Passphrase       string `json:"passphrase"`
+		IncludeHostCreds bool   `json:"include_host_creds"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req)
+	}
+
+	bundle, err := backup.ExportPortableBackup(s.dataDir(), version, req.Passphrase, req.IncludeHostCreds)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	raw, err := json.MarshalIndent(bundle, "", "  ")
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		sendJSON(w, map[string]any{"ok": false, "error": "序列化备份文件失败: " + err.Error()})
+		return
+	}
+
+	modeTag := "share"
+	if bundle.Encrypted {
+		modeTag = "enc"
+	}
+	filename := fmt.Sprintf("cubex-backup-%s-%s-%s.cubex-backup.json", time.Now().Format("20060102-150405"), version, modeTag)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) handleSystemBackupV2Import(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, backup.MaxPortableBackupBytes+1024*64)
+	var rawJSON []byte
+	var passphrase string
+
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(backup.MaxPortableBackupBytes); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			sendJSON(w, map[string]any{"ok": false, "error": "上传内容超过 8 MiB 或格式无效: " + err.Error()})
+			return
+		}
+		passphrase = r.FormValue("passphrase")
+		var file io.ReadCloser
+		var err error
+		for _, field := range []string{"file", "backup", "package"} {
+			file, _, err = r.FormFile(field)
+			if err == nil {
+				break
+			}
+		}
+		if err != nil && r.MultipartForm != nil {
+			for _, files := range r.MultipartForm.File {
+				if len(files) > 0 {
+					file, err = files[0].Open()
+					break
+				}
+			}
+		}
+		if err != nil || file == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			sendJSON(w, map[string]any{"ok": false, "error": "未检测到 .cubex-backup.json 备份文件"})
+			return
+		}
+		defer file.Close()
+		rawJSON, err = io.ReadAll(io.LimitReader(file, backup.MaxPortableBackupBytes+1))
+		if err != nil || len(rawJSON) > backup.MaxPortableBackupBytes {
+			w.WriteHeader(http.StatusBadRequest)
+			sendJSON(w, map[string]any{"ok": false, "error": "备份文件读取失败或超过 8 MiB 限制"})
+			return
+		}
+	} else {
+		body, err := io.ReadAll(io.LimitReader(r.Body, backup.MaxPortableBackupBytes+1))
+		if err != nil || len(body) > backup.MaxPortableBackupBytes {
+			w.WriteHeader(http.StatusBadRequest)
+			sendJSON(w, map[string]any{"ok": false, "error": "请求体积超过 8 MiB 安全限制"})
+			return
+		}
+		var env struct {
+			Passphrase string          `json:"passphrase"`
+			Backup     json.RawMessage `json:"backup"`
+			BackupJSON string          `json:"backup_json"`
+			Format     string          `json:"format"`
+		}
+		if json.Unmarshal(body, &env) == nil && (len(bytes.TrimSpace(env.Backup)) > 0 || strings.TrimSpace(env.BackupJSON) != "") {
+			passphrase = env.Passphrase
+			if len(bytes.TrimSpace(env.Backup)) > 0 {
+				rawJSON = env.Backup
+			} else {
+				rawJSON = []byte(env.BackupJSON)
+			}
+		} else {
+			rawJSON = body
+			passphrase = strings.TrimSpace(r.Header.Get("X-Backup-Passphrase"))
+		}
+	}
+
+	s.subSyncMu.Lock()
+	defer s.subSyncMu.Unlock()
+	var prevIR *schema.ConfigIR
+	if s.engMgr != nil {
+		if cur := s.engMgr.GetIR(); cur != nil {
+			prevIR = cur.Clone()
+		}
+	}
+
+	result, err := backup.ImportPortableBackup(s.dataDir(), rawJSON, passphrase, func(restoredIR *schema.ConfigIR) error {
+		if restoredIR != nil && s.engMgr != nil {
+			if err := s.engMgr.DryRunValidateIR(restoredIR); err != nil {
+				return err
+			}
+			if err := s.engMgr.UpdateIRWithErr(restoredIR); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		if prevIR != nil && s.engMgr != nil {
+			_ = s.engMgr.UpdateIRWithErr(prevIR)
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+
+	if s.engMgr != nil {
+		if curIR := s.engMgr.GetIR(); curIR != nil {
+			s.UpdateIRAndReload(curIR, 50*time.Millisecond)
+		}
+	}
+	if s.devMgr != nil {
+		s.devMgr.Reload()
+	}
+	if s.webhookMgr != nil {
+		s.webhookMgr.Reload()
+	}
+	if s.logBuffer != nil {
+		s.logBuffer.Add("INFO", "BACKUP", fmt.Sprintf("v2 迁移恢复成功（来源架构:%s -> 当前:%s，文件:%d 项）", result.SourceArch, result.TargetArch, len(result.RestoredItems)))
+	}
+
+	sendJSON(w, map[string]any{
+		"ok":                 true,
+		"restored_items":     result.RestoredItems,
+		"source_arch":        result.SourceArch,
+		"target_arch":        result.TargetArch,
+		"arch_normalized":    result.ArchNormalized,
+		"encrypted":          result.Encrypted,
+		"desensitized":       result.Desensitized,
+		"include_host_creds": result.IncludeHostCreds,
 	})
 }
 

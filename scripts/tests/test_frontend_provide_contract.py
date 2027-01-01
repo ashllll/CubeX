@@ -36,6 +36,21 @@ def extract_app_keys(text: str) -> set:
 
 
 class ProvideContractTest(unittest.TestCase):
+    def test_log_primary_tabs(self):
+        logs = (COMPONENTS / "modals/LogsModal.vue").read_text(encoding="utf-8")
+        tabs = logs.split("connViewMode = 'device'", 1)[1].split("</div>", 1)[0]
+        for mode in ("domain", "flat"):
+            self.assertIn(f"connViewMode = '{mode}'", tabs)
+
+    def test_provided_shorthand_keys_have_setup_bindings(self):
+        text = APP.read_text(encoding="utf-8")
+        setup = text.split("<script setup>")[-1].split("provide('cubexApp'")[0]
+        declared = set(re.findall(r"^(?:const|let|(?:async )?function|import)\s+(\w+)", setup, re.M))
+        for group in re.findall(r"^(?:const|let|import)\s*\{([^}]+)\}", setup, re.M):
+            for item in group.split(","):
+                declared.add(item.split(":")[-1].split(" as ")[-1].strip())
+        self.assertFalse(provide_keys(text) - declared, sorted(provide_keys(text) - declared))
+
     def test_consumers_only_reference_provided_keys(self):
         app_text = APP.read_text(encoding="utf-8")
         provided = provide_keys(app_text)

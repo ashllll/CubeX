@@ -10,27 +10,27 @@ import (
 // CompilerPolicy contains decisions shared by the Mihomo and sing-box renderers.
 // IR is a sanitized, portable-prepared copy when requested; it never aliases caller state.
 type CompilerPolicy struct {
-	IR                 *schema.ConfigIR
-	DirectPassthrough  bool
-	ForeignGroup       string
-	HasUsableProxies   bool
-	HasProxyPath       bool
-	Portable           bool
-	SlotEnabled        bool
-	Slot               SlotCompileOptions
-	DNSPolicy          DomainDNSPolicy
-	DNSRewriteEnabled  bool
-	MihomoFakeIPRange  string
-	SingboxFakeIPRange string
-	DNSRewrites        []schema.DNSRewriteRule
+	IR                    *schema.ConfigIR
+	DirectPassthrough     bool
+	ForeignGroup          string
+	HasUsableProxies      bool
+	HasProxyPath          bool
+	Portable              bool
+	SlotEnabled           bool
+	Slot                  SlotCompileOptions
+	DNSPolicy             DomainDNSPolicy
+	DNSRewriteEnabled     bool
+	MihomoFakeIPRange     string
+	SingboxFakeIPRange    string
+	DNSRewrites           []schema.DNSRewriteRule
 	MediaKeywords         []string
 	MediaSuffixes         []string
 	MediaMetadataSuffixes []string
 	MediaBulkSuffixes     []string
-	HealthSentinelHost string
-	HealthSentinelIPv4 string
-	hadOriginalProxies bool
-	disabledNodeNames  map[string]bool
+	HealthSentinelHost    string
+	HealthSentinelIPv4    string
+	hadOriginalProxies    bool
+	disabledNodeNames     map[string]bool
 }
 
 // PolicyOptions carries host/environment inputs that affect engine-neutral decisions.
@@ -73,8 +73,8 @@ func CompilePolicy(ir *schema.ConfigIR, slot *SlotCompileOptions, opts PolicyOpt
 	hasProxies := hasUsableProxyNodes(prepared)
 	hasProxyPath := !direct && hasProxies && foreign != "" && foreign != "DIRECT" && foreign != "direct" && foreign != "REJECT" && foreign != "block"
 	var extraMedia []string
-	if prepared.FamilyScenes != nil {
-		extraMedia = prepared.FamilyScenes.CustomMediaDomains
+	if ir.FamilyScenes != nil {
+		extraMedia = ir.FamilyScenes.CustomMediaDomains
 	}
 	keywords, metadataSuffixes, bulkSuffixes := ResolveMediaDomainsSplit(extraMedia)
 	suffixes := make([]string, 0, len(metadataSuffixes)+len(bulkSuffixes))
@@ -94,27 +94,27 @@ func CompilePolicy(ir *schema.ConfigIR, slot *SlotCompileOptions, opts PolicyOpt
 		}
 	}
 	return &CompilerPolicy{
-		IR:                 prepared,
-		DirectPassthrough:  direct,
-		ForeignGroup:       foreign,
-		HasUsableProxies:   hasProxies,
-		HasProxyPath:       hasProxyPath,
-		Portable:           portable,
-		SlotEnabled:        slotEnabled,
-		Slot:               slotOptions,
-		DNSPolicy:          ResolveDomainDNSPolicy(prepared, opts.HasCNDomainMRS),
-		DNSRewriteEnabled:  prepared.DNSRewriteEnabled,
-		MihomoFakeIPRange:  ResolveCoreFakeIPRange(prepared.DNS.FakeIPRange, schema.EngineMihomo),
-		SingboxFakeIPRange: ResolveCoreFakeIPRange(prepared.DNS.FakeIPRange, schema.EngineSingbox),
-		DNSRewrites:        rewrites,
+		IR:                    prepared,
+		DirectPassthrough:     direct,
+		ForeignGroup:          foreign,
+		HasUsableProxies:      hasProxies,
+		HasProxyPath:          hasProxyPath,
+		Portable:              portable,
+		SlotEnabled:           slotEnabled,
+		Slot:                  slotOptions,
+		DNSPolicy:             ResolveDomainDNSPolicy(prepared, opts.HasCNDomainMRS),
+		DNSRewriteEnabled:     prepared.DNSRewriteEnabled,
+		MihomoFakeIPRange:     ResolveCoreFakeIPRange(prepared.DNS.FakeIPRange, schema.EngineMihomo),
+		SingboxFakeIPRange:    ResolveCoreFakeIPRange(prepared.DNS.FakeIPRange, schema.EngineSingbox),
+		DNSRewrites:           rewrites,
 		MediaKeywords:         keywords,
 		MediaSuffixes:         suffixes,
 		MediaMetadataSuffixes: metadataSuffixes,
 		MediaBulkSuffixes:     bulkSuffixes,
-		HealthSentinelHost: CubexHealthSentinelHost,
-		HealthSentinelIPv4: CubexHealthSentinelIPv4,
-		hadOriginalProxies: hadOrigProxies,
-		disabledNodeNames:  disabledNodes,
+		HealthSentinelHost:    CubexHealthSentinelHost,
+		HealthSentinelIPv4:    CubexHealthSentinelIPv4,
+		hadOriginalProxies:    hadOrigProxies,
+		disabledNodeNames:     disabledNodes,
 	}, nil
 }
 

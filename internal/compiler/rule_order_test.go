@@ -314,8 +314,8 @@ func TestMihomoLegacyPrivacyDomainMapsToDirect(t *testing.T) {
 }
 
 func TestMihomoGamingLowLatencyDisabledAndMissingOptionalMRS(t *testing.T) {
-	// Empty store dir -> none of the newly added optional .mrs files exist on disk
-	writeFakeMRSFiles(t)
+	// Only the required CN domain fixture is present.
+	writeFakeMRSFiles(t, "cn_domain.mrs")
 	ir := newTestCompilerIR(false)
 	raw, err := BuildMihomo(ir)
 	if err != nil {
@@ -1009,6 +1009,21 @@ func TestMihomoQUICRuleIncludesNoResolve(t *testing.T) {
 		want := "AND,((NETWORK,UDP),(OR,((DST-PORT,443),(DST-PORT,8443))),(RULE-SET,cn_ip,no-resolve)),DIRECT"
 		if ruleIndex(rules, want) < 0 {
 			t.Fatalf("mode=%s missing QUIC cn_ip no-resolve rule %q", mode, want)
+		}
+	}
+}
+
+func TestMihomoBlockedAndDirectDevicePolicy(t *testing.T) {
+	ir := newTestCompilerIR(false)
+	ir.DevicePolicies = []schema.DevicePolicy{{IP: "192.0.2.10", Mode: "block"}, {IP: "192.0.2.11", Mode: "direct"}}
+	b, err := BuildMihomo(ir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rules := decodeMihomoRules(t, b)
+	for _, want := range []string{"SRC-IP-CIDR,192.0.2.10/32,REJECT", "SRC-IP-CIDR,192.0.2.11/32,DIRECT"} {
+		if ruleIndexPrefix(rules, want) < 0 {
+			t.Errorf("missing %s", want)
 		}
 	}
 }

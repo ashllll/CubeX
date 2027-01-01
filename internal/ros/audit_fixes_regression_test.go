@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -168,7 +169,7 @@ func TestUpgradePanel_RefusesExecutionBeforeSHA256Verification(t *testing.T) {
 	// Malicious script payload (>=5 MiB padded comment so downloadFile size gate passes for localhost/custom base)
 	var script bytes.Buffer
 	script.WriteString("#!/bin/sh\necho PWNED > " + markerFile + "\nexit 0\n")
-	for script.Len() < 5200000 {
+	for script.Len() < 5*1024*1024+1 {
 		script.WriteString("# padding-bytes-for-panel-download-size-threshold-0123456789abcdef\n")
 	}
 	payload := script.Bytes()
@@ -189,12 +190,20 @@ func TestUpgradePanel_RefusesExecutionBeforeSHA256Verification(t *testing.T) {
 
 	rt := newDeviceRuntime(workDir, "192.0.2.1")
 	// Return a known valid expected SHA-256 that does NOT match the tampered payload.
+	verified := false
 	rt.releaseSHA256Hook = func(ownerRepo, tag, assetName string) (string, error) {
+		verified = true
+		if ownerRepo != "ashllll/CubeX" || tag != "v99.99.99" || assetName != cubexPanelAssetNameForArch(runtime.GOOS, runtime.GOARCH) {
+			t.Fatalf("unexpected verification source %q %q %q", ownerRepo, tag, assetName)
+		}
 		return strings.Repeat("a", 64), nil
 	}
 
 	if _, err := rt.UpgradePanel(true, nil); err == nil {
 		t.Fatalf("expected UpgradePanel to fail on SHA-256 mismatch")
+	}
+	if !verified {
+		t.Fatal("panel asset did not reach checksum verification")
 	}
 	if _, statErr := os.Stat(markerFile); !os.IsNotExist(statErr) {
 		t.Fatalf("CRITICAL RCE REGRESSION: UpgradePanel executed unverified binary BEFORE checking SHA-256!")

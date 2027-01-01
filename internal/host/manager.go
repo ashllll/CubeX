@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -31,15 +32,22 @@ import (
 
 // HostConfig stores the SSH credentials for communicating with the host OS (e.g., fnOS, PVE, Debian, Ubuntu, iKuai).
 type HostConfig struct {
-	Enabled          bool   `json:"enabled"`
-	Host             string `json:"host"`
-	Port             int    `json:"port"`
-	Scheme           string `json:"scheme,omitempty"` // "", "http", "https"
-	User             string `json:"user"`
-	Password         string `json:"password"`
-	PrivateKey       string `json:"private_key"`
-	PlatformType     string `json:"platform_type,omitempty"` // "auto", "routeros", "ikuai", "openwrt", "linux"
-	PreserveHostDHCP bool   `json:"preserve_host_dhcp,omitempty"`
+	Enabled            bool   `json:"enabled"`
+	Host               string `json:"host"`
+	Port               int    `json:"port"`
+	Scheme             string `json:"scheme,omitempty"` // "", "http", "https"
+	User               string `json:"user"`
+	Password           string `json:"password"`
+	PrivateKey         string `json:"private_key"`
+	PlatformType       string `json:"platform_type,omitempty"` // "auto", "routeros", "ikuai", "openwrt", "linux"
+	PreserveHostDHCP   bool   `json:"preserve_host_dhcp,omitempty"`
+	RouteTelegramCIDRs *bool  `json:"route_telegram_cidrs,omitempty"`
+}
+
+// ShouldRouteTelegramCIDRs reports whether companion main-router sync should inject static routes
+// for Telegram official direct-IP CIDRs (defaults to true when unset).
+func (c HostConfig) ShouldRouteTelegramCIDRs() bool {
+	return c.RouteTelegramCIDRs == nil || *c.RouteTelegramCIDRs
 }
 
 // HostRouterClient represents a sanitized LAN/VLAN device discovered from a companion main router.
@@ -620,13 +628,58 @@ func (m *Manager) RunCommand(cfg HostConfig, cmdStr string) (string, error) {
 	return out, nil
 }
 
+const longSSHCmdThreshold = 4096
+
+func prepareSSHExecCmd(cmdStr string, hasStdin bool) (execCmd string, stdinPayload string) {
+	if len(cmdStr) > longSSHCmdThreshold && !hasStdin && !strings.Contains(cmdStr, "sudo -S") {
+		payload := cmdStr
+		if !strings.HasSuffix(payload, "\n") {
+			payload += "\n"
+		}
+		return "sh -s", payload
+	}
+	return cmdStr, ""
+}
+
 func runSSHSessionWithTimeout(session interface {
 	Run(string) error
 	Close() error
 }, cmdStr string, timeout time.Duration) error {
+	sshSess, isRealSSH := session.(*ssh.Session)
+	hasStdin := isRealSSH && sshSess != nil && sshSess.Stdin != nil
+	execCmd, stdinPayload := prepareSSHExecCmd(cmdStr, hasStdin)
+	if stdinPayload != "" && isRealSSH && sshSess != nil {
+		stdinPipe, err := sshSess.StdinPipe()
+		if err != nil {
+			return fmt.Errorf("open ssh stdin pipe failed: %w", err)
+		}
+		if err := sshSess.Start(execCmd); err != nil {
+			_ = stdinPipe.Close()
+			return err
+		}
+		netutil.SafeGo("hostSSHWrite", func() {
+			_, _ = io.WriteString(stdinPipe, stdinPayload)
+			_ = stdinPipe.Close()
+		})
+		done := make(chan error, 1)
+		netutil.SafeGo("hostSSHWait", func() {
+			done <- sshSess.Wait()
+		})
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case err := <-done:
+			return err
+		case <-timer.C:
+			_ = stdinPipe.Close()
+			_ = sshSess.Signal(ssh.SIGKILL)
+			_ = sshSess.Close()
+			return fmt.Errorf("SSH command timed out after %v", timeout)
+		}
+	}
 	done := make(chan error, 1)
-	netutil.SafeGo("runSSHSessionWithTimeout_989", func() {
-		done <- session.Run(cmdStr)
+	netutil.SafeGo("hostSSHRun", func() {
+		done <- session.Run(execCmd)
 	})
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -634,6 +687,9 @@ func runSSHSessionWithTimeout(session interface {
 	case err := <-done:
 		return err
 	case <-timer.C:
+		if sigSess, ok := session.(interface{ Signal(ssh.Signal) error }); ok {
+			_ = sigSess.Signal(ssh.SIGKILL)
+		}
 		_ = session.Close()
 		return fmt.Errorf("SSH command timed out after %v", timeout)
 	}
@@ -816,11 +872,11 @@ func (m *Manager) FetchHostRouterClients(maxLimit int) []HostRouterClient {
 	switch plat {
 	case "ikuai":
 		client := ikuai.NewClient(ikuai.Config{
-			Host:             cfg.Host,
-			Port:             cfg.Port,
-			User:             cfg.User,
-			Password:         cfg.Password,
-			PreserveHostDHCP: cfg.PreserveHostDHCP,
+			Host:               cfg.Host,
+			Port:               cfg.Port,
+			User:               cfg.User,
+			Password:           cfg.Password,
+			RouteTelegramCIDRs: cfg.RouteTelegramCIDRs, PreserveHostDHCP: cfg.PreserveHostDHCP,
 		})
 		rows, err := client.FetchLANClients(maxLimit)
 		if err != nil || len(rows) == 0 {
@@ -835,11 +891,11 @@ func (m *Manager) FetchHostRouterClients(maxLimit int) []HostRouterClient {
 		return out
 	case "openwrt", "istoreos":
 		client := openwrt.NewClient(openwrt.Config{
-			Host:             cfg.Host,
-			Port:             cfg.Port,
-			User:             cfg.User,
-			Password:         cfg.Password,
-			PreserveHostDHCP: cfg.PreserveHostDHCP,
+			Host:               cfg.Host,
+			Port:               cfg.Port,
+			User:               cfg.User,
+			Password:           cfg.Password,
+			RouteTelegramCIDRs: cfg.RouteTelegramCIDRs, PreserveHostDHCP: cfg.PreserveHostDHCP,
 		})
 		rows, err := client.FetchLANClients(maxLimit)
 		if err != nil || len(rows) == 0 {

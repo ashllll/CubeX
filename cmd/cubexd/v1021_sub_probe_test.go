@@ -153,6 +153,16 @@ func TestV1021_SubEntityMismatchBypassesDebounce(t *testing.T) {
 		t.Fatalf("expected forced entity-repair log entry, got logs: %+v", srv.logBuffer.GetLogs(32))
 	}
 
+	if rec.Code != http.StatusOK {
+		if len(collectSubProxies(mgr.GetIR().Proxies, "sub_mismatch")) != 0 {
+			t.Fatal("failed reload did not roll back")
+		}
+		retry := httptest.NewRecorder()
+		successfulRefresh(srv).serveUpdate(retry, httptest.NewRequest(http.MethodPost, "/api/v1/sub/update", strings.NewReader(`{"id":"sub_mismatch"}`)))
+		if retry.Code != http.StatusOK {
+			t.Fatalf("retry: %d %s", retry.Code, retry.Body.String())
+		}
+	}
 	updatedIR := mgr.GetIR()
 	found := 0
 	for _, p := range updatedIR.Proxies {

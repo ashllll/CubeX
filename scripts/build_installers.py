@@ -40,6 +40,10 @@ def extract_common_version() -> str:
 
 def build_install_sh() -> str:
     ver = extract_common_version()
+    with open(os.path.join(ROOT, "internal", "ros", "panel_repository.conf"), encoding="ascii") as f:
+        repo = f.read().strip()
+    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repo) or repo.endswith(("/.", "/..")):
+        raise ValueError("invalid panel release repository")
     common = read_mod("common.sh")
     fnos = read_mod("platform_fnos.sh")
     ow = read_mod("platform_openwrt_docker.sh")
@@ -54,6 +58,7 @@ def build_install_sh() -> str:
 # ═════════════════════════════════════════════════════════════════════════════
 set -e
 
+CUBEX_RELEASE_REPO="{repo}"
 {common}
 {fnos}
 {ow}
@@ -169,6 +174,10 @@ if [ -n "$CUSTOM_PKG" ]; then
 fi
 
 [ -z "$CUSTOM_VER" ] && CUSTOM_VER="${{CUBEX_VERSION:-}}"
+if [ -n "$CUSTOM_VER" ] && ! cubex_valid_release_tag "$CUSTOM_VER"; then
+    msg "Invalid CubeX release tag" >&2
+    exit 2
+fi
 REL_TAG="{ver}"
 CURRENT_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd || pwd)"
 

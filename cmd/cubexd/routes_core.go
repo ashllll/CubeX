@@ -12,6 +12,7 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/dnsrewrite"
 	"github.com/zyeyefyass/CubeX/internal/engine"
 	"github.com/zyeyefyass/CubeX/internal/host"
+	"github.com/zyeyefyass/CubeX/internal/perf"
 	"github.com/zyeyefyass/CubeX/internal/probe"
 	"github.com/zyeyefyass/CubeX/internal/ros"
 	"github.com/zyeyefyass/CubeX/internal/schema"
@@ -68,8 +69,15 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 				panelPort = p
 			}
 		}
-		doc := diagnostics.RunDoctorCardWithWorkDir(r.Context(), detectOutboundIP(), panelPort, "198.18.0.0/15", s.workDir)
 		activeCore := string(s.engMgr.GetActiveEngine())
+		mbps, nodeName, hasSpeed := s.ensureBandwidthProber().LatestCachedSummary()
+		doc := diagnostics.RunDoctorCardWithOptions(r.Context(), detectOutboundIP(), panelPort, "198.18.0.0/15", s.workDir, diagnostics.DoctorOptions{
+			ActiveCoreAlive: s.engMgr.IsCoreReady(),
+			ActiveCoreName:  activeCore,
+			CachedMbps:      mbps,
+			CachedNode:      nodeName,
+			HasCachedSpeed:  hasSpeed,
+		})
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"code": 0,
 			"data": map[string]any{
@@ -115,6 +123,8 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/status", s.handleSystemStatus)
 	mux.HandleFunc("/api/v1/system/status", s.handleSystemStatus)
 	mux.HandleFunc("/api/v1/system/capabilities", s.handleSystemCapabilities)
+	mux.HandleFunc("/api/v1/system/webhook", s.handleSystemWebhookDispatch)
+	mux.HandleFunc("/api/v1/system/webhook/test", s.handleSystemWebhookTest)
 
 	// v9.9.5 Theme Engine API routes
 	mux.HandleFunc("/api/v1/themes", s.handleThemesList)
@@ -205,6 +215,9 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/config/subscriptions/delete", s.handleSubDelete)
 	mux.HandleFunc("/api/v1/config/subscriptions/toggle", s.handleSubToggle)
 	mux.HandleFunc("/api/v1/config/subscriptions/node/batch-add", s.handleNodeBatchAdd)
+
+	mux.HandleFunc("/api/v1/config/subscriptions/node/update", s.handleNodeUpdate)
+	mux.HandleFunc("/api/v1/config/subscriptions/node/test-exit", s.handleNodeExitQuickCheck)
 	mux.HandleFunc("/api/v1/config/subscriptions/node/delete", s.handleNodeDelete)
 	mux.HandleFunc("/api/v1/config/subscriptions/node/toggle", s.handleNodeToggle)
 	mux.HandleFunc("/api/v1/engine/group/select", s.handleGroupSelect)
@@ -213,6 +226,8 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/engine/proxy/delay", s.handleProxyDelay)
 	mux.HandleFunc("/api/v1/config/routing/group/add", s.handleCustomGroupAdd)
 	mux.HandleFunc("/api/v1/config/routing/minimal-toggle", s.handleMinimalGroupsToggle)
+	mux.HandleFunc("/api/v1/groups/rule-toggle", s.handleGroupRuleToggle)
+
 	mux.HandleFunc("/api/v1/config/routing/group/delete", s.handleCustomGroupDelete)
 	mux.HandleFunc("/api/v1/config/subscriptions/edit", s.handleSubEdit)
 	mux.HandleFunc("/api/v1/sub/portable/info", s.handlePortableSubInfo)
@@ -233,6 +248,9 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/ros/config", s.handleROSConfig)
 	// 7. 4-Tier Version Overview & Upgrades (CubeX, Cores, GeoData, Host)
 	mux.HandleFunc("/api/v1/system/overview", s.handleSystemOverview)
+	mux.HandleFunc("/api/v1/system/storage", s.handleSystemStorage)
+	mux.HandleFunc("/api/v1/system/storage/clean", s.handleSystemStorageClean)
+
 	mux.HandleFunc("/api/v1/upgrade/core", s.handleUpgradeCore)
 	mux.HandleFunc("/api/v1/upgrade/geodata", s.handleUpgradeGeoData)
 	mux.HandleFunc("/api/v1/upgrade/panel", s.handleUpgradePanel)
@@ -336,6 +354,10 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/ros/ipv6/setup", s.handleROSIpv6Setup)
 	mux.HandleFunc("/api/v1/system/latency", s.handleSystemLatency)
 	mux.HandleFunc("/api/v1/rules/trace", s.handleRulesTrace)
+	mux.HandleFunc("/api/v1/rules/session/start", s.handleSessionTraceStart)
+	mux.HandleFunc("/api/v1/rules/session/status", s.handleSessionTraceStatus)
+	mux.HandleFunc("/api/v1/rules/session/stop", s.handleSessionTraceStop)
+
 	// 12.3 v9.4.0 User Overrides & Top-N Client Inspector
 	mux.HandleFunc("/api/v1/rules/overrides", s.handleRuleOverrides)
 	// 13. Ring Log Terminal & Desensitized Diagnostic Package Export
@@ -418,7 +440,7 @@ func gzipMiddleware(next http.Handler) http.Handler {
 		}
 		// CRITICAL GUARD: Exempt pre-compressed gzip archives and theme assets (video & image streams) from gzip middleware
 		// This prevents double-compression on .tar.gz/.json.gz downloads and preserves HTTP 206 Partial Content for media.
-		if r.URL.Path == "/api/v1/system/backup/export" || r.URL.Path == "/api/v1/diag/bundle" ||
+		if strings.HasPrefix(r.URL.Path, "/api/v1/system/backup/") || r.URL.Path == "/api/v1/diag/bundle" ||
 			strings.HasPrefix(r.URL.Path, "/sub/rules/") ||
 			(strings.Contains(r.URL.Path, "/themes/") && strings.Contains(r.URL.Path, "/assets/")) {
 			next.ServeHTTP(w, r)
@@ -670,7 +692,11 @@ func (s *Server) handleSystemStatus(w http.ResponseWriter, r *http.Request) {
 	runtime.ReadMemStats(&m)
 	ir := s.engMgr.GetIR()
 	lastRes := s.engMgr.GetLastResult()
-	appRSS, coreRSS, totalOverhead := s.getLiveMemoryMetrics()
+
+	memSnap := s.getLiveMemorySnapshot()
+	appRSS := memSnap.appVmRSS
+	coreRSS := memSnap.coreVmRSS
+	totalOverhead := appRSS + coreRSS
 	faultStatus := s.engMgr.GetEngineFaultStatus()
 	lifecycle := s.engMgr.GetLifecycleSnapshot()
 	coreReady := s.engMgr.IsCoreReady()
@@ -718,41 +744,87 @@ func (s *Server) handleSystemStatus(w http.ResponseWriter, r *http.Request) {
 			"status_code":      statusCode,
 			"status_label":     statusLabel,
 		},
-		"host_ip":                     s.detectHostIP(),
-		"uptime_seconds":              int64(time.Since(startTime).Seconds()),
-		"active_engine":               s.engMgr.GetActiveEngine(),
-		"edition":                     ir.Meta.Edition,
-		"proxy_mode":                  ir.Meta.ProxyMode,
-		"proxy_paused":                ir.Meta.ProxyPaused,
-		"pre_pause_mode":              ir.Meta.PrePauseMode,
-		"active_profile":              ir.Meta.ActiveProfile,
-		"memory_mb":                   appRSS + coreRSS,
-		"app_memory_mb":               appRSS,
-		"memory_alloc_mb":             float64(m.Alloc) / 1024 / 1024,
-		"memory_sys_mb":               float64(m.Sys) / 1024 / 1024,
-		"core_memory_mb":              coreRSS,
-		"total_overhead_mb":           totalOverhead,
-		"memory_bytes":                int64(totalOverhead * 1024 * 1024),
-		"goroutines":                  runtime.NumGoroutine(),
-		"os":                          runtime.GOOS,
-		"arch":                        runtime.GOARCH,
-		"last_switch_res":             lastRes,
-		"engine_circuit_broken":       faultStatus.CircuitBroken,
-		"engine_fault_reason":         faultStatus.CircuitBrokenReason,
-		"last_core_error":             faultStatus.LastCoreError,
-		"tun_ready":                   faultStatus.TunReady,
-		"tun_detail":                  faultStatus.TunDetail,
-		"tun_interface":               ir.Network.TunInterface,
-		"tproxy_port":                 ir.Network.TProxyPort,
-		"dns_port":                    ir.Network.DNSPort,
-		"clash_api_port":              ir.Network.ClashAPIPort,
-		"total_proxies":               len(ir.Proxies),
-		"total_subscriptions":         len(ir.Subscriptions),
-		"subscription_quota_warnings": schema.OverQuotaSubscriptions(ir.Subscriptions),
-		"initialized":                 len(ir.Proxies) > 0 || len(ir.Subscriptions) > 0,
-		"store_mode":                  s.isStoreSafeMode(),
-		"in_docker":                   isSupervisedContainerEnv(),
+
+		"host_ip": s.detectHostIP(),
+
+		"uptime_seconds": int64(time.Since(startTime).Seconds()),
+
+		"active_engine": s.engMgr.GetActiveEngine(),
+
+		"edition": ir.Meta.Edition,
+
+		"proxy_mode": ir.Meta.ProxyMode,
+
+		"global_target": ir.Meta.GlobalTarget,
+
+		"proxy_paused": ir.Meta.ProxyPaused,
+
+		"pre_pause_mode": ir.Meta.PrePauseMode,
+
+		"direct_until_unix": ir.Meta.DirectUntilUnix,
+
+		"server_unix": time.Now().Unix(),
+
+		"active_profile": ir.Meta.ActiveProfile,
+
+		"memory_mb": appRSS + coreRSS,
+
+		"app_memory_mb": appRSS,
+
+		"app_vmrss_mb": memSnap.appVmRSS,
+
+		"core_vmrss_mb": memSnap.coreVmRSS,
+
+		"core_pid": memSnap.corePID,
+
+		"mem_source": memSnap.memSource,
+
+		"memory_alloc_mb": float64(m.Alloc) / 1024 / 1024,
+
+		"memory_sys_mb": float64(m.Sys) / 1024 / 1024,
+
+		"core_memory_mb": coreRSS,
+
+		"total_overhead_mb": totalOverhead,
+
+		"memory_bytes": int64(totalOverhead * 1024 * 1024),
+
+		"goroutines": runtime.NumGoroutine(),
+
+		"os": runtime.GOOS,
+
+		"arch": runtime.GOARCH,
+
+		"last_switch_res": lastRes,
+
+		"engine_circuit_broken": faultStatus.CircuitBroken,
+
+		"engine_fault_reason": faultStatus.CircuitBrokenReason,
+
+		"last_core_error": faultStatus.LastCoreError,
+
+		"tun_ready": faultStatus.TunReady,
+
+		"tun_detail": faultStatus.TunDetail,
+
+		"tun_interface": ir.Network.TunInterface,
+
+		"tproxy_port": ir.Network.TProxyPort,
+
+		"dns_port": ir.Network.DNSPort,
+
+		"clash_api_port": ir.Network.ClashAPIPort,
+
+		"total_proxies": len(ir.Proxies),
+
+		"total_subscriptions": len(ir.Subscriptions),
+
+		"initialized": len(ir.Proxies) > 0 || len(ir.Subscriptions) > 0,
+		"store_mode":  s.isStoreSafeMode(),
+		"in_docker":   isSupervisedContainerEnv(),
+
 		"total_groups":                len(ir.Groups),
+		"subscription_quota_warnings": schema.OverQuotaSubscriptions(ir.Subscriptions),
 	}
 	sendJSON(w, resp)
 }
@@ -1281,9 +1353,28 @@ func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, backup.MaxBackupUploadBytes+1))
+	if len(rawBody) > backup.MaxBackupUploadBytes {
+		sendJSONError(w, http.StatusRequestEntityTooLarge, "备份过大")
+		return
+	}
+	if err != nil {
+		http.Error(w, "backup payload invalid or too large", http.StatusBadRequest)
+		return
+	}
+	if backup.IsPrivacyDiagnosticBundle(rawBody) {
+		w.WriteHeader(http.StatusBadRequest)
+		sendJSON(w, map[string]any{"status": "error", "error": "该文件为零隐私社区诊断包（restorable=false），仅用于排障反馈，禁止作为配置备份恢复"})
+		return
+	}
+
 	var b backup.BackupData
-	if err := decodeJSONBody(w, r, 32<<20, &b, false); err != nil {
-		writeDecodeJSONError(w, err)
+
+	if err := json.Unmarshal(rawBody, &b); err != nil {
+
+		http.Error(w, err.Error(), http.StatusBadRequest)
+
 		return
 	}
 	payload := b.IR
@@ -2040,5 +2131,35 @@ func (s *Server) handleTrafficMonthly(w http.ResponseWriter, r *http.Request) {
 		"downlink_human": summary.DownlinkHuman,
 		"total_human":    summary.TotalHuman,
 		"updated_at":     summary.UpdatedAt,
+	})
+}
+
+func (s *Server) handleSystemStorage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	wDir, dDir, logs := s.storageInspectionArgs()
+	rep := perf.InspectStorageFootprint(wDir, dDir, logs)
+	sendJSON(w, map[string]any{
+		"ok":      true,
+		"storage": rep,
+	})
+}
+
+func (s *Server) handleSystemStorageClean(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	wDir, dDir, logs := s.storageInspectionArgs()
+	res := perf.CleanSafeStorageFootprint(wDir, dDir, logs)
+	if s.logBuffer != nil && res.FreedBytes > 0 {
+		s.logBuffer.Add("INFO", "STORAGE", fmt.Sprintf("手动安全瘦身完成: 释放 %.2f MiB（截断日志 %d 个，清理缓存/旧备份 %d 个）",
+			res.FreedMB, res.TruncatedLogs, res.RemovedFiles))
+	}
+	sendJSON(w, map[string]any{
+		"ok":     true,
+		"result": res,
 	})
 }

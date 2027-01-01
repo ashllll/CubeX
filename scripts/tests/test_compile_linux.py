@@ -33,7 +33,7 @@ class CompileLinuxTest(unittest.TestCase):
                 out.write_bytes(out.name.encode())
                 return subprocess.CompletedProcess(cmd, 0)
 
-            with patch.object(build.subprocess, "run", side_effect=compile_one):
+            with patch.object(build, "detect_go_version_output", return_value="go version go1.27.0 linux/amd64"), patch.object(build.subprocess, "run", side_effect=compile_one):
                 self.assertEqual(build.main(), 1)
                 self.assertEqual(prior.read_bytes(), b"previous")
                 fail = False

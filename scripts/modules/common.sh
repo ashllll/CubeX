@@ -10,7 +10,7 @@ RED='\033[0;31m'
 NC='\033[0m'
 BOLD='\033[1m'
 
-CUBEX_DEFAULT_TAG="v10.3.1"
+CUBEX_DEFAULT_TAG="v10.3.8"
 CUBEX_GH_MIRRORS="https://gh-proxy.com DIRECT https://ghfast.top https://ghproxy.net https://gh.ddlc.top"
 CUBEX_FASTEST_MIRROR=""
 
@@ -208,9 +208,9 @@ cubex_probe_fastest_mirror() {
     fi
     for _pfm_m in $CUBEX_GH_MIRRORS; do
         if [ "$_pfm_m" = "DIRECT" ]; then
-            _pfm_probe="https://raw.githubusercontent.com/zyeyefyass/CubeX/main/meta.json"
+            _pfm_probe="https://raw.githubusercontent.com/${CUBEX_RELEASE_REPO}/main/meta.json"
         else
-            _pfm_probe="${_pfm_m}/https://raw.githubusercontent.com/zyeyefyass/CubeX/main/meta.json"
+            _pfm_probe="${_pfm_m}/https://raw.githubusercontent.com/${CUBEX_RELEASE_REPO}/main/meta.json"
         fi
         if command -v curl >/dev/null 2>&1; then
             if curl -4 --http1.1 -fsSL --connect-timeout 3 -m 4 "$_pfm_probe" >/dev/null 2>&1; then
@@ -241,9 +241,19 @@ cubex_ordered_mirrors() {
     fi
 }
 
+# A tag must remain one path component in both asset and checksum URLs.
+cubex_valid_release_tag() {
+    case "$1" in
+        *[!A-Za-z0-9._-]*|*..*|*.) return 1 ;;
+        v[0-9]*|[0-9]*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 cubex_resolve_latest_tag() {
     _rlt_custom="$1"
     if [ -n "$_rlt_custom" ]; then
+        cubex_valid_release_tag "$_rlt_custom" || return 1
         REL_TAG="$_rlt_custom"
         return 0
     fi
@@ -255,33 +265,20 @@ cubex_resolve_latest_tag() {
             _rlt_prefix="${_rlt_m}/"
         fi
 
-        # 1. Preferred: raw meta.json via domestic mirrors (works with curl or BusyBox wget, avoids api.github.com blocking)
-        _rlt_meta=$(_cubex_http_get "${_rlt_prefix}https://raw.githubusercontent.com/zyeyefyass/CubeX/main/meta.json" 6 || true)
-        if [ -n "$_rlt_meta" ]; then
-            _rlt_cand=$(printf '%s\n' "$_rlt_meta" | grep -o '"version": *"[^"]*"' | head -n1 | cut -d'"' -f4 | grep -E '^v?[0-9]+' || true)
-            if [ -n "$_rlt_cand" ]; then
-                case "$_rlt_cand" in
-                    v*) REL_TAG="$_rlt_cand" ;;
-                    *) REL_TAG="v${_rlt_cand}" ;;
-                esac
-                return 0
-            fi
-        fi
-
-        # 2. Fallback: GitHub API releases/latest (curl or wget)
-        _rlt_json=$(_cubex_http_get "${_rlt_prefix}https://api.github.com/repos/zyeyefyass/CubeX/releases/latest" 8 || true)
+        # Only published releases have a complete set of verified assets.
+        _rlt_json=$(_cubex_http_get "${_rlt_prefix}https://api.github.com/repos/${CUBEX_RELEASE_REPO}/releases/latest" 8 || true)
         if [ -n "$_rlt_json" ]; then
             _rlt_cand=$(printf '%s\n' "$_rlt_json" | grep -o '"tag_name": *"[^"]*"' | head -n1 | cut -d'"' -f4 | grep -E '^v[0-9]+' || true)
-            if [ -n "$_rlt_cand" ]; then
+            if cubex_valid_release_tag "$_rlt_cand"; then
                 REL_TAG="$_rlt_cand"
                 return 0
             fi
         fi
 
-        # 3. Fallback: GitHub releases/latest redirect Location header (curl)
+        # Fallback: GitHub releases/latest redirect Location header (curl)
         if command -v curl >/dev/null 2>&1; then
-            _rlt_cand=$(curl -4 --http1.1 -sSL --connect-timeout 3 -m 5 -I "${_rlt_prefix}https://github.com/zyeyefyass/CubeX/releases/latest" 2>/dev/null | grep -i "^location:" | grep -oE 'tag/v[0-9][^/ \r\n]*' | cut -d/ -f2 | tr -d '\r\n' | grep -E '^v[0-9]+' || true)
-            if [ -n "$_rlt_cand" ]; then
+            _rlt_cand=$(curl -4 --http1.1 -sSL --connect-timeout 3 -m 5 -I "${_rlt_prefix}https://github.com/${CUBEX_RELEASE_REPO}/releases/latest" 2>/dev/null | grep -i "^location:" | tr -d '\r' | sed -n 's|^.*/releases/tag/\(v[0-9].*\)$|\1|p' | tail -n1 || true)
+            if cubex_valid_release_tag "$_rlt_cand"; then
                 REL_TAG="$_rlt_cand"
                 return 0
             fi
@@ -321,10 +318,10 @@ cubex_verify_sha256() {
 cubex_fetch_expected_sha256() {
     _cfes_tag="$1"
     _cfes_name="$2"
-    [ -n "$_cfes_tag" ] && [ -n "$_cfes_name" ] || return 1
+    cubex_valid_release_tag "$_cfes_tag" && [ -n "$_cfes_name" ] || return 1
     # Fetch SHA256SUMS strictly from official direct GitHub URL (never from untrusted mirrors).
     # Fail closed if unreachable or entry missing so mirrors cannot forge checksums.
-    _cfes_url="https://github.com/zyeyefyass/CubeX/releases/download/${_cfes_tag}/SHA256SUMS"
+    _cfes_url="https://github.com/${CUBEX_RELEASE_REPO}/releases/download/${_cfes_tag}/SHA256SUMS"
     _cfes_body=$(_cubex_http_get "$_cfes_url" 10 || true)
     if [ -n "$_cfes_body" ]; then
         _cfes_hash=$(printf '%s\n' "$_cfes_body" | awk -v fn="$_cfes_name" '$2 == fn || $2 == ("*" fn) { print $1; exit }' | tr 'A-F' 'a-f')
@@ -857,7 +854,7 @@ cubex_pull_or_load_docker_image() {
         _cpdi_exact_target="fyasshole/cubex:${_cpdi_tag_ver}"
         _cpdi_tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/cubex-docker.XXXXXX") || return 1
         _cpdi_tmp_tar="${_cpdi_tmp_dir}/cubex-docker-${_cpdi_arch}.tar.gz"
-        _cpdi_raw_url="https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/CubeX-${REL_TAG}-docker-${_cpdi_arch}.tar.gz"
+        _cpdi_raw_url="https://github.com/${CUBEX_RELEASE_REPO}/releases/download/${REL_TAG}/CubeX-${REL_TAG}-docker-${_cpdi_arch}.tar.gz"
         if cubex_download_with_mirrors "$_cpdi_raw_url" "$_cpdi_tmp_tar" "gzip_is_valid" "1200" "1"; then
             _cpdi_load_out=$(docker load -i "$_cpdi_tmp_tar" 2>&1) && _cpdi_load_rc=0 || _cpdi_load_rc=$?
             if [ "$_cpdi_load_rc" -eq 0 ]; then

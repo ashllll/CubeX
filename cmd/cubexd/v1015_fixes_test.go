@@ -219,7 +219,7 @@ func TestV1015_SubDiagnosticsPersistenceAndRollbackLifecycle(t *testing.T) {
 	mode = "v2"
 	updBody, _ := json.Marshal(map[string]any{"id": subID})
 	updRec := httptest.NewRecorder()
-	srv.handleSubUpdate(updRec, httptest.NewRequest(http.MethodPost, "/api/v1/config/subscriptions/update", bytes.NewReader(updBody)))
+	successfulRefresh(srv).serveUpdate(updRec, httptest.NewRequest(http.MethodPost, "/api/v1/config/subscriptions/update", bytes.NewReader(updBody)))
 	if engMgr.GetIR().Subscriptions[0].NodeCount != 4 {
 		t.Fatalf("expected updated node count 4, got %d", engMgr.GetIR().Subscriptions[0].NodeCount)
 	}

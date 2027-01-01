@@ -2,7 +2,9 @@ package ros
 
 import (
 	"context"
+	_ "embed"
 	"github.com/zyeyefyass/CubeX/internal/netutil"
+	"github.com/zyeyefyass/CubeX/internal/updateverify"
 
 	"archive/tar"
 
@@ -133,6 +135,11 @@ func (m *deviceRuntime) configSnapshot() ROSConfig {
 	return m.config
 }
 
+//go:embed panel_repository.conf
+var panelRepositoryFile string
+
+var panelRepository = strings.TrimSpace(panelRepositoryFile)
+
 var injectedPanelVersion string
 
 // SetLocalPanelVersion 允许主控进程注入编译期版本号，避免硬编码兜底漂移。
@@ -166,12 +173,13 @@ func (m *deviceRuntime) SetLatestVersionProvidersForTest(mihomoFn, singboxFn fun
 }
 
 type ROSConfig struct {
-	Host             string `json:"host"`
-	Port             string `json:"port"`
-	Scheme           string `json:"scheme,omitempty"`
-	User             string `json:"user"`
-	Password         string `json:"password"`
-	PreserveHostDHCP bool   `json:"preserve_host_dhcp,omitempty"`
+	Host               string `json:"host"`
+	Port               string `json:"port"`
+	Scheme             string `json:"scheme,omitempty"`
+	User               string `json:"user"`
+	Password           string `json:"password"`
+	RouteTelegramCIDRs *bool  `json:"route_telegram_cidrs,omitempty"`
+	PreserveHostDHCP   bool   `json:"preserve_host_dhcp,omitempty"`
 }
 
 func (m *deviceRuntime) ShouldPreserveHostDHCP() bool {
@@ -497,18 +505,17 @@ func (m *deviceRuntime) UpgradePanel(force bool, restartFn func() error) (string
 	// Try candidate 1: direct binary asset
 	assetName := cubexPanelAssetNameForArch(runtime.GOOS, arch)
 	customBase := strings.TrimRight(strings.TrimSpace(os.Getenv("CUBEX_PANEL_UPDATE_BASE_URL")), "/")
-	binURL := fmt.Sprintf(
-		"https://github.com/zyeyefyass/CubeX/releases/download/%s/%s",
-		escapedTag, assetName,
-	)
-	if customBase != "" {
-		binURL = fmt.Sprintf("%s/download/%s/%s", customBase, escapedTag, assetName)
-	} else {
-		binURL = m.optimizeURL(binURL)
+	releaseURL := "https://github.com/" + panelRepository + "/releases/download/" + escapedTag + "/"
+	assetURL := func(name string) string {
+		if customBase != "" {
+			return customBase + "/download/" + escapedTag + "/" + url.PathEscape(name)
+		}
+		return m.optimizeURL(releaseURL + url.PathEscape(name))
 	}
-	directManifestURL := fmt.Sprintf("https://github.com/zyeyefyass/CubeX/releases/download/%s/SHA256SUMS", escapedTag)
+	// Mirrors may serve assets, but never supply their checksums.
+	directManifestURL := releaseURL + "SHA256SUMS"
 	mixedProxy := m.resolveMixedProxyURL()
-	downloadErr := m.downloadFile(binURL, tmpPath)
+	downloadErr := m.downloadFile(assetURL(assetName), tmpPath)
 	usedZipFallback := false
 	var zipPkgName string
 	if downloadErr != nil {
@@ -517,17 +524,11 @@ func (m *deviceRuntime) UpgradePanel(force bool, restartFn func() error) (string
 		if runtime.GOOS == "windows" {
 			zipPkgName = fmt.Sprintf("CubeX-%s-windows-%s.zip", effectiveTag, arch)
 		}
-		zipURL := fmt.Sprintf("https://github.com/zyeyefyass/CubeX/releases/download/%s/%s", escapedTag, url.PathEscape(zipPkgName))
-		if customBase != "" {
-			zipURL = fmt.Sprintf("%s/download/%s/%s", customBase, escapedTag, url.PathEscape(zipPkgName))
-		} else {
-			zipURL = m.optimizeURL(zipURL)
-		}
 		targetBinName := "cubexd"
 		if runtime.GOOS == "windows" {
 			targetBinName = "cubexd.exe"
 		}
-		downloadErr = m.downloadVerifyAndExtractZipWithTag(zipURL, effectiveTag, directManifestURL, zipPkgName, mixedProxy, targetBinName, tmpPath)
+		downloadErr = m.downloadVerifyAndExtractZipWithTag(assetURL(zipPkgName), effectiveTag, directManifestURL, zipPkgName, mixedProxy, targetBinName, tmpPath)
 		usedZipFallback = true
 	}
 	if downloadErr != nil {
@@ -536,7 +537,7 @@ func (m *deviceRuntime) UpgradePanel(force bool, restartFn func() error) (string
 	}
 	// CRITICAL: Verify SHA-256 against official direct GitHub SHA256SUMS BEFORE chmod +x or executing tmpPath!
 	if !usedZipFallback {
-		if err := m.verifyReleaseFileSHA256("zyeyefyass/CubeX", effectiveTag, directManifestURL, assetName, tmpPath, mixedProxy); err != nil {
+		if err := m.verifyReleaseFileSHA256(panelRepository, effectiveTag, directManifestURL, assetName, tmpPath, mixedProxy); err != nil {
 			_ = os.Remove(tmpPath)
 			return "", fmt.Errorf("panel binary checksum verification failed: %w", err)
 		}
@@ -1201,7 +1202,7 @@ func (m *deviceRuntime) postROSWithTimeout(path string, body any, timeout time.D
 // ──────────────────────────────────────────────
 
 func (m *deviceRuntime) getLocalPanelVersion() string {
-	return "v10.3.1"
+	return "v10.3.8"
 }
 
 func (m *deviceRuntime) getEffectiveLocalPanelVersion() string {
@@ -1501,39 +1502,7 @@ tier1:
 			lastErr = fmt.Errorf("invalid release tag %q", release.TagName)
 		}
 	}
-	// Tier 3: If repo is CubeX itself, fallback to raw meta.json on main branch
-	if strings.Contains(strings.ToLower(repo), "cubex") {
-		metaURLs := []string{
-			"https://gh-proxy.com/https://raw.githubusercontent.com/" + repo + "/main/meta.json",
-			"https://ghfast.top/https://raw.githubusercontent.com/" + repo + "/main/meta.json",
-			"https://ghproxy.net/https://raw.githubusercontent.com/" + repo + "/main/meta.json",
-			"https://raw.githubusercontent.com/" + repo + "/main/meta.json",
-		}
-		for _, mURL := range metaURLs {
-			req, err := http.NewRequest(http.MethodGet, mURL, nil)
-			if err != nil {
-				continue
-			}
-			req.Header.Set("User-Agent", "CubeX-Daemon/1.0")
-			resp, err := client.Do(req)
-			if err == nil {
-				if resp.StatusCode == http.StatusOK {
-					var meta struct {
-						Version string `json:"version"`
-					}
-					if json.NewDecoder(resp.Body).Decode(&meta) == nil && meta.Version != "" {
-						_ = resp.Body.Close()
-						if isValidReleaseTag(meta.Version) {
-							return meta.Version, nil
-						}
-						lastErr = fmt.Errorf("invalid release tag %q", meta.Version)
-						continue
-					}
-				}
-				_ = resp.Body.Close()
-			}
-		}
-	}
+	// main may already advertise a version whose release has not passed CI.
 	return "", lastErr
 }
 
@@ -1556,7 +1525,7 @@ func (m *deviceRuntime) fetchLatestPanelVersion() (string, error) {
 			}
 		}
 	}
-	tag, err := fetchGitHubLatestTagWithProxy("zyeyefyass/CubeX", m.resolveMixedProxyURL())
+	tag, err := fetchGitHubLatestTagWithProxy(panelRepository, m.resolveMixedProxyURL())
 	if err != nil || tag == "" {
 		return m.getLocalPanelVersion(), nil
 	}
@@ -1989,36 +1958,32 @@ func (m *deviceRuntime) downloadFileContext(ctx context.Context, rawURL, destPat
 	// Determine dynamic timeout & min file size based on payload type.
 	// Inspect only the basename (stripping transient .tmp/.dl_tmp suffixes) so paths like
 	// /opt/cubex/store/etc/rules/*.mrs never match "cubex" as a binary package.
-	baseName := strings.ToLower(filepath.Base(destPath))
-	baseName = strings.TrimSuffix(baseName, ".dl_tmp")
-	baseName = strings.TrimSuffix(baseName, ".tmp")
-	isRuleSetFile := strings.HasSuffix(baseName, ".mrs") || strings.HasSuffix(baseName, ".srs")
-	isDataFile := isRuleSetFile ||
-		strings.HasSuffix(baseName, ".yaml") || strings.HasSuffix(baseName, ".yml") ||
-		strings.HasSuffix(baseName, ".json") || strings.HasSuffix(baseName, ".dat") ||
-		strings.HasSuffix(baseName, ".metadb") || strings.HasSuffix(baseName, ".mmdb") ||
-		strings.HasSuffix(baseName, ".list") || strings.HasSuffix(baseName, ".txt")
-	isBinaryPackage := !isDataFile && (strings.Contains(baseName, "cubexd") || strings.Contains(baseName, "cubex") ||
-		strings.Contains(baseName, "mihomo") || strings.Contains(baseName, "sing-box") ||
-		strings.HasSuffix(baseName, ".zip") || strings.HasSuffix(baseName, ".tar") || strings.HasSuffix(baseName, ".gz"))
-	isLargeDatabase := strings.Contains(baseName, "geoip.metadb") || strings.Contains(baseName, "geosite.dat") ||
-		strings.Contains(baseName, "geoip.dat")
+	targetBase := normalizePayloadTargetName(destPath)
+	isGeoOrDBPayload := strings.HasSuffix(targetBase, ".srs") || strings.HasSuffix(targetBase, ".mrs") ||
+		strings.HasSuffix(targetBase, ".dat") || strings.HasSuffix(targetBase, ".metadb") ||
+		strings.HasSuffix(targetBase, ".mmdb")
+	isChecksumOrMetaPayload := targetBase == "sha256sums" ||
+		strings.HasSuffix(targetBase, ".sha256sums") ||
+		strings.HasSuffix(targetBase, ".sha256sum") ||
+		strings.HasSuffix(targetBase, ".sig")
+	isLargeDatabase := targetBase == "geoip.metadb" || targetBase == "geosite.dat" || targetBase == "geoip.dat"
+	isBinaryPackage := !isGeoOrDBPayload && !isChecksumOrMetaPayload && (strings.Contains(targetBase, "cubexd") || strings.Contains(targetBase, "cubex") ||
+		strings.Contains(targetBase, "mihomo") || strings.Contains(targetBase, "sing-box") ||
+		strings.HasSuffix(targetBase, ".zip") || strings.HasSuffix(targetBase, ".tar") || strings.HasSuffix(targetBase, ".gz"))
+
+	// Determine dynamic timeout based on payload type
 	timeout := 35 * time.Second
-	minSize := int64(100)
-	fileMode := os.FileMode(0755)
-	if isDataFile {
-		fileMode = 0644
-	}
 	if isBinaryPackage {
 		timeout = 300 * time.Second // 5 minutes for large binaries (45MB - 120MB)
-		minSize = 5 * 1024 * 1024   // at least 5 MB
 	} else if isLargeDatabase {
 		timeout = 180 * time.Second // 3 minutes for databases
-		minSize = 1000000           // at least 1 MB
-	} else if isRuleSetFile {
-		minSize = 20 // matches isMRSAvailable/isSRSAvailable (>= 20 bytes; e.g. xbox@cn.mrs is 54B)
 	}
-	// Helper to stream write and validate without buffering entire file in memory
+
+	// Helper to stream write, verify magic/checksum, and atomically rename without buffering entire file in RAM
+	fileMode := os.FileMode(0644)
+	if isBinaryPackage {
+		fileMode = 0755
+	}
 	streamDownload := func(client *http.Client, reqURL string) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -2041,31 +2006,30 @@ func (m *deviceRuntime) downloadFileContext(ctx context.Context, rawURL, destPat
 		if err != nil {
 			return fmt.Errorf("create tmp file failed: %w", err)
 		}
-		written, copyErr := io.Copy(out, resp.Body)
+		hasher := sha256.New()
+		written, copyErr := io.Copy(io.MultiWriter(out, hasher), resp.Body)
 		out.Close()
 		if copyErr != nil {
 			_ = os.Remove(tmpFile)
 			return copyErr
 		}
-		if written < minSize {
+		if err := validateDownloadedFilePayload(destPath, tmpFile, written, isBinaryPackage, isLargeDatabase); err != nil {
 			_ = os.Remove(tmpFile)
-			return fmt.Errorf("payload too small (%d bytes, min required: %d)", written, minSize)
+			return err
 		}
-		// Inspect the first 512 bytes for HTML / error JSON
-		f, err := os.Open(tmpFile)
-		if err == nil {
-			headBuf := make([]byte, 512)
-			n, _ := f.Read(headBuf)
-			f.Close()
-			headSample := strings.ToLower(string(headBuf[:n]))
-			if strings.Contains(headSample, "<!doctype") || strings.Contains(headSample, "<html") ||
-				strings.Contains(headSample, "<!--") || strings.Contains(headSample, "{\"message\":\"not found\"") {
-				_ = os.Remove(tmpFile)
-				return fmt.Errorf("received HTML/error page instead of valid payload")
+
+		if strings.Contains(cleanGitHubURL, "/MetaCubeX/meta-rules-dat/release/") {
+			if expectedHex, ok := fetchExpectedSHA256(ctx, client, reqURL+".sha256sum"); ok {
+				gotHex := hex.EncodeToString(hasher.Sum(nil))
+				if !strings.EqualFold(gotHex, expectedHex) {
+					_ = os.Remove(tmpFile)
+					return fmt.Errorf("sha256 mismatch (got %s, expected %s)", gotHex, expectedHex)
+				}
+			} else {
+				log.Printf("⚠️ [GeoUpdater] 镜像源未提供 .sha256sum，%s 已降级通过格式魔数核验", filepath.Base(destPath))
 			}
 		}
-		// Success: atomically rename to destination
-		_ = os.Remove(destPath)
+
 		if err := os.Rename(tmpFile, destPath); err != nil {
 			_ = os.Remove(tmpFile)
 			return fmt.Errorf("atomic rename failed: %w", err)
@@ -2408,6 +2372,16 @@ func (m *deviceRuntime) verifyReleaseFileSHA256(ownerRepo, tag, directManifestUR
 		}
 		return m.verifyArchiveHashAgainstExpected(ownerRepo, tag, assetName, actual, mixedProxyURL)
 	}
+	if ownerRepo == panelRepository && (strings.TrimSpace(os.Getenv("CUBEX_RELEASE_ED25519_PUBKEY")) != "" || updateverify.ReleaseEd25519PublicKeyBase64 != "") {
+		body, status, err := fetchVerifiedGitHubHTTPS(directManifestURL, mixedProxyURL, 256*1024)
+		if err != nil {
+			return err
+		}
+		if status != http.StatusOK {
+			return fmt.Errorf("manifest HTTP %d", status)
+		}
+		return verifyPanelReleaseSignature(body, assetName, filePath)
+	}
 	return verifyAssetSHA256FromDirectManifestWithProxy(directManifestURL, assetName, filePath, mixedProxyURL)
 }
 
@@ -2734,7 +2708,7 @@ func (m *deviceRuntime) downloadVerifyAndExtractZipWithTag(rawURL, tag, directMa
 		return err
 	}
 	if directManifestURL != "" && zipAssetName != "" {
-		if err := m.verifyReleaseFileSHA256("zyeyefyass/CubeX", tag, directManifestURL, zipAssetName, tmpZip, mixedProxyURL); err != nil {
+		if err := m.verifyReleaseFileSHA256(panelRepository, tag, directManifestURL, zipAssetName, tmpZip, mixedProxyURL); err != nil {
 			return fmt.Errorf("panel zip checksum verification failed: %w", err)
 		}
 	}
@@ -2865,6 +2839,17 @@ func (m *deviceRuntime) SaveConfig(v any) error {
 	if cfg.Password != "" && cfg.Password != "******" {
 		m.config.Password = cfg.Password
 	}
+	if rawTG, hasTG := rawMap["route_telegram_cidrs"]; hasTG {
+		switch v := rawTG.(type) {
+		case bool:
+			val := v
+			m.config.RouteTelegramCIDRs = &val
+		case string:
+			val := strings.EqualFold(strings.TrimSpace(v), "true") || strings.TrimSpace(v) == "1"
+			m.config.RouteTelegramCIDRs = &val
+		}
+	}
+
 	if rawVal, hasPreserve := rawMap["preserve_host_dhcp"]; hasPreserve {
 		switch v := rawVal.(type) {
 		case bool:
@@ -3767,6 +3752,27 @@ func (m *deviceRuntime) executeGeoDataUpdateLocked(ctx context.Context, reloadCo
 		res.FilesUpdated = 0
 		return res, fmt.Errorf("规则库暂存阶段有 %d/%d 个文件下载或校验失败，已中止切换并保留原有规则", failedCount, len(allGeoRuleDefs))
 	}
+	// Stage legacy sing-box aliases in the same rollback set as their source.
+	for _, sf := range staged {
+		alias := ""
+		switch filepath.Base(sf.dest) {
+		case "cn_domain.srs":
+			alias = "geosite-cn.srs"
+		case "cn_ip.srs":
+			alias = "geoip-cn.srs"
+		default:
+			continue
+		}
+		sf.dest = filepath.Join(filepath.Dir(sf.dest), alias)
+		if err := syncRuleAliasFile(sf.tmpPath, sf.dest+".tmp"); err != nil {
+			for _, pending := range staged {
+				_ = os.Remove(pending.tmpPath)
+			}
+			return res, fmt.Errorf("stage rule alias %s: %w", alias, err)
+		}
+		sf.tmpPath = sf.dest + ".tmp"
+		staged = append(staged, sf)
+	}
 	// Step 3: Back up existing files and atomically swap staged files into place.
 	swapped := make([]stagedFile, 0, len(staged))
 	rollbackSwapped := func() {
@@ -3870,4 +3876,152 @@ func validateStagedGeoFile(path string) (os.FileInfo, error) {
 		return nil, fmt.Errorf("staged file looks like HTML/JSON error response")
 	}
 	return fi, nil
+}
+
+func normalizePayloadTargetName(destPath string) string {
+	base := strings.ToLower(filepath.Base(destPath))
+	base = strings.TrimSuffix(base, ".dl_tmp")
+	base = strings.TrimSuffix(base, ".tmp")
+	return base
+}
+
+func validateDownloadedFilePayload(destPath, tmpFile string, written int64, isBinaryPackage, isLargeDatabase bool) error {
+	if written <= 0 {
+		return fmt.Errorf("empty payload (0 bytes)")
+	}
+	if isBinaryPackage && written < 5*1024*1024 {
+		return fmt.Errorf("binary package too small (%d bytes, min 5 MiB)", written)
+	}
+	if isLargeDatabase && written < 64*1024 {
+		return fmt.Errorf("database payload too small (%d bytes, min 64 KiB)", written)
+	}
+
+	f, err := os.Open(tmpFile)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	headBuf := make([]byte, 512)
+	n, _ := f.Read(headBuf)
+	head := headBuf[:n]
+	headSample := strings.ToLower(string(head))
+	if strings.Contains(headSample, "<!doctype") || strings.Contains(headSample, "<html") ||
+		strings.Contains(headSample, "<!--") || strings.Contains(headSample, "{\"message\":\"not found\"") ||
+		strings.HasPrefix(strings.TrimSpace(headSample), "404: not found") {
+		return fmt.Errorf("received HTML/error page instead of valid payload")
+	}
+
+	name := normalizePayloadTargetName(destPath)
+	switch {
+	case strings.HasSuffix(name, ".srs"):
+		if n < 8 || head[0] != 'S' || head[1] != 'R' || head[2] != 'S' {
+			return fmt.Errorf("invalid .srs magic header (expected SRS)")
+		}
+	case strings.HasSuffix(name, ".mrs"):
+		isZstd := n >= 8 && head[0] == 0x28 && head[1] == 0xB5 && head[2] == 0x2F && head[3] == 0xFD
+		isGzip := n >= 8 && head[0] == 0x1F && head[1] == 0x8B
+		if !isZstd && !isGzip {
+			return fmt.Errorf("invalid .mrs magic header (expected zstd/gzip)")
+		}
+	case strings.HasSuffix(name, ".metadb"):
+		const maxScan = 64 * 1024
+		offset := written - maxScan
+		if offset < 0 {
+			offset = 0
+		}
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return fmt.Errorf("seek metadb metadata failed: %w", err)
+		}
+		tailBuf, _ := io.ReadAll(io.LimitReader(f, maxScan))
+		if !bytes.Contains(tailBuf, []byte("\xAB\xCD\xEFMaxMind.com")) {
+			return fmt.Errorf("invalid .metadb payload (missing MaxMind metadata marker)")
+		}
+	case strings.HasSuffix(name, ".dat"):
+		// GeoIP.dat / geosite.dat use protobuf wire format (field 1 length-delimited = 0x0A)
+		if n < 8 || (head[0]&0x07) != 2 {
+			return fmt.Errorf("invalid .dat protobuf header")
+		}
+	}
+	return nil
+}
+
+func fetchExpectedSHA256(ctx context.Context, client *http.Client, shaURL string) (string, bool) {
+	if client == nil || strings.TrimSpace(shaURL) == "" {
+		return "", false
+	}
+	subCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(subCtx, http.MethodGet, shaURL, nil)
+	if err != nil {
+		return "", false
+	}
+	req.Header.Set("User-Agent", "CubeX-GeoUpdater/1.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 512))
+	if err != nil {
+		return "", false
+	}
+	fields := strings.Fields(string(body))
+	if len(fields) == 0 || len(fields[0]) != 64 {
+		return "", false
+	}
+	if _, err := hex.DecodeString(fields[0]); err != nil {
+		return "", false
+	}
+	return strings.ToLower(fields[0]), true
+}
+
+func syncRuleAliasFile(srcPath, dstPath string) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
+		return err
+	}
+	tmpPath := dstPath + ".alias_tmp"
+	dst, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(dst, src)
+	closeErr := dst.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmpPath)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return closeErr
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func verifyPanelReleaseSignature(rawSums []byte, assetName, localFile string) error {
+	pubKey, err := updateverify.ResolveEffectivePublicKey()
+	if err != nil {
+		return err
+	}
+	entries, err := updateverify.VerifySHA256SUMS(rawSums, pubKey)
+	if err != nil {
+		return err
+	}
+	if err := updateverify.VerifyFileDigest(localFile, assetName, entries); err != nil {
+		return err
+	}
+	log.Printf("✓ [Upgrade] Ed25519 签章与 SHA-256 双重校验通过: %s", assetName)
+	return nil
 }

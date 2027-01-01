@@ -38,6 +38,7 @@ type singleSubscriptionRefreshResult struct {
 // subscriptionRefresher owns the subscription refresh transaction: selection, fetch,
 // collapse protection, snapshot writeback, config apply, engine reload and aggregate logging.
 type subscriptionRefresher struct {
+	recordFetch      func(id, category string)
 	fetcher          subscriptionFetcher
 	guard            subscriptionRefreshGuard
 	snapshots        subscriptionSnapshotWriter
@@ -119,6 +120,29 @@ func (r *subscriptionRefresher) UpdateOne(ctx context.Context, id string, force 
 	return r.updateOneLocked(ctx, id, force)
 }
 
+// Commit the candidate while the refresh lock is held. A rejected reload must
+// leave the previously active subscription and node set on disk as well.
+func (r *subscriptionRefresher) commitNodes(ir *schema.ConfigIR, subs []schema.Subscription, nodes []schema.ProxyNode, notice map[string]any) error {
+	next := ir.Clone()
+	next.Subscriptions, next.Proxies = subs, nodes
+	if err := r.apply(next); err != nil {
+		return err
+	}
+	var err error
+	if notice != nil && r.reloadWithNotice != nil {
+		err = r.reloadWithNotice(notice)
+	} else if r.reload != nil {
+		err = r.reload()
+	}
+	if err != nil {
+		if restore := r.apply(ir); restore != nil {
+			return fmt.Errorf("reload: %w, restore: %w", err, restore)
+		}
+		return err
+	}
+	return nil
+}
+
 func (r *subscriptionRefresher) updateOneLocked(ctx context.Context, id string, force bool) singleSubscriptionRefreshResult {
 	ir := r.getIR()
 	if ir == nil {
@@ -181,6 +205,9 @@ func (r *subscriptionRefresher) updateOneLocked(ctx context.Context, id string, 
 				nextSubs[i].ExpireAt = res.Expire
 				nextSubs[i].UpdatedAt = r.nowTime()
 				clearSubErrorRecord(&nextSubs[i])
+				if r.recordFetch != nil {
+					r.recordFetch(nextSubs[i].ID, "")
+				}
 				targetQuota = sub.QuotaTelemetry{
 					Upload:   res.Upload,
 					Download: res.Download,
@@ -204,6 +231,9 @@ func (r *subscriptionRefresher) updateOneLocked(ctx context.Context, id string, 
 			}
 			singleFetchErr = err
 			singleFailItem = applySubFetchErrorRecord(&nextSubs[i], err)
+			if r.recordFetch != nil {
+				r.recordFetch(nextSubs[i].ID, singleFailItem.Category)
+			}
 			r.printf("⚠️ [Sub] Failed to fetch sub '%s' (domain=%s, category=%s, http=%d, used_proxy=%v): %v. Preserving existing nodes.",
 				nextSubs[i].Name, singleFailItem.Domain, singleFailItem.Category, singleFailItem.HTTPStatus, singleFailItem.UsedProxy, err)
 			r.logAdd("WARN", "SUB", fmt.Sprintf("订阅「%s」拉取失败 (%s, 域名=%s): 已保留现有节点", nextSubs[i].Name, singleFailItem.Category, singleFailItem.Domain))
@@ -259,12 +289,7 @@ func (r *subscriptionRefresher) updateOneLocked(ctx context.Context, id string, 
 				if pendingSnapshotSub != nil {
 					r.saveSnapshot(*pendingSnapshotSub, oldSubNodes, "订阅更新前自动备份")
 				}
-				ir.Subscriptions = nextSubs
-				ir.Proxies = validNodes
-				if err := r.apply(ir); err != nil {
-					return err
-				}
-				return r.reload()
+				return r.commitNodes(ir, nextSubs, validNodes, nil)
 			},
 		)
 		if guardErr != nil {
@@ -299,15 +324,11 @@ func (r *subscriptionRefresher) updateOneLocked(ctx context.Context, id string, 
 		if pendingSnapshotSub != nil {
 			r.saveSnapshot(*pendingSnapshotSub, oldSubNodes, "订阅更新前自动备份")
 		}
-		ir.Subscriptions = nextSubs
-		ir.Proxies = updatedProxies
-		if err := r.apply(ir); err != nil {
-			return singleSubscriptionRefreshResult{Err: err}
-		}
-		if r.reloadWithNotice != nil {
-			_ = r.reloadWithNotice(resp)
-		} else if r.reload != nil {
-			_ = r.reload()
+		if err := r.commitNodes(ir, nextSubs, updatedProxies, resp); err != nil {
+			resp["ok"] = false
+			resp["status"] = "error"
+			resp["warning"] = err.Error()
+			return singleSubscriptionRefreshResult{Body: resp, Err: err}
 		}
 	}
 	if outcomeStatus == "updated" && r.scheduleProbe != nil {
@@ -409,6 +430,9 @@ func (r *subscriptionRefresher) updateAllLocked(ctx context.Context, autoOnly bo
 			nextSubs[i].ExpireAt = res.Expire
 			nextSubs[i].UpdatedAt = r.nowTime()
 			clearSubErrorRecord(&nextSubs[i])
+			if r.recordFetch != nil {
+				r.recordFetch(nextSubs[i].ID, "")
+			}
 			totalQuota.Upload += res.Upload
 			totalQuota.Download += res.Download
 			totalQuota.Total += res.Total
@@ -432,6 +456,9 @@ func (r *subscriptionRefresher) updateAllLocked(ctx context.Context, autoOnly bo
 				err = &sub.FetchError{Category: "empty_body", Domain: nextSubs[i].Name, Hint: sub.SuggestFetchHint("empty_body", 0, ""), Message: "far-end returned 0 valid nodes"}
 			}
 			failItem := applySubFetchErrorRecord(&nextSubs[i], err)
+			if r.recordFetch != nil {
+				r.recordFetch(nextSubs[i].ID, failItem.Category)
+			}
 			failedItems = append(failedItems, failItem)
 			r.printf("⚠️ [Sub] Failed to fetch sub '%s' (domain=%s, category=%s, http=%d): %v. Preserving existing nodes.",
 				nextSubs[i].Name, failItem.Domain, failItem.Category, failItem.HTTPStatus, err)
@@ -462,12 +489,7 @@ func (r *subscriptionRefresher) updateAllLocked(ctx context.Context, autoOnly bo
 			entityMismatch,
 			func(ctx context.Context, validNodes []schema.ProxyNode) error {
 				writePendingSnaps()
-				ir.Subscriptions = nextSubs
-				ir.Proxies = validNodes
-				if err := r.apply(ir); err != nil {
-					return err
-				}
-				return r.reload()
+				return r.commitNodes(ir, nextSubs, validNodes, nil)
 			},
 		)
 		if guardErr != nil {
@@ -495,12 +517,7 @@ func (r *subscriptionRefresher) updateAllLocked(ctx context.Context, autoOnly bo
 		}
 	} else {
 		writePendingSnaps()
-		ir.Subscriptions = nextSubs
-		ir.Proxies = updatedProxies
-		if err := r.apply(ir); err != nil {
-			return subsUpdated, totalNodes, failedItems, err
-		}
-		if err := r.reload(); err != nil {
+		if err := r.commitNodes(ir, nextSubs, updatedProxies, nil); err != nil {
 			return subsUpdated, totalNodes, failedItems, err
 		}
 		if r.scheduleProbe != nil {
@@ -561,7 +578,7 @@ func (s *Server) newSubscriptionRefresher() *subscriptionRefresher {
 		return &subscriptionRefresher{}
 	}
 	r := &subscriptionRefresher{
-		fetcher: s.newSubFetcher(),
+		fetcher: s.newSubFetcher(), recordFetch: s.recordSubFetch,
 		getIR: func() *schema.ConfigIR {
 			if s.engMgr == nil {
 				return nil

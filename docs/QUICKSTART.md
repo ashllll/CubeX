@@ -26,7 +26,7 @@
 ### 方案 A：PVE 容器 / 普通 Linux 部署（最推荐 · 主程序约 `12MB` · PVE 容器整机约 `80MB` 内存）
 1. 在 PVE 新建 Debian 或 Alpine 容器（1 核 CPU / 256MB 内存实测零崩溃），开启 `/dev/net/tun` 网卡权限后运行下面这行命令（纯国内网络直接就能装，自动检查缺少的小工具、超时换源并核对文件完整度）：
    ```bash
-   curl -4 -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/zyeyefyass/CubeX/main/install.sh | sh
+   curl -4 -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/ashllll/CubeX/main/install.sh | sh
    ```
 2. v10.0 把所有数据统一收进 `/opt/cubex/store` 同一个文件夹（老路径自动兼容）；从 `v9.999` 升级会自动完整备份旧配置，万一升级后启动异常会自动退回旧版本；需要彻底卸载时运行 `sh /opt/cubex/uninstall.sh --purge`（会自动把系统网络还原干净，不断网）。
 

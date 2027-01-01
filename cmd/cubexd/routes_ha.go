@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/compiler"
+	"github.com/zyeyefyass/CubeX/internal/device"
 	"github.com/zyeyefyass/CubeX/internal/host"
 	"github.com/zyeyefyass/CubeX/internal/netenv"
 	"github.com/zyeyefyass/CubeX/internal/ros"
@@ -239,7 +241,9 @@ func (s *Server) handleSecurityRemediate(w http.ResponseWriter, r *http.Request)
 				if (cached != nil && cached.PlatformID == "ikuai") || hostCfg.PlatformType == "ikuai" {
 					result.RemediatedItems = append(result.RemediatedItems, "宿主底座联动自愈: 爱快 iKuai 静态回指路由 198.18.0.0/15 与 DHCP DNS 已同步全自动下发加固！")
 				} else if (cached != nil && cached.PlatformID == "openwrt") || hostCfg.PlatformType == "openwrt" {
-					result.RemediatedItems = append(result.RemediatedItems, "宿主底座联动自愈: OpenWrt 宿主静态回指路由 198.18.0.0/15、DHCP Option 6 与转发放行已同步加固！")
+
+					result.RemediatedItems = append(result.RemediatedItems, "宿主底座联动自愈: OpenWrt 宿主静态回指路由 198.18.0.0/15、dnsmasq 上游转发与转发放行已同步加固！")
+
 				} else {
 					result.RemediatedItems = append(result.RemediatedItems, "宿主底座联动自愈: Linux 宿主 IPv4 转发与防火墙连通性已同步加固！")
 				}
@@ -313,11 +317,98 @@ func (s *Server) handleHostPreview(w http.ResponseWriter, r *http.Request) {
 	} else if ph == "false" || ph == "0" {
 		cfg.PreserveHostDHCP = false
 	}
+	if tg := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("route_telegram_cidrs"))); tg == "true" || tg == "1" {
+		tVal := true
+		cfg.RouteTelegramCIDRs = &tVal
+	} else if tg == "false" || tg == "0" {
+		fVal := false
+		cfg.RouteTelegramCIDRs = &fVal
+	}
+	if plat == "" || plat == "auto" {
+		if cached := s.hostMgr.GetCachedHostInfo(); cached != nil && cached.Connected && strings.TrimSpace(cached.PlatformID) != "" {
+			plat = strings.ToLower(strings.TrimSpace(cached.PlatformID))
+		} else if s.rosMgr != nil && s.rosMgr.IsConfigured() {
+			plat = "routeros"
+		}
+	}
 	localIP := detectOutboundIP()
 	if localIP == "" {
 		localIP = "<本机探测IP>"
 	}
-	sendJSON(w, s.hostMgr.PreviewHostLinkWithConfig(cfg, localIP))
+	hasCreds := strings.TrimSpace(cfg.Host) != "" && strings.TrimSpace(cfg.User) != ""
+	var items []string
+	var title, rollbackNote string
+	switch plat {
+	case "routeros":
+		title = "RouterOS v7 主路由联动变更预览"
+		items = []string{
+			fmt.Sprintf("新增/校准静态回指路由：198.18.0.0/15 -> %s（仅分流虚拟地址池走旁路，国内大流量直出）", localIP),
+			fmt.Sprintf("创建/校验独立路由表 table cubex 与 Mangle 标记，不修改原默认网关 (%s)", cfg.Host),
+		}
+		if cfg.PreserveHostDHCP {
+			items = append(items, fmt.Sprintf("已开启「跳过修改主路由 DHCP」：保留主路由原生 DNS 与 DHCP 网络配置，仅维护路由回指（请确保指定终端 DNS 指向 %s）", localIP))
+		} else {
+			items = append(items, fmt.Sprintf("配置 DHCP / DNS 指向 %s 并注册 Netwatch 探针，容器离线毫秒级无缝切回直连", localIP))
+		}
+		if cfg.ShouldRouteTelegramCIDRs() {
+			items = append(items, fmt.Sprintf("协同下发 %d 条 Telegram 官方裸 IP 段静态回指 -> %s（标记 CubeX-TG-Bypass + Mangle/MultiWAN 放行，解决原生客户端直连转圈）", len(schema.TelegramOfficialIPv4CIDRs), localIP))
+		}
+		rollbackNote = "随时可点击「撤回主路由规则」一键零残留清除全部回指、TG 静态路由与 Netwatch 联动。"
+	case "ikuai":
+		title = "爱快 iKuai 主路由 Web-RPC 联动预览"
+		items = []string{
+			fmt.Sprintf("通过 Web-RPC 新增静态路由：198.18.0.0/15 -> %s（不改动现有多 WAN 拨号规则）", localIP),
+		}
+		if cfg.PreserveHostDHCP {
+			items = append(items, fmt.Sprintf("已开启「跳过修改主路由 DHCP」：保留爱快原有 DHCP 首选/备选 DNS 与 Option 6，仅注入 198.18.0.0/15 静态回指路由（手动分流终端请将 DNS 指向 %s）", localIP))
+		} else {
+			items = append(items, fmt.Sprintf("校准 LAN DHCP 首选 DNS 指向 %s（并清空备选 DNS 防抢答绕过 Fake-IP），保留默认网关为爱快主路由本身", localIP))
+		}
+		if cfg.ShouldRouteTelegramCIDRs() {
+			items = append(items, fmt.Sprintf("协同注入 %d 条 Telegram 官方裸 IP 段静态回指 -> %s（标记 CubeX-TG，撤回时自动清除）", len(schema.TelegramOfficialIPv4CIDRs), localIP))
+		}
+		rollbackNote = "随时可点击「撤回主路由规则」自动删除爱快静态路由并恢复原 DHCP DNS。"
+	case "openwrt", "istoreos":
+		title = "OpenWrt / iStoreOS 协同自愈预览"
+		items = []string{
+			fmt.Sprintf("通过 UCI 写入 198.18.0.0/15 静态回指 -> %s", localIP),
+		}
+		if cfg.PreserveHostDHCP {
+			items = append(items, "已开启「跳过修改主路由 DHCP」：不改动 dhcp.lan Option 6 与 dnsmasq 上游，仅加固 Flow Offloading 豁免与静态回指")
+		} else {
+			items = append(items, fmt.Sprintf("仅切换 dnsmasq 上游转发指向 %s（跳过 127.0.0.1 环路，自动清理旧版 Option 6 残留并保留自定义 DHCP Option），并豁免 nftables Flow Offloading 防断流", localIP))
+		}
+		if cfg.ShouldRouteTelegramCIDRs() {
+			items = append(items, fmt.Sprintf("写入 %d 条 Telegram 官方裸 IP 段静态回指 (network.cubex_tg_*) 并按 name='lan' 同步配置 fw4 转发与 Flow Offload 豁免", len(schema.TelegramOfficialIPv4CIDRs)))
+		}
+		rollbackNote = "随时可点击「撤回主路由规则」自动恢复原始 dnsmasq 与防火墙配置并精准清除 cubex_tg_* 条目。"
+	case "generic_router":
+		title = "通用硬路由 SSH 静态回指预览"
+		items = []string{
+			fmt.Sprintf("仅通过 SSH 写入 198.18.0.0/15 -> %s 静态路由表项（不触碰 dnsmasq、防火墙与无线设置）", localIP),
+			fmt.Sprintf("DHCP 首选 DNS 需按 2 步引导在路由器 Web 页手动填入 %s", localIP),
+		}
+		rollbackNote = "支持随时一键「撤回主路由规则」清理该静态路由表项。"
+	default:
+		title = "当前为纯单臂旁路由模式（零改动主路由）"
+		items = []string{
+			"未检测到已填写的主路由管理凭据，CubeX 不会主动访问或修改主路由任何配置。",
+			fmt.Sprintf("若需旁路分流，可按设备把网关/DNS 设为 %s，或在填好主路由凭据后再执行一键联动。", localIP),
+		}
+		rollbackNote = "纯旁路由停用服务即恢复直连，零残留。"
+	}
+	sendJSON(w, map[string]any{
+		"ok":                   true,
+		"platform":             plat,
+		"configured":           hasCreds,
+		"local_ip":             localIP,
+		"router_host":          cfg.Host,
+		"preserve_host_dhcp":   cfg.PreserveHostDHCP,
+		"route_telegram_cidrs": cfg.ShouldRouteTelegramCIDRs(),
+		"title":                title,
+		"items":                items,
+		"rollback_note":        rollbackNote,
+	})
 }
 
 func (s *Server) handleHostInfo(w http.ResponseWriter, r *http.Request) {
@@ -385,7 +476,8 @@ func (s *Server) handleHostConfig(w http.ResponseWriter, r *http.Request) {
 
 					"password": cfg.Password,
 
-					"preserve_host_dhcp": cfg.PreserveHostDHCP,
+					"preserve_host_dhcp":   cfg.PreserveHostDHCP,
+					"route_telegram_cidrs": cfg.ShouldRouteTelegramCIDRs(),
 				})
 			} else if plat != "" && plat != "auto" && plat != "routeros" && s.rosMgr != nil && s.rosMgr.IsConfigured() {
 				// Switching explicitly to another platform (iKuai/OpenWrt/Linux/fnOS/PVE — including port 22 SSH) clears stale ros-config.json
@@ -548,7 +640,7 @@ func (s *Server) resolveActiveHostPlatform() (string, host.HostConfig, *host.Hos
 	plat := ""
 	if explicit := strings.ToLower(strings.TrimSpace(hostCfg.PlatformType)); explicit != "" && explicit != "auto" {
 		plat = explicit
-	} else if cached != nil && cached.Connected && cached.PlatformID != "" {
+	} else if cached := s.hostMgr.GetCachedHostInfo(); cached != nil && cached.Connected && cached.PlatformID != "" {
 		plat = strings.ToLower(strings.TrimSpace(cached.PlatformID))
 	}
 	return plat, hostCfg, cached
@@ -623,7 +715,7 @@ func (s *Server) handleROSCleanAndReapply(w http.ResponseWriter, r *http.Request
 		}
 		msg := "爱快 iKuai 原生联动完成：198.18.0.0/15 静态回指路由与 DHCP DNS 已校准生效。"
 		if platID == "openwrt" {
-			msg = "OpenWrt 原生联动完成：静态回指路由、防火墙放行与 DHCP Option 6 已校准生效。"
+			msg = "OpenWrt 原生联动完成：静态回指路由、防火墙放行与 dnsmasq 上游转发已校准生效（已保留自定义 DHCP Option）。"
 		} else if host.IsGenericRouterPlatform(platID) {
 			msg = "普通硬路由 / 小米 SSH 静态回指已完成：198.18.0.0/15 回指路由已生效（未修改 dnsmasq 与防火墙，不中断 WiFi）。"
 		}
@@ -1010,15 +1102,42 @@ func (s *Server) handleRouterClients(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func isValidDevicePolicyIPOrCIDR(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "-" {
+		return false
+	}
+	if strings.Contains(s, "/") {
+		_, _, err := net.ParseCIDR(s)
+		return err == nil
+	}
+	return net.ParseIP(s) != nil
+}
+
 func (s *Server) syncDevicePoliciesToIR(ir *schema.ConfigIR) {
 	if s.devMgr == nil || ir == nil {
 		return
 	}
-	devices := s.devMgr.GetDevices()
+	wlActive := compiler.IsDeviceWhitelistActive(ir)
+	s.devMgr.SetWhitelistMode(wlActive)
+	s.syncDeviceSnapshotToIR(ir, s.devMgr.GetDevices())
+}
+
+func (s *Server) syncDeviceSnapshotToIR(ir *schema.ConfigIR, devices []device.Device) {
+	// Populate runtime-only OpenWrt/companion forwarder exemption IPs (never persisted to JSON/YAML)
+	var exempt []string
+	if s.hostMgr != nil {
+		hostIP := strings.TrimSpace(s.hostMgr.GetConfig().Host)
+		if hostIP != "" && isValidDevicePolicyIPOrCIDR(hostIP) {
+			exempt = append(exempt, hostIP)
+		}
+	}
+	ir.Network.ForwarderExemptIPs = exempt
+
 	macToIP := make(map[string]string)
 	for _, d := range devices {
-		if d.MAC != "" && d.IP != "" && d.IP != "-" {
-			macToIP[strings.ToUpper(d.MAC)] = d.IP
+		if d.MAC != "" && isValidDevicePolicyIPOrCIDR(d.IP) {
+			macToIP[strings.ToUpper(d.MAC)] = strings.TrimSpace(d.IP)
 		}
 	}
 	policies := s.devMgr.GetPolicies()
@@ -1026,40 +1145,67 @@ func (s *Server) syncDevicePoliciesToIR(ir *schema.ConfigIR) {
 	devPolicies := make([]schema.DevicePolicy, 0, len(policies))
 	for key, pol := range policies {
 		dp := schema.DevicePolicy{
-			Mode:      pol.Mode,
-			BoundNode: pol.BoundNode,
+			Mode:          pol.Mode,
+			BoundNode:     pol.BoundNode,
+			SceneTag:      pol.SceneTag,
+			BypassAdblock: pol.BypassAdblock || strings.EqualFold(pol.SceneTag, "office"),
 		}
-		if strings.Contains(key, ".") {
-			dp.IP = key
+		if isValidDevicePolicyIPOrCIDR(key) {
+			dp.IP = strings.TrimSpace(key)
 		} else {
 			dp.MAC = key
 			if liveIP, ok := macToIP[strings.ToUpper(key)]; ok {
 				dp.IP = liveIP
+			} else if isValidDevicePolicyIPOrCIDR(pol.LastIP) {
+				dp.IP = strings.TrimSpace(pol.LastIP)
 			}
 		}
-		if dp.IP != "" && dp.IP != "-" {
+		if isValidDevicePolicyIPOrCIDR(dp.IP) {
 			if !seenIPs[dp.IP] {
 				seenIPs[dp.IP] = true
 				devPolicies = append(devPolicies, dp)
 			}
 		}
 	}
-	if ir.FamilyScenes != nil && ir.FamilyScenes.NewDevicesDefaultDirect {
-		for _, d := range devices {
-			if d.IP == "" || d.IP == "-" || seenIPs[d.IP] {
-				continue
-			}
-			// Explicit policy not yet configured for this newly discovered LAN device -> default direct
-			seenIPs[d.IP] = true
-			devPolicies = append(devPolicies, schema.DevicePolicy{
-				IP:   d.IP,
-				MAC:  d.MAC,
-				Name: d.Name,
-				Mode: "bypass",
-			})
-		}
-	}
+	// Do NOT auto-write "bypass" for unknown devices when NewDevicesDefaultDirect is enabled;
+	// strict dual-core whitelist guards handle non-whitelisted devices losslessly so black/white toggles remain 100% reversible.
 	ir.DevicePolicies = devPolicies
+}
+
+// reconcileWhitelistMACDrift checks whether any whitelisted MAC changed IPv4 and refreshes IR with 30s debounce.
+func (s *Server) reconcileWhitelistMACDrift() bool {
+	if s.devMgr == nil || s.engMgr == nil {
+		return false
+	}
+	if !compiler.IsDeviceWhitelistActive(s.engMgr.GetIR()) {
+		return false
+	}
+	// Device discovery may wait for the router. Re-read the configuration under lock afterwards.
+	devices := s.devMgr.GetDevices()
+	s.subSyncMu.Lock()
+	ir := s.engMgr.GetIR()
+	if !compiler.IsDeviceWhitelistActive(ir) {
+		s.subSyncMu.Unlock()
+		return false
+	}
+	changed, detail := s.devMgr.DetectWhitelistMACDrift(devices, time.Now())
+	if !changed {
+		s.subSyncMu.Unlock()
+		return false
+	}
+	s.syncDeviceSnapshotToIR(ir, devices)
+	err := s.applyConfigIR(ir)
+	s.subSyncMu.Unlock()
+	if err != nil {
+		log.Printf("⚠️ [WhitelistDrift] 保存配置失败: %v", err)
+		return false
+	}
+	if _, err := s.reloadActiveEngine(); err != nil {
+		log.Printf("⚠️ [WhitelistDrift] MAC 漂移热重载失败 (%s): %v", detail, err)
+		return false
+	}
+	s.logBuffer.Add("INFO", "SCENES", "检测到白名单设备 IP 变更，已自动刷新分流策略: "+detail)
+	return true
 }
 
 func (s *Server) handleDeviceToggle(w http.ResponseWriter, r *http.Request) {
@@ -1068,11 +1214,13 @@ func (s *Server) handleDeviceToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		IP        string `json:"ip"`
-		MAC       string `json:"mac"`
-		Enable    bool   `json:"enable"`
-		Mode      string `json:"mode,omitempty"`       // "proxy" | "media" | "direct" | "node"
-		BoundNode string `json:"bound_node,omitempty"` // specific proxy group / node when mode == "node"
+		IP            string `json:"ip"`
+		MAC           string `json:"mac"`
+		Enable        bool   `json:"enable"`
+		Mode          string `json:"mode,omitempty"`       // "proxy" | "media" | "direct" | "node"
+		BoundNode     string `json:"bound_node,omitempty"` // specific proxy group / node when mode == "node"
+		SceneTag      string `json:"scene_tag,omitempty"`  // "proxy" | "gaming" | "nas" | "nas_media" | "office"
+		BypassAdblock bool   `json:"bypass_adblock,omitempty"`
 	}
 	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, false); err != nil {
 		writeDecodeJSONError(w, err)
@@ -1082,25 +1230,19 @@ func (s *Server) handleDeviceToggle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "device manager not initialized", http.StatusInternalServerError)
 		return
 	}
-	targetMode := strings.ToLower(strings.TrimSpace(req.Mode))
-	boundNode := strings.TrimSpace(req.BoundNode)
-	if targetMode == "" {
+
+	rawMode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if rawMode == "" && strings.TrimSpace(req.SceneTag) == "" {
 		if req.Enable {
-			targetMode = "proxy"
+			rawMode = "proxy"
 		} else {
-			targetMode = "direct"
+			rawMode = "direct"
 		}
 	}
-	if targetMode == "node" {
-		if strings.EqualFold(boundNode, "DIRECT") {
-			targetMode = "direct"
-			boundNode = ""
-		} else if boundNode == "" {
-			targetMode = "proxy"
-		}
-	}
-	reloaded, reloadErr := s.applyDevicePolicyAndReload(req.IP, req.MAC, targetMode, boundNode)
-	if reloadErr != nil && !reloaded {
+	targetMode, boundNode, sceneTag, bypassAdblock := normalizeDeviceSceneAndMode(rawMode, req.BoundNode, req.SceneTag, req.BypassAdblock)
+
+	reloaded, reloadErr := s.applyDevicePolicyWithSceneAndReload(req.IP, req.MAC, targetMode, boundNode, sceneTag, bypassAdblock)
+	if reloadErr != nil && configApplyReloadCause(reloadErr) == nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		sendJSON(w, map[string]any{"status": "error", "error": reloadErr.Error()})
 		return
@@ -1110,7 +1252,13 @@ func (s *Server) handleDeviceToggle(w http.ResponseWriter, r *http.Request) {
 		effectiveLayer = "routeros_hardware"
 	}
 	msg := fmt.Sprintf("设备 %s 已切换为【CubeX 旁路加速】", req.IP)
-	if targetMode == "media" {
+	if sceneTag == "gaming" {
+		msg = fmt.Sprintf("设备 %s 已启用【游戏主机低延迟】档位", req.IP)
+	} else if sceneTag == "office" || bypassAdblock {
+		msg = fmt.Sprintf("设备 %s 已切换为【办公/敏感终端全直连并绕过广告拦截】", req.IP)
+	} else if sceneTag == "nas" {
+		msg = fmt.Sprintf("设备 %s 已切换为【NAS/PT 全直连防误走代理】", req.IP)
+	} else if targetMode == "media" {
 		msg = fmt.Sprintf("设备 %s 已切换为【影音/NAS专属（刮削加速 · PT直通）】", req.IP)
 	} else if targetMode == "node" && boundNode != "" {
 		msg = fmt.Sprintf("设备 %s 已锁定策略出口【%s】", req.IP, boundNode)
@@ -1121,16 +1269,29 @@ func (s *Server) handleDeviceToggle(w http.ResponseWriter, r *http.Request) {
 			msg = fmt.Sprintf("设备 %s 已切换为【网关内核直连】", req.IP)
 		}
 	}
-	sendJSON(w, map[string]any{
+
+	respMode := targetMode
+	if respMode == "bypass" {
+		respMode = "direct"
+	}
+
+	resp := map[string]any{
 		"status":          "ok",
 		"ip":              req.IP,
-		"mode":            targetMode,
+		"mode":            respMode,
 		"bound_node":      boundNode,
+		"scene_tag":       sceneTag,
+		"bypass_adblock":  bypassAdblock,
 		"enable":          targetMode != "direct" && targetMode != "bypass",
 		"reloaded":        reloaded,
 		"effective_layer": effectiveLayer,
 		"message":         msg,
-	})
+	}
+	if reloadErr != nil {
+		resp["status"] = "saved_with_warning"
+		resp["warning"] = reloadErr.Error()
+	}
+	sendJSON(w, resp)
 }
 
 func (s *Server) handleDeviceBatch(w http.ResponseWriter, r *http.Request) {
@@ -1843,7 +2004,3 @@ func (s *Server) handleHostTriadHeal(w http.ResponseWriter, r *http.Request) {
 // 维度二：微秒级流量特征感知与智能 QoS 抢占调度
 
 // 维度三：运营商级智能 ECS 保真与 Anycast 就近调度总线
-
-// 维度四：局域网全协议零信任微隔离与设备沙盒
-
-// ── Test v8.0 三大核心演进架构 Handler 实现 ──

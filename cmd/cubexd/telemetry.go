@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"github.com/zyeyefyass/CubeX/internal/config"
 	"github.com/zyeyefyass/CubeX/internal/netenv"
 	"github.com/zyeyefyass/CubeX/internal/netutil"
@@ -13,6 +12,7 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/sub"
 	"github.com/zyeyefyass/CubeX/internal/telemetry"
 	"github.com/zyeyefyass/CubeX/internal/traffic"
+	"io"
 	"log"
 	"math"
 	"net"
@@ -27,16 +27,56 @@ import (
 	"time"
 )
 
-func (s *Server) getLiveMemoryMetrics() (appRSS float64, coreRSS float64, totalOverhead float64) {
-	appRSS = getProcessRSS()
-	if s.engMgr != nil {
-		coreRSS = s.engMgr.GetCoreMemoryRSS()
-	} else {
-		coreRSS = 18.2
+type liveMemSnapshot struct {
+	appVmRSS  float64
+	coreVmRSS float64
+	corePID   int
+	memSource string
+	tsUnixNs  int64
+}
+
+var (
+	liveMemCacheMu sync.Mutex
+	liveMemCache   liveMemSnapshot
+)
+
+func (s *Server) getLiveMemorySnapshot() liveMemSnapshot {
+	nowNs := time.Now().UnixNano()
+	liveMemCacheMu.Lock()
+	if liveMemCache.tsUnixNs > 0 && nowNs-liveMemCache.tsUnixNs < int64(2*time.Second) {
+		snap := liveMemCache
+		liveMemCacheMu.Unlock()
+		return snap
 	}
-	// Total resident overhead is strictly the sum of active proxy engine core RSS and cubexd control plane RSS
-	totalOverhead = appRSS + coreRSS
-	return
+	liveMemCacheMu.Unlock()
+
+	appRSS, appSrc := getProcessVmRSS()
+	var coreRSS float64
+	var corePID int
+	coreSrc := "unavailable"
+	if s.engMgr != nil {
+		coreRSS, corePID, coreSrc = s.engMgr.GetCoreMemorySnapshot()
+	}
+	src := "unavailable"
+	if appSrc == "procfs" || coreSrc == "procfs" {
+		src = "procfs"
+	}
+	snap := liveMemSnapshot{
+		appVmRSS:  appRSS,
+		coreVmRSS: coreRSS,
+		corePID:   corePID,
+		memSource: src,
+		tsUnixNs:  nowNs,
+	}
+	liveMemCacheMu.Lock()
+	liveMemCache = snap
+	liveMemCacheMu.Unlock()
+	return snap
+}
+
+func (s *Server) getLiveMemoryMetrics() (appRSS float64, coreRSS float64, totalOverhead float64) {
+	snap := s.getLiveMemorySnapshot()
+	return snap.appVmRSS, snap.coreVmRSS, snap.appVmRSS + snap.coreVmRSS
 }
 
 func (s *Server) resolveClashAPIBaseAndSecret() (string, string) {
@@ -106,34 +146,28 @@ func (s *Server) handleDiagnosticsHeal(w http.ResponseWriter, r *http.Request) {
 
 // 维度三：AI 全维网络健康周报
 
-func getProcessRSS() float64 {
-	// On Linux, read /proc/self/status for RssAnon (actual physical resident heap/stack memory)
-	if data, err := os.ReadFile("/proc/self/status"); err == nil {
-		lines := strings.Split(string(data), "\n")
-		var rssAnon, vmRss float64
-		for _, line := range lines {
-			if strings.HasPrefix(line, "RssAnon:") {
-				fields := strings.Fields(line)
-				if len(fields) >= 2 {
-					if kb, err := strconv.ParseFloat(fields[1], 64); err == nil && kb > 0 {
-						rssAnon = kb / 1024.0
-					}
-				}
-			} else if strings.HasPrefix(line, "VmRSS:") {
-				fields := strings.Fields(line)
-				if len(fields) >= 2 {
-					if kb, err := strconv.ParseFloat(fields[1], 64); err == nil && kb > 0 {
-						vmRss = kb / 1024.0
+func getProcessVmRSS() (float64, string) {
+	if runtime.GOOS == "linux" {
+		if data, err := os.ReadFile("/proc/self/status"); err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				if strings.HasPrefix(line, "VmRSS:") {
+					fields := strings.Fields(line)
+					if len(fields) >= 2 {
+						if kb, pErr := strconv.ParseFloat(fields[1], 64); pErr == nil && kb >= 0 {
+							return kb / 1024.0, "procfs"
+						}
 					}
 				}
 			}
 		}
-		if rssAnon > 0 {
-			return rssAnon
-		}
-		if vmRss > 0 {
-			return vmRss
-		}
+	}
+	return 0, "unavailable"
+}
+
+func getProcessRSS() float64 {
+	v, src := getProcessVmRSS()
+	if src == "procfs" {
+		return v
 	}
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -270,7 +304,12 @@ func (s *Server) recordTrafficSample(coreOutbound, coreInbound int64) (int64, in
 }
 
 func (s *Server) handleTelemetryTraffic(w http.ResponseWriter, r *http.Request) {
-	memMB, coreMem, totalOverhead := s.getLiveMemoryMetrics()
+
+	memSnap := s.getLiveMemorySnapshot()
+	memMB := memSnap.appVmRSS
+	coreMem := memSnap.coreVmRSS
+	totalOverhead := memMB + coreMem
+
 	clashBase, clashSecret := s.resolveClashAPIBaseAndSecret()
 	connCount := 0
 	var uploadTotal, downloadTotal int64 = 0, 0
@@ -300,16 +339,35 @@ func (s *Server) handleTelemetryTraffic(w http.ResponseWriter, r *http.Request) 
 	upSpeed = s.liveUpSpeed.Load()
 	downSpeed = s.liveDownSpeed.Load()
 	sendJSON(w, map[string]any{
-		"connections_count":  connCount,
-		"memory_mb":          memMB + coreMem,
-		"total_overhead_mb":  totalOverhead,
-		"memory_bytes":       int64(totalOverhead * 1024 * 1024),
-		"core_memory_mb":     coreMem,
-		"app_memory_mb":      memMB,
-		"rss_mb":             memMB + coreMem,
-		"inbound_total_mb":   float64(downloadTotal) / (1024 * 1024),
-		"inbound_speed_bps":  downSpeed,
-		"outbound_total_mb":  float64(uploadTotal) / (1024 * 1024),
+
+		"connections_count": connCount,
+
+		"memory_mb": memMB + coreMem,
+
+		"total_overhead_mb": totalOverhead,
+
+		"memory_bytes": int64(totalOverhead * 1024 * 1024),
+
+		"core_memory_mb": coreMem,
+
+		"app_memory_mb": memMB,
+
+		"app_vmrss_mb": memSnap.appVmRSS,
+
+		"core_vmrss_mb": memSnap.coreVmRSS,
+
+		"core_pid": memSnap.corePID,
+
+		"mem_source": memSnap.memSource,
+
+		"rss_mb": memMB + coreMem,
+
+		"inbound_total_mb": float64(downloadTotal) / (1024 * 1024),
+
+		"inbound_speed_bps": downSpeed,
+
+		"outbound_total_mb": float64(uploadTotal) / (1024 * 1024),
+
 		"outbound_speed_bps": upSpeed,
 		"month_outbound_mb":  float64(monthOutBytes) / (1024 * 1024),
 		"month_inbound_mb":   float64(monthInBytes) / (1024 * 1024),

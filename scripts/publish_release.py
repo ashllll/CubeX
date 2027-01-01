@@ -45,7 +45,7 @@ def resolve_repo():
             return m.group(1)
     except Exception:
         pass
-    return "zyeyefyass/CubeX"
+    return (ROOT_DIR / "internal/ros/panel_repository.conf").read_text(encoding="ascii").strip()
 
 
 REPO = resolve_repo()
@@ -550,7 +550,7 @@ def sanitize_and_cap_dockerhub_text(text: str, max_bytes: int = DOCKERHUB_MAX_BY
     # 若说明中包含仓库相对路径图片（如 docs/assets/...），自动转为 GitHub 绝对 Raw URL 以确保 Docker Hub 正常渲染
     cleaned = re.sub(
         r"!\[([^\]]*)\]\((?!https?://)([^)]+)\)",
-        r"![\1](https://raw.githubusercontent.com/zyeyefyass/CubeX/main/\2)",
+        rf"![\1](https://raw.githubusercontent.com/{REPO}/main/\2)",
         cleaned,
     )
     raw = cleaned.encode("utf-8")
@@ -580,7 +580,7 @@ def build_dockerhub_description(tag: str, highlights: str = "") -> tuple[str, st
 > **核心架构卖点：原生联动底座下，终端网关和 DNS 永远指向主路由，全屋永不断线。**
 > 面向 **RouterOS / 爱快 iKuai / OpenWrt 原生联动底座**：无需改动手机、电脑或电视的任何默认网关与 DHCP DNS；结合 Fake-IP（`198.18.0.0/15`）精准分流、双核心（`sing-box v1.14+` ⇄ `mihomo`）毫秒热切熔断，以及主路由看门狗断流逃生与自愈回切机制，彻底告别传统旁路由升级、重启或宕机导致的全屋断网隐患。（面向小米 / TP-Link / ASUS 等普通家用硬路由时，终端网关仍指主路由，仅需在 DHCP 指定首选 DNS 并配置静态回指路由。）
 
-- **GitHub 官方仓库与发布页**：[https://github.com/zyeyefyass/CubeX](https://github.com/zyeyefyass/CubeX) ｜ [Releases 完整安装包与校验下载](https://github.com/zyeyefyass/CubeX/releases/latest)
+- **GitHub 官方仓库与发布页**：[https://github.com/{REPO}](https://github.com/{REPO}) ｜ [Releases 完整安装包与校验下载](https://github.com/{REPO}/releases/latest)
 - **Web 控制台与部署向导**：`http://<宿主机IP>:2026` ｜ 独立部署向导：`http://<宿主机IP>:2026/deploy`（支持 RouterOS / 爱快 / OpenWrt 一键联动及普通家用硬路由免密手动引导）
 
 ---
@@ -623,7 +623,7 @@ def build_dockerhub_description(tag: str, highlights: str = "") -> tuple[str, st
 ### 一、 飞牛 fnOS 部署（原生 `.fpk` 套件 / 单行 Compose）
 
 #### 方式 1：应用中心手动安装 `.fpk`（推荐）
-1. 前往 [GitHub Releases](https://github.com/zyeyefyass/CubeX/releases/latest) 下载对应架构包：`cubex_fnos_{ver}_amd64.fpk`（x86_64）或 `cubex_fnos_{ver}_arm64.fpk`（ARM64）。
+1. 前往 [GitHub Releases](https://github.com/{REPO}/releases/latest) 下载对应架构包：`cubex_fnos_{ver}_amd64.fpk`（x86_64）或 `cubex_fnos_{ver}_arm64.fpk`（ARM64）。
 2. 登录飞牛桌面 → **应用中心 → 手动安装** 上传 `.fpk`，或通过 SSH 执行终端命令行安装：
 
 ```bash
@@ -636,14 +636,14 @@ sudo appcenter-cli install-fpk cubex_fnos_{ver}_amd64.fpk
 直接拉取官方编排模版并启动（宿主机默认持久化路径 **`/vol1/1000/docker/cubex/{{etc,data}}`** ➔ 容器 `/app/{{etc,data}}`）：
 
 ```bash
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/zyeyefyass/CubeX/main/scripts/docker/docker-compose-fnos.yml -o docker-compose.yml && docker compose up -d
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/{REPO}/main/scripts/docker/docker-compose-fnos.yml -o docker-compose.yml && docker compose up -d
 ```
 
 #### 方式 3：飞牛 SSH 命令行运行 `install.sh`（Docker 命令行备选）
 偏好 SSH 终端自动化或离线归档导入的飞牛用户，也可在飞牛 SSH 执行统一脚本 `install.sh`（自动识别 `fnos`：新装默认 **`/vol1/1000/docker/cubex/{{etc,data}}`**，自动兼容已有 `/vol1/1000/cubex` 存量目录）：
 
 ```bash
-curl -4 -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/zyeyefyass/CubeX/main/install.sh | sh
+curl -4 -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/{REPO}/main/install.sh | sh
 # 无代理离线安装或彻底卸载：
 # sh install.sh --platform=fnos --pkg=/tmp/CubeX-{ver}-docker-amd64.tar.gz --offline
 # sh install.sh --platform=fnos --uninstall --purge
@@ -717,7 +717,7 @@ services:
 ```
 
 #### 无外网直连环境：Docker 离线镜像导入
-前往 [GitHub Releases](https://github.com/zyeyefyass/CubeX/releases/latest) 下载 `CubeX-{ver}-docker-amd64.tar.gz`（或 `arm64.tar.gz`），上传至宿主机后执行：
+前往 [GitHub Releases](https://github.com/{REPO}/releases/latest) 下载 `CubeX-{ver}-docker-amd64.tar.gz`（或 `arm64.tar.gz`），上传至宿主机后执行：
 
 ```bash
 docker load -i CubeX-{ver}-docker-amd64.tar.gz
@@ -729,14 +729,14 @@ docker load -i CubeX-{ver}-docker-amd64.tar.gz
 
 ### 三、 OpenWrt / iStoreOS 容器与联动部署
 
-> **选型区分**：未安装 Docker 的纯原生直装请前往 [GitHub Releases](https://github.com/zyeyefyass/CubeX/releases/latest) 下载离线 `.run` 包（不走 `install.sh`）；已安装 Docker 偏好容器隔离时，可直接在 OpenWrt / iStoreOS SSH 运行统一 `install.sh`（自动识别 `openwrt-docker`）。
+> **选型区分**：未安装 Docker 的纯原生直装请前往 [GitHub Releases](https://github.com/{REPO}/releases/latest) 下载离线 `.run` 包（不走 `install.sh`）；已安装 Docker 偏好容器隔离时，可直接在 OpenWrt / iStoreOS SSH 运行统一 `install.sh`（自动识别 `openwrt-docker`）。
 
 #### 方式 1：统一入口在线一键全自动脚本（Macvlan-Shim + 看门狗）
 
 ```bash
-curl -4 -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/zyeyefyass/CubeX/main/install.sh | sh
+curl -4 -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/{REPO}/main/install.sh | sh
 # 如需显式指定平台或自定义监听端口（例如 2028）：
-# curl -4 -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/zyeyefyass/CubeX/main/install.sh | sh -s -- --platform=openwrt-docker --port=2028
+# curl -4 -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/{REPO}/main/install.sh | sh -s -- --platform=openwrt-docker --port=2028
 ```
 
 #### 方式 2：纯本地离线导入与卸载维护（无外网推荐）
@@ -754,16 +754,16 @@ sh /tmp/install.sh --platform=openwrt-docker --uninstall --purge
 
 ### 四、 MikroTik RouterOS v7 / 爱快 iKuai / Proxmox VE（LXC）
 
-- **MikroTik RouterOS v7 容器**：下载 `CubeX-{ver}-ros-amd64.tar`（或 `arm64.tar`）拖入 WinBox `Files` 目录，在 Terminal 导入唯一全自动脚本 `setup-routeros-v7.rsc`（详见 [Releases](https://github.com/zyeyefyass/CubeX/releases/latest)）：
+- **MikroTik RouterOS v7 容器**：下载 `CubeX-{ver}-ros-amd64.tar`（或 `arm64.tar`）拖入 WinBox `Files` 目录，在 Terminal 导入唯一全自动脚本 `setup-routeros-v7.rsc`（详见 [Releases](https://github.com/{REPO}/releases/latest)）：
   ```routeros
-  /tool fetch url="https://gh-proxy.com/https://raw.githubusercontent.com/zyeyefyass/CubeX/main/setup-routeros-v7.rsc" mode=https dst-path=setup-routeros-v7.rsc; /import setup-routeros-v7.rsc
+  /tool fetch url="https://gh-proxy.com/https://raw.githubusercontent.com/{REPO}/main/setup-routeros-v7.rsc" mode=https dst-path=setup-routeros-v7.rsc; /import setup-routeros-v7.rsc
   ```
 - **爱快 iKuai（⚠️ 官方系统无 Root SSH，不支持宿主机直接运行 `install.sh`）**：
   - **原生容器（推荐）**：无代理环境手动下载 `CubeX-{ver}-docker-amd64.tar.gz`，在爱快 Web 后台「高级应用 → 容器 → 镜像管理」离线导入（或配置加速源直接拉取 `fyasshole/cubex:latest`），新建 Macvlan 容器（勾选开机自启与特权模式，分别挂载 `/app/data` 与 `/app/etc`），随后进入控制台填爱快管理凭据一键自愈即可；
   - **爱快 KVM 虚拟机**：新建轻量 Debian/Alpine 虚拟机后，在虚拟机 SSH 内运行统一 `install.sh` 自动部署并注入爱快旁路加固。
 - **Proxmox VE（PVE）隔离 CT 容器（强烈推荐）**：在 PVE 节点 Shell 使用统一脚本 `install.sh` 一键创建并启动（支持 `sh install.sh --uninstall --purge` 彻底卸载）：
   ```bash
-  curl -4 -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/zyeyefyass/CubeX/main/install.sh | sh -s -- --platform=pve
+  curl -4 -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/{REPO}/main/install.sh | sh -s -- --platform=pve
   ```
 - **通用 Linux / 爱快 KVM 虚拟机原生安装与卸载**：统一通过 `install.sh` 安装、保配置升级与清理（支持 `--uninstall` 保留配置与 `--uninstall --purge` 彻底清空）。
 
@@ -781,7 +781,7 @@ sh /tmp/install.sh --platform=openwrt-docker --uninstall --purge
 
 ---
 
-- **完整发布资产、SHA256 校验与版本历史**：[GitHub Releases 官方发布页](https://github.com/zyeyefyass/CubeX/releases)
+- **完整发布资产、SHA256 校验与版本历史**：[GitHub Releases 官方发布页](https://github.com/{REPO}/releases)
 """
     return short_desc, sanitize_and_cap_dockerhub_text(full_desc, DOCKERHUB_MAX_BYTES)
 

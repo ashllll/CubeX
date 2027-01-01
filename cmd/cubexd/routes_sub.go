@@ -116,6 +116,28 @@ func (s *Server) newSubFetcher() *sub.Fetcher {
 	})
 }
 
+func (s *Server) recordSubFetch(subID, category string) {
+	s.subFailStreakMu.Lock()
+	if s.subFailStreak == nil {
+		s.subFailStreak = make(map[string]int)
+	}
+	if category == "" {
+		delete(s.subFailStreak, subID)
+		s.subFailStreakMu.Unlock()
+		return
+	}
+	s.subFailStreak[subID]++
+	streak := s.subFailStreak[subID]
+	s.subFailStreakMu.Unlock()
+	if streak >= 2 && s.webhookMgr != nil {
+		s.webhookMgr.EmitAsync(
+			"sub_update_failed",
+			"订阅连续更新失败",
+			fmt.Sprintf("订阅已连续失败 %d 次 (类型: %s)，已继续保留本地可用节点", streak, category),
+		)
+	}
+}
+
 func clearSubErrorRecord(subRec *schema.Subscription) {
 	if subRec == nil {
 		return
@@ -420,6 +442,155 @@ func (s *Server) handleSubToggle(w http.ResponseWriter, r *http.Request) {
 	sendJSON(w, map[string]any{"ok": true})
 }
 
+func (s *Server) handleNodeAdd(w http.ResponseWriter, r *http.Request) {
+
+	if r.Method != http.MethodPost {
+
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+
+		return
+
+	}
+
+	var req struct {
+		Name        string `json:"name"`
+		Link        string `json:"link"`
+		DialerProxy string `json:"dialer_proxy"`
+	}
+
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, false); err != nil {
+
+		http.Error(w, err.Error(), http.StatusBadRequest)
+
+		return
+
+	}
+
+	req.Link = strings.TrimSpace(req.Link)
+
+	if req.Link == "" {
+
+		sendJSON(w, map[string]any{"ok": false, "error": "节点链接不能为空"})
+
+		return
+
+	}
+
+	var node schema.ProxyNode
+
+	var err error
+
+	if strings.Contains(req.Link, "://") {
+
+		node, err = sub.ParseURILink(req.Link)
+
+	} else {
+
+		nodes, pErr := sub.UniversalSmartParse(req.Link)
+
+		if pErr == nil && len(nodes) > 0 {
+
+			node = nodes[0]
+
+		} else {
+
+			err = fmt.Errorf("无法解析节点链接")
+
+		}
+
+	}
+
+	if err != nil || node.Server == "" {
+
+		sendJSON(w, map[string]any{"ok": false, "error": "节点格式无法识别，请检查 ss://, vmess://, vless://, trojan://, hysteria2://, tuic://, socks5://, http:// 链接"})
+
+		return
+
+	}
+
+	s.subSyncMu.Lock()
+	defer s.subSyncMu.Unlock()
+	ir := s.engMgr.GetIR()
+	if ir == nil {
+		http.Error(w, "IR not initialized", http.StatusServiceUnavailable)
+		return
+	}
+
+	if isSelfLoopbackProxyTarget(node, ir.Network.ClashAPIPort, ir) {
+
+		sendJSON(w, map[string]any{"ok": false, "error": fmt.Sprintf("禁止将 CubeX 自身监听端口 (%s:%d) 添加为出站节点，请填写其它客户端或远端代理端口", node.Server, node.Port)})
+
+		return
+
+	}
+
+	if req.Name != "" {
+
+		node.Name = req.Name
+
+	}
+
+	if node.Name == "" {
+
+		node.Name = fmt.Sprintf("节点-%s:%d", node.Server, node.Port)
+
+	}
+
+	if !strings.HasPrefix(node.Name, "[自建]") {
+
+		node.Name = fmt.Sprintf("[自建] %s", node.Name)
+
+	}
+
+	node.SubID = "custom"
+
+	// Ensure unique node name
+
+	exists := false
+
+	for _, p := range ir.Proxies {
+
+		if p.Name == node.Name {
+
+			exists = true
+
+			break
+
+		}
+
+	}
+
+	if exists {
+
+		node.Name = fmt.Sprintf("%s (%d)", node.Name, time.Now().Unix()%1000)
+
+	}
+
+	if dp := strings.TrimSpace(req.DialerProxy); dp != "" {
+		if err := validateAndApplyChainHop(ir, -1, node.Name, dp); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		node.DialerProxy = dp
+	}
+
+	ir.Proxies = append(ir.Proxies, node)
+
+	if err := s.applyConfigIR(ir); err != nil {
+		http.Error(w, "failed to persist node", http.StatusInternalServerError)
+		return
+	}
+
+	resp := map[string]any{
+		"ok":   true,
+		"node": node,
+	}
+	s.reloadActiveEngineWithNotice("自建节点已保存", resp)
+	sendJSON(w, resp)
+
+}
+
 func (s *Server) handleNodeBatchAdd(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -427,8 +598,9 @@ func (s *Server) handleNodeBatchAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Items []struct {
-			Name string `json:"name"`
-			Link string `json:"link"`
+			Name        string `json:"name"`
+			Link        string `json:"link"`
+			DialerProxy string `json:"dialer_proxy"`
 		} `json:"items"`
 	}
 	if err := decodeJSONBody(w, r, 4<<20, &req, false); err != nil {
@@ -485,6 +657,13 @@ func (s *Server) handleNodeBatchAdd(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
+
+		if dp := strings.TrimSpace(item.DialerProxy); dp != "" {
+			if cErr := validateAndApplyChainHop(ir, -1, node.Name, dp); cErr == nil {
+				node.DialerProxy = dp
+			}
+		}
+
 		ir.Proxies = append(ir.Proxies, node)
 		addedCount++
 	}
@@ -562,6 +741,208 @@ func (s *Server) logOverQuotaSubs(subs []schema.Subscription) {
 			s.logBuffer.Add("WARN", "SUB_QUOTA", w.Message)
 		}
 	}
+}
+
+func validateAndApplyChainHop(ir *schema.ConfigIR, targetIdx int, nodeName, rawDialer string) error {
+	dp := strings.TrimSpace(rawDialer)
+	if dp == "" {
+		return nil
+	}
+	if strings.ContainsAny(dp, "\r\n\t") {
+		return fmt.Errorf("前置中转名称包含非法控制字符")
+	}
+	if schema.IsReservedChainTarget(dp) || dp == nodeName {
+		return fmt.Errorf("前置中转跳板不可指向节点自身或 DIRECT / REJECT / GLOBAL")
+	}
+
+	foundTarget := false
+	for i, p := range ir.Proxies {
+		if i == targetIdx || p.Disabled || p.Name == "" || schema.IsInformationalOrInvalidNode(p.Name) {
+			continue
+		}
+		pt := strings.ToLower(strings.TrimSpace(p.Type))
+		if pt == "" || pt == "direct" || pt == "block" || pt == "reject" {
+			continue
+		}
+		if p.Name == dp {
+			foundTarget = true
+			break
+		}
+	}
+	if !foundTarget {
+		for _, g := range ir.Groups {
+			if !g.Disabled && g.Name == dp {
+				foundTarget = true
+				break
+			}
+		}
+	}
+	if !foundTarget {
+		return fmt.Errorf("未找到有效的前置中转目标 %q，请选择在用节点或策略组", dp)
+	}
+
+	simIR := ir.Clone()
+	if targetIdx >= 0 && targetIdx < len(simIR.Proxies) {
+		simIR.Proxies[targetIdx].Name = nodeName
+		simIR.Proxies[targetIdx].DialerProxy = dp
+		if simIR.Proxies[targetIdx].RawConfig != nil {
+			delete(simIR.Proxies[targetIdx].RawConfig, "dialer-proxy")
+			delete(simIR.Proxies[targetIdx].RawConfig, "underlying-proxy")
+			delete(simIR.Proxies[targetIdx].RawConfig, "detour")
+		}
+	} else {
+		simIR.Proxies = append(simIR.Proxies, schema.ProxyNode{
+			Name:        nodeName,
+			Type:        "socks5",
+			Server:      "198.51.100.1",
+			Port:        1080,
+			SubID:       "custom",
+			DialerProxy: dp,
+		})
+	}
+	schema.SyncAllStrategyGroups(simIR)
+	if chain, cyclic := schema.DetectChainCycle(simIR); cyclic {
+		return fmt.Errorf("检测到链式代理环路（%s），请更换其它前置中转跳板", chain)
+	}
+	return nil
+}
+
+func (s *Server) handleNodeUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		SubID       string  `json:"sub_id"`
+		Name        string  `json:"name"`
+		NewName     string  `json:"new_name"`
+		Link        string  `json:"link"`
+		DialerProxy *string `json:"dialer_proxy"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		sendJSON(w, map[string]any{"ok": false, "error": "请求格式无效: " + err.Error()})
+		return
+	}
+
+	origName := strings.TrimSpace(req.Name)
+	if origName == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		sendJSON(w, map[string]any{"ok": false, "error": "节点名称不能为空"})
+		return
+	}
+
+	s.subSyncMu.Lock()
+	defer s.subSyncMu.Unlock()
+	ir := s.engMgr.GetIR()
+	if ir == nil {
+		http.Error(w, "IR not initialized", http.StatusServiceUnavailable)
+		return
+	}
+	targetIdx := -1
+	for i, p := range ir.Proxies {
+		if p.Name == origName && (req.SubID == "" || p.SubID == req.SubID) {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx < 0 {
+		w.WriteHeader(http.StatusNotFound)
+		sendJSON(w, map[string]any{"ok": false, "error": fmt.Sprintf("未找到节点 %q", origName)})
+		return
+	}
+
+	updated := ir.Proxies[targetIdx]
+	isCustom := updated.SubID == "custom" || updated.SubID == ""
+	newLink := strings.TrimSpace(req.Link)
+	if newLink != "" && isCustom {
+		var parsed schema.ProxyNode
+		var pErr error
+		if strings.Contains(newLink, "://") {
+			parsed, pErr = sub.ParseURILink(newLink)
+		} else {
+			nodes, uErr := sub.UniversalSmartParse(newLink)
+			if uErr == nil && len(nodes) > 0 {
+				parsed = nodes[0]
+			} else {
+				pErr = fmt.Errorf("无法解析节点链接")
+			}
+		}
+		if pErr != nil || parsed.Server == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			sendJSON(w, map[string]any{"ok": false, "error": "节点链接格式无法识别"})
+			return
+		}
+		if isSelfLoopbackProxyTarget(parsed, ir.Network.ClashAPIPort, ir) {
+			w.WriteHeader(http.StatusBadRequest)
+			sendJSON(w, map[string]any{"ok": false, "error": fmt.Sprintf("禁止将 CubeX 自身监听端口 (%s:%d) 添加为出站节点", parsed.Server, parsed.Port)})
+			return
+		}
+		parsed.Name = updated.Name
+		parsed.SubID = updated.SubID
+		parsed.Disabled = updated.Disabled
+		parsed.DialerProxy = updated.DialerProxy
+		updated = parsed
+	}
+
+	if nn := strings.TrimSpace(req.NewName); nn != "" && isCustom {
+		if strings.ContainsAny(nn, "\r\n") {
+			w.WriteHeader(http.StatusBadRequest)
+			sendJSON(w, map[string]any{"ok": false, "error": "节点名称包含非法换行符"})
+			return
+		}
+		if !strings.HasPrefix(nn, "[自建]") {
+			nn = "[自建] " + nn
+		}
+		for i, p := range ir.Proxies {
+			if i != targetIdx && p.Name == nn {
+				w.WriteHeader(http.StatusBadRequest)
+				sendJSON(w, map[string]any{"ok": false, "error": fmt.Sprintf("节点名称 %q 已存在", nn)})
+				return
+			}
+		}
+		updated.Name = nn
+	}
+
+	if req.DialerProxy != nil {
+		dp := strings.TrimSpace(*req.DialerProxy)
+		if dp != "" {
+			if err := validateAndApplyChainHop(ir, targetIdx, updated.Name, dp); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+		}
+		updated.DialerProxy = dp
+		if updated.RawConfig != nil {
+			delete(updated.RawConfig, "dialer-proxy")
+			delete(updated.RawConfig, "underlying-proxy")
+			delete(updated.RawConfig, "detour")
+		}
+	}
+
+	oldName := ir.Proxies[targetIdx].Name
+	ir.Proxies[targetIdx] = updated
+	if oldName != updated.Name {
+		for i := range ir.Proxies {
+			if ir.Proxies[i].DialerProxy == oldName {
+				ir.Proxies[i].DialerProxy = updated.Name
+			}
+		}
+	}
+
+	if err := s.applyConfigIR(ir); err != nil {
+		http.Error(w, "failed to persist node", http.StatusInternalServerError)
+		return
+	}
+
+	resp := map[string]any{
+		"ok":   true,
+		"node": updated,
+	}
+	s.reloadActiveEngineWithNotice("节点链式配置已保存", resp)
+	sendJSON(w, resp)
 }
 
 func applySubDisabledState(sub schema.Subscription, node *schema.ProxyNode) {
@@ -825,6 +1206,86 @@ func (s *Server) handleMinimalGroupsToggle(w http.ResponseWriter, r *http.Reques
 		"ok":             true,
 		"minimal_groups": minimalGroups,
 		"group_count":    groupCount,
+	}
+	s.reloadActiveEngineWithNotice(notice, resp)
+	sendJSON(w, resp)
+}
+
+func (s *Server) handleGroupRuleToggle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		GroupName string `json:"group_name"`
+		Disabled  bool   `json:"disabled"`
+	}
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, false); err != nil {
+		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	groupName := strings.TrimSpace(req.GroupName)
+	if groupName == "" {
+		sendJSON(w, map[string]any{"ok": false, "error": "group_name 不能为空"})
+		return
+	}
+
+	s.subSyncMu.Lock()
+	defer s.subSyncMu.Unlock()
+
+	ir := s.engMgr.GetIR()
+	if ir == nil {
+		sendJSON(w, map[string]any{"ok": false, "error": "IR 尚未初始化"})
+		return
+	}
+	idx := -1
+	for i := range ir.Groups {
+		if ir.Groups[i].Name == groupName {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 && groupName != "🛑 广告拦截" {
+		sendJSON(w, map[string]any{"ok": false, "error": fmt.Sprintf("策略分组「%s」不存在", groupName)})
+		return
+	}
+	if groupName == "DIRECT" || groupName == "REJECT" || groupName == "🎯 国内流量" || groupName == "🎯 全球直连" {
+		sendJSON(w, map[string]any{"ok": false, "error": fmt.Sprintf("基础底座分组「%s」不允许停用内置直连/放行规则", groupName)})
+		return
+	}
+
+	prevIR := ir.Clone()
+	if idx >= 0 {
+		ir.Groups[idx].RuleDisabled = req.Disabled
+	}
+	if groupName == "🛑 广告拦截" {
+		ir.AdBlockEnabled = !req.Disabled
+		if s.adblockMgr != nil {
+			_ = s.adblockMgr.SetFilterEnabled(!req.Disabled)
+		}
+	}
+	if err := s.engMgr.UpdateIRWithErr(ir); err != nil {
+		_ = s.engMgr.UpdateIRWithErr(prevIR)
+		sendJSON(w, map[string]any{"ok": false, "error": "持久化规则分组开关失败: " + err.Error()})
+		return
+	}
+
+	notice := fmt.Sprintf("已恢复「%s」独立分流规则匹配", groupName)
+	if req.Disabled {
+		if groupName == "🛑 广告拦截" {
+			notice = "已停用「🛑 广告拦截」拦截规则（不再拦截广告域名）"
+		} else {
+			notice = fmt.Sprintf("已旁路「%s」专属分流规则（相关流量顺延进入默认分流）", groupName)
+		}
+	}
+	if s.logBuffer != nil {
+		s.logBuffer.Add("INFO", "GROUP_RULE", notice)
+	}
+	resp := map[string]any{
+		"ok":              true,
+		"group_name":      groupName,
+		"rule_disabled":   req.Disabled,
+		"adblock_enabled": ir.AdBlockEnabled,
 	}
 	s.reloadActiveEngineWithNotice(notice, resp)
 	sendJSON(w, resp)
@@ -1164,6 +1625,10 @@ func (s *Server) handleCustomGroupDelete(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
+	s.newSubscriptionRefresher().serveUpdate(w, r)
+}
+
+func (refresh *subscriptionRefresher) serveUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -1177,7 +1642,7 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.ID == "" {
-		subsUpdated, totalNodes, failedItems, err := s.updateAllSubscriptionsWithFailures()
+		subsUpdated, totalNodes, failedItems, err := refresh.UpdateAll(r.Context(), false)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -1192,7 +1657,7 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	res := s.newSubscriptionRefresher().UpdateOne(r.Context(), req.ID, req.Force)
+	res := refresh.UpdateOne(r.Context(), req.ID, req.Force)
 	if res.NotFound {
 		http.Error(w, "subscription not found", http.StatusNotFound)
 		return
@@ -1209,10 +1674,6 @@ func (s *Server) handleSubUpdate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) UpdateAllSubscriptions() (int, int, error) {
 	subsUpdated, totalNodes, _, err := s.updateAllSubscriptionsWithOptions(false)
 	return subsUpdated, totalNodes, err
-}
-
-func (s *Server) updateAllSubscriptionsWithFailures() (int, int, []subSyncFailureItem, error) {
-	return s.updateAllSubscriptionsWithOptions(false)
 }
 
 func (s *Server) updateAllSubscriptionsWithOptions(isAutoCron bool) (int, int, []subSyncFailureItem, error) {
@@ -2314,10 +2775,19 @@ func (s *Server) handleAdblockWhitelistAdd(w http.ResponseWriter, r *http.Reques
 	var req struct {
 		Domain string `json:"domain"`
 	}
-	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
-		sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
+	if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, false); err != nil {
+		writeDecodeJSONError(w, err)
 		return
 	}
+
+	validDomain, vErr := normalizeAndValidateRuleTarget(req.Domain)
+	if vErr != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		sendJSON(w, map[string]any{"ok": false, "error": vErr.Error()})
+		return
+	}
+	req.Domain = validDomain
+
 	if err := s.adblockMgr.AddWhitelistDomain(req.Domain); err != nil {
 		sendJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -2575,199 +3045,6 @@ func (s *Server) handleFakeIPFilter(w http.ResponseWriter, r *http.Request) {
 		"defaults": defaults,
 	})
 }
-
-func (s *Server) handleRulesTrace(w http.ResponseWriter, r *http.Request) {
-	target := strings.TrimSpace(r.URL.Query().Get("target"))
-	if target == "" && r.Method == http.MethodPost {
-		var req struct {
-			Target string `json:"target"`
-		}
-		if err := decodeJSONBody(w, r, defaultJSONBodyBytes, &req, true); isMaxBytesErr(err) {
-			sendJSONError(w, http.StatusRequestEntityTooLarge, "请求体过大，已拒绝处理")
-			return
-		}
-		target = strings.TrimSpace(req.Target)
-	}
-	if target == "" {
-		target = "youku"
-	}
-	// Clean target (strip protocol, slashes, port)
-	cleaned := strings.ToLower(target)
-	cleaned = strings.TrimPrefix(cleaned, "http://")
-	cleaned = strings.TrimPrefix(cleaned, "https://")
-	if idx := strings.Index(cleaned, "/"); idx != -1 {
-		cleaned = cleaned[:idx]
-	}
-	if host, _, splitErr := net.SplitHostPort(cleaned); splitErr == nil {
-		cleaned = host
-	} else {
-		cleaned = strings.Trim(cleaned, "[]")
-	}
-	ir := s.engMgr.GetIR()
-	// Helper to find group's active node
-	getActiveNode := func(grpName string) string {
-		if ir == nil {
-			return "DIRECT"
-		}
-		for _, g := range ir.Groups {
-			if strings.EqualFold(g.Name, grpName) {
-				if g.Now != "" && !strings.Contains(g.Now, "节点选择") && !strings.Contains(g.Now, "自动优选") {
-					return g.Now
-				}
-				for _, p := range g.Proxies {
-					if !strings.Contains(p, "节点选择") && !strings.Contains(p, "自动优选") {
-						return p
-					}
-				}
-			}
-		}
-		return "DIRECT"
-	}
-	matchSuffix := func(host, suffix string) bool {
-		return host == suffix || strings.HasSuffix(host, "."+suffix)
-	}
-	matchDomainLabel := func(host, kw string) bool {
-		if strings.Contains(kw, ".") {
-			return matchSuffix(host, kw)
-		}
-		for _, lbl := range strings.Split(host, ".") {
-			if lbl == kw {
-				return true
-			}
-		}
-		return false
-	}
-	// 0. Check User Overrides FIRST (ForceGroupRules > Reject > Proxy > Direct)
-	if s.userOverrideMgr != nil {
-		spec := s.userOverrideMgr.GetSpec()
-		for _, r := range spec.ForceGroupRules {
-			pat := strings.ToLower(strings.TrimSpace(r.Pattern))
-			hit := false
-			switch strings.ToUpper(strings.TrimSpace(r.Type)) {
-			case "DOMAIN":
-				hit = cleaned == pat
-			case "DOMAIN-SUFFIX":
-				hit = matchSuffix(cleaned, pat)
-			case "DOMAIN-KEYWORD":
-				hit = pat != "" && strings.Contains(cleaned, pat)
-			}
-			if hit {
-				node := getActiveNode(r.Group)
-				if r.Group == "DIRECT" || r.Group == "REJECT" {
-					node = r.Group
-				}
-				sendJSON(w, map[string]any{
-					"target":      target,
-					"rule":        fmt.Sprintf("%s, %s, %s (用户自定义组规则)", r.Type, r.Pattern, r.Group),
-					"group":       r.Group,
-					"active_node": node,
-				})
-				return
-			}
-		}
-		for _, d := range spec.ForceRejectDomains {
-			if matchSuffix(cleaned, d) {
-				sendJSON(w, map[string]any{"target": target, "rule": "DOMAIN-SUFFIX, " + d + ", REJECT (用户拦截覆写)", "group": "REJECT", "active_node": "REJECT"})
-				return
-			}
-		}
-		for _, d := range spec.ForceProxyDomains {
-			if matchSuffix(cleaned, d) {
-				grp := "🌐 国外流量"
-				sendJSON(w, map[string]any{"target": target, "rule": "DOMAIN-SUFFIX, " + d + ", " + grp + " (用户代理覆写)", "group": grp, "active_node": getActiveNode(grp)})
-				return
-			}
-		}
-		for _, d := range spec.ForceDirectDomains {
-			if matchSuffix(cleaned, d) {
-				sendJSON(w, map[string]any{"target": target, "rule": "DOMAIN-SUFFIX, " + d + ", DIRECT (用户直连覆写)", "group": "🎯 全球直连", "active_node": "DIRECT"})
-				return
-			}
-		}
-	}
-	// Domestic / private IP and domain matching (label-boundary safe; never treat public 172.x as RFC1918)
-	cnKeywords := []string{
-		"youku", "bilibili", "baidu", "taobao", "tmall", "alipay", "jd", "qq", "wechat", "weixin",
-		"tencent", "iqiyi", "mgtv", "weibo", "zhihu", "douyin", "bytedance", "kuaishou", "163", "126",
-		"netease", "sina", "sohu", "pinduoduo", "xiaomi", "huawei", "oppo", "vivo", "meituan", "eleme",
-		"amap", "autonavi", "ctrip", "xunlei", "douyu", "huya", "tieba", "cctv", "smzdm", "csdn",
-		"gitee", "aliyun", "bce", "qcloud", "volces", "v2ex", "dianping",
-	}
-	isCN := false
-	if ip := net.ParseIP(cleaned); ip != nil {
-		isCN = ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
-	} else if strings.HasSuffix(cleaned, ".cn") || strings.Contains(cleaned, ".cn.") ||
-		cleaned == "localhost" || strings.HasSuffix(cleaned, ".lan") || strings.HasSuffix(cleaned, ".local") {
-		isCN = true
-	} else {
-		for _, kw := range cnKeywords {
-			if matchDomainLabel(cleaned, kw) {
-				isCN = true
-				break
-			}
-		}
-	}
-	if isCN {
-		sendJSON(w, map[string]any{
-			"target":      target,
-			"rule":        "GEOSITE, cn / GEOIP, CN, DIRECT (国内直连)",
-			"group":       "🎯 全球直连",
-			"active_node": "🎯 本地直连出站 (DIRECT - 真实公网IP直出)",
-		})
-		return
-	}
-	// Foreign business routing matching (aligned with compiler/media_policy.go)
-	type bizMatch struct {
-		Keywords []string
-		RuleName string
-		GrpName  string
-	}
-	bizRules := []bizMatch{
-		{Keywords: []string{"gemini", "antigravity", "aistudio", "notebooklm", "generativelanguage", "ai.studio", "antigravity.dev", "antigravity.google"}, RuleName: "GEOSITE, google-gemini", GrpName: "Gemini & Antigravity"},
-		{Keywords: []string{"openai", "chatgpt", "claude", "anthropic", "copilot.microsoft.com"}, RuleName: "GEOSITE, openai", GrpName: "AI"},
-		{Keywords: []string{"xbox", "xboxlive.com", "mojang", "minecraft", "bethesda", "ubisoft", "uplay", "steam", "steampowered", "steamcommunity"}, RuleName: "GEOSITE, steam/xbox/ubisoft", GrpName: "Steam 游戏"},
-		{Keywords: []string{"youtube", "ytimg", "googlevideo"}, RuleName: "GEOSITE, youtube", GrpName: "YouTube"},
-		{Keywords: []string{"google", "gmail", "gstatic", "android"}, RuleName: "GEOSITE, google", GrpName: "Google"},
-		{Keywords: []string{"github", "ghcr", "docker"}, RuleName: "GEOSITE, github", GrpName: "GitHub & Docker"},
-		{Keywords: []string{"telegram", "t.me", "telegra.ph"}, RuleName: "GEOSITE, telegram", GrpName: "Telegram"},
-		{Keywords: []string{"twitter", "x.com", "twimg"}, RuleName: "GEOSITE, twitter", GrpName: "Twitter (X)"},
-		{Keywords: []string{"netflix", "nflxvideo", "disney", "hbo", "max.com", "primevideo"}, RuleName: "GEOSITE, netflix", GrpName: "Netflix & 流媒体"},
-		{Keywords: []string{"apple", "icloud", "itunes", "aaplimg"}, RuleName: "GEOSITE, apple", GrpName: "Apple 服务"},
-		{Keywords: []string{"microsoft", "windows", "office", "azure", "live.com", "msn"}, RuleName: "GEOSITE, microsoft", GrpName: "Microsoft"},
-		{Keywords: []string{"spotify"}, RuleName: "GEOSITE, spotify", GrpName: "Spotify"},
-	}
-	for _, bm := range bizRules {
-		matched := false
-		for _, kw := range bm.Keywords {
-			if matchDomainLabel(cleaned, kw) {
-				matched = true
-				break
-			}
-		}
-		if matched {
-			sendJSON(w, map[string]any{
-				"target":      target,
-				"rule":        fmt.Sprintf("%s, %s", bm.RuleName, bm.GrpName),
-				"group":       bm.GrpName,
-				"active_node": getActiveNode(bm.GrpName),
-			})
-			return
-		}
-	}
-	// Fallback to 🐟 漏网之鱼
-	fishNode := getActiveNode("🐟 漏网之鱼")
-	if fishNode == "" {
-		fishNode = "DIRECT"
-	}
-	sendJSON(w, map[string]any{
-		"target":      target,
-		"rule":        "MATCH, 🐟 漏网之鱼",
-		"group":       "🐟 漏网之鱼",
-		"active_node": fishNode,
-	})
-}
-
-// ──────────────────────────────────────────────
 
 // Ring Log Buffer & Fully Desensitized Diagnostic Export
 

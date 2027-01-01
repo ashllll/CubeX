@@ -280,7 +280,7 @@ func (a *ikuaiLinkAdapter) Preview(req HostLinkRequest, localIP string, configur
 }
 
 func (a *ikuaiLinkAdapter) newClient(cfg HostConfig, port int) *ikuai.Client {
-	return ikuai.NewClient(ikuai.Config{Host: cfg.Host, Port: port, User: cfg.User, Password: cfg.Password, PreserveHostDHCP: cfg.PreserveHostDHCP})
+	return ikuai.NewClient(ikuai.Config{Host: cfg.Host, Port: port, User: cfg.User, Password: cfg.Password, RouteTelegramCIDRs: cfg.RouteTelegramCIDRs, PreserveHostDHCP: cfg.PreserveHostDHCP})
 }
 
 func (a *ikuaiLinkAdapter) Probe(ctx context.Context, req HostLinkRequest, deps HostLinkDeps) (map[string]any, *HostInfo, error) {
@@ -471,7 +471,7 @@ func (a *openwrtLinkAdapter) Preview(req HostLinkRequest, localIP string, config
 }
 
 func (a *openwrtLinkAdapter) newClient(cfg HostConfig, port int) *openwrt.Client {
-	return openwrt.NewClient(openwrt.Config{Host: cfg.Host, Port: port, User: cfg.User, Password: cfg.Password, PreserveHostDHCP: cfg.PreserveHostDHCP})
+	return openwrt.NewClient(openwrt.Config{Host: cfg.Host, Port: port, User: cfg.User, Password: cfg.Password, RouteTelegramCIDRs: cfg.RouteTelegramCIDRs, PreserveHostDHCP: cfg.PreserveHostDHCP})
 }
 
 func (a *openwrtLinkAdapter) Probe(ctx context.Context, req HostLinkRequest, deps HostLinkDeps) (map[string]any, *HostInfo, error) {

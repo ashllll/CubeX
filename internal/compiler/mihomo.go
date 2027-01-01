@@ -90,8 +90,18 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		proxyMode = string(schema.ModeRule)
 	}
 	isDirectPassthrough := policy.DirectPassthrough
+	isGlobalMode := !isDirectPassthrough && ir.Meta.ProxyMode == schema.ModeGlobal
+	whitelistActive := IsDeviceWhitelistActive(ir) && !isDirectPassthrough
+	whitelistCIDRs := CollectWhitelistDeviceCIDRs(ir)
+	whitelistEmpty := whitelistActive && len(whitelistCIDRs) == 0
+	// 专家补丁：即使处于全局代理模式 (ModeGlobal)，Mihomo 也必须维持 mode: rule 保证规则引擎完全生效，
+	// 严禁输出 mode: global 导致内核跳过 rules 段引发局域网失联或 DNS/节点自环死锁。
+	effectiveMihomoMode := proxyMode
+	if isGlobalMode {
+		effectiveMihomoMode = string(schema.ModeRule)
+	}
 	if isDirectPassthrough {
-		proxyMode = string(schema.ModeDirect)
+		effectiveMihomoMode = string(schema.ModeDirect)
 	}
 	logLevel := "info"
 	if ir.Meta.LogLevel != "" {
@@ -99,17 +109,29 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	}
 	extCtrlHost := ResolveClashControllerBindHost(net, slotActive)
 	cfg := map[string]any{
-		"mixed-port":          net.MixedPort,
-		"allow-lan":           net.AllowLAN && !portableActive,
-		"mode":                proxyMode,
-		"log-level":           logLevel,
-		"ipv6":                net.IPv6,
-		"unified-delay":       true,
-		"tcp-concurrent":      true,
-		"geodata-mode":        true,
-		"geodata-loader":      ResolveMemoryTierProfile().MihomoGeodataLoader,
-		"find-process-mode":   "off",
-		"keep-alive-idle":     30,
+
+		"mixed-port": net.MixedPort,
+
+		"allow-lan": net.AllowLAN && !portableActive,
+
+		"mode": effectiveMihomoMode,
+
+		"log-level": logLevel,
+
+		"ipv6": net.IPv6,
+
+		"unified-delay": true,
+
+		"tcp-concurrent": true,
+
+		"geodata-mode": true,
+
+		"geodata-loader": ResolveMemoryTierProfile().MihomoGeodataLoader,
+
+		"find-process-mode": "off",
+
+		"keep-alive-idle": 30,
+
 		"keep-alive-interval": 15,
 	}
 	if !portableActive {
@@ -235,6 +257,70 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	if foreignGroup == "" {
 		foreignGroup = "DIRECT"
 	}
+
+	resolveGlobalTarget := func(validSet map[string]bool) string {
+		if !isGlobalMode {
+			return foreignGroup
+		}
+		cand := strings.TrimSpace(ir.Meta.GlobalTarget)
+		if cand != "" && cand != schema.ProbeSlotGroupName && !strings.EqualFold(cand, "REJECT") && !strings.EqualFold(cand, "block") {
+			if validSet[cand] || strings.EqualFold(cand, "DIRECT") {
+				if strings.EqualFold(cand, "DIRECT") {
+					return "DIRECT"
+				}
+				return cand
+			}
+		}
+		if foreignGroup != "" && validSet[foreignGroup] {
+			return foreignGroup
+		}
+		return "DIRECT"
+	}
+
+	preValidTargets := map[string]bool{"DIRECT": true}
+	var preNodeDomains, preNodeIPs []string
+	for _, sub := range ir.Subscriptions {
+		if !sub.Enabled || (sub.TotalBytes > 0 && sub.UsedBytes >= sub.TotalBytes) {
+			continue
+		}
+	}
+	for _, g := range ir.Groups {
+		if !g.Disabled && g.Name != "" {
+			preValidTargets[g.Name] = true
+		}
+	}
+	for _, p := range ir.Proxies {
+		if p.Disabled || p.Name == "" || p.Server == "" || p.Port <= 0 || schema.IsInformationalOrInvalidNode(p.Name) {
+			continue
+		}
+		ptype := strings.ToLower(p.Type)
+		if ptype == "direct" || ptype == "block" || ptype == "reject" || ptype == "" {
+			continue
+		}
+		preValidTargets[p.Name] = true
+		if isIPAddress(p.Server) {
+			cidr := p.Server
+			if !strings.Contains(cidr, "/") {
+				if strings.Contains(cidr, ":") {
+					cidr += "/128"
+				} else {
+					cidr += "/32"
+				}
+			}
+			preNodeIPs = append(preNodeIPs, cidr)
+		} else {
+			preNodeDomains = append(preNodeDomains, p.Server)
+		}
+		if p.SNI != "" && !isIPAddress(p.SNI) {
+			preNodeDomains = append(preNodeDomains, p.SNI)
+		}
+	}
+	preGlobalTarget := resolveGlobalTarget(preValidTargets)
+	remoteDNSProxyGroup := foreignGroup
+	if isGlobalMode && preGlobalTarget != "" && preGlobalTarget != "DIRECT" && preGlobalTarget != "REJECT" {
+		remoteDNSProxyGroup = preGlobalTarget
+	}
+
 	// DNS Configuration (Mihomo v1.19+ anti-leak & proxy-server bootstrap)
 	dnsPort := net.DNSPort
 	if dnsPort == 0 || dnsPort == 1053 {
@@ -243,6 +329,10 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	hasCNIPMRS := isMRSAvailable("./rules/cn_ip.mrs")
 	hasCNNotDomainMRS := isMRSAvailable("./rules/cn_not_domain.mrs")
 	hasGFWMRS := isMRSAvailable("./rules/gfw_domain.mrs")
+
+	hasGeoSiteData := !portableActive && isGeoSiteDataAvailable()
+	hasGeoIPData := !portableActive && isGeoIPDataAvailable()
+
 	if portableActive && strings.TrimSpace(slot.RuleBaseURL) == "" {
 		hasCNDomainMRS = false
 		hasCNIPMRS = false
@@ -261,6 +351,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		"223.5.5.5",
 		"119.29.29.29",
 	}
+	usingDefaultDirectDNS := true
 	if len(dns.DirectDNS) > 0 {
 		customDirect := make([]string, 0, len(dns.DirectDNS))
 		for _, d := range dns.DirectDNS {
@@ -270,15 +361,35 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		}
 		if len(customDirect) > 0 {
 			directDNSList = customDirect
+			usingDefaultDirectDNS = false
 		}
+	}
+	if usingDefaultDirectDNS {
+		directDNSList = append(directDNSList, "223.6.6.6", "119.28.28.28")
 	}
 	for i, d := range directDNSList {
 		if !isOverseasDNSEndpoint(d) {
 			directDNSList[i] = FormatMihomoDirectDNS(d)
 		}
 	}
-	hasRealProxy := policy.HasUsableProxies
-	hasProxyPath := policy.HasProxyPath
+
+	hasRealProxy := hasUsableProxyNodes(ir)
+	hasProxyPath := !isDirectPassthrough && hasRealProxy && remoteDNSProxyGroup != "" && remoteDNSProxyGroup != "DIRECT" && remoteDNSProxyGroup != "REJECT"
+
+	ecsCIDR := ""
+	if !portableActive && dns.ECSEnabled {
+		if normalizedECS, err := schema.ValidateAndNormalizeECSSubnet(dns.ECSSubnet); err == nil && normalizedECS != "" {
+			ecsCIDR = normalizedECS
+		}
+	}
+	if ecsCIDR != "" {
+		for i, d := range directDNSList {
+			if !isOverseasDNSEndpoint(d) {
+				directDNSList[i] = AppendMihomoDNSParams(d, "ecs="+ecsCIDR, "ecs-override=true")
+			}
+		}
+	}
+
 	var fallbackDNSList []string
 	if hasProxyPath {
 		rawRemote := dns.RemoteDNS
@@ -288,7 +399,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		if len(rawRemote) > 0 {
 			customRemote := make([]string, 0, len(rawRemote))
 			for _, d := range rawRemote {
-				s := FormatMihomoDoHWithProxy(d, foreignGroup)
+				s := FormatMihomoDoHWithProxy(d, remoteDNSProxyGroup)
 				if s != "" {
 					customRemote = append(customRemote, s)
 				}
@@ -299,8 +410,8 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		}
 		if len(fallbackDNSList) == 0 {
 			fallbackDNSList = []string{
-				FormatMihomoDoHWithProxy("https://1.1.1.1/dns-query", foreignGroup),
-				FormatMihomoDoHWithProxy("https://8.8.8.8/dns-query", foreignGroup),
+				FormatMihomoDoHWithProxy("https://1.1.1.1/dns-query", remoteDNSProxyGroup),
+				FormatMihomoDoHWithProxy("https://8.8.8.8/dns-query", remoteDNSProxyGroup),
 			}
 		}
 	} else {
@@ -325,6 +436,43 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	}
 	dnsPolicy := policy.DNSPolicy
 	cleanFakeIPFilterRules := insertLayer4FakeIPRealIPRules(dnsPolicy.MihomoFakeIPFilterRules, availableLayer4DirectTags, dnsPolicy.MihomoUserFakeIPPrefixLen)
+
+	appendDisableIPv6Param := func(upstreams []string) []string {
+		out := make([]string, 0, len(upstreams))
+		seen := make(map[string]struct{}, len(upstreams))
+		for _, ep := range upstreams {
+			wrapped := AppendMihomoDNSParams(ep, "disable-ipv6=true")
+			if wrapped == "" {
+				continue
+			}
+			if _, dup := seen[wrapped]; !dup {
+				seen[wrapped] = struct{}{}
+				out = append(out, wrapped)
+			}
+		}
+		return out
+	}
+	applyNoAAAAPolicy := func(set func(string, any)) {
+		if len(dnsPolicy.NoAAAADomains) == 0 {
+			return
+		}
+		noAAAADirectDNS := appendDisableIPv6Param(directDNSList)
+		noAAAARemoteDNS := noAAAADirectDNS
+		if hasProxyPath && len(fallbackDNSList) > 0 {
+			noAAAARemoteDNS = appendDisableIPv6Param(fallbackDNSList)
+		}
+		for _, d := range dnsPolicy.NoAAAADomesticDomains {
+			if len(noAAAADirectDNS) > 0 {
+				set("+."+d, noAAAADirectDNS)
+			}
+		}
+		for _, d := range dnsPolicy.NoAAAARemoteDomains {
+			if len(noAAAARemoteDNS) > 0 {
+				set("+."+d, noAAAARemoteDNS)
+			}
+		}
+	}
+
 	dnsListenHost := "0.0.0.0"
 	effectiveDNSPort := dnsPort
 	if slotActive || !net.AllowLAN {
@@ -346,21 +494,87 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		"default-nameserver": []string{
 			"223.5.5.5",
 			"119.29.29.29",
+
+			"223.6.6.6",
+
+			"119.28.28.28",
 		},
 		"proxy-server-nameserver": []string{
 			"223.5.5.5",
 			"119.29.29.29",
+
+			"223.6.6.6",
+
+			"119.28.28.28",
 		},
 		"direct-nameserver": directDNSList,
 	}
 	enabledTargets := collectEnabledRoutingTargets(ir)
-	if isDirectPassthrough {
-		// 安全直通暂停模式：保持 53 端口在线并关闭 Fake-IP，直接由直连 DNS 返回真实公网 IP
+
+	if isDirectPassthrough || whitelistEmpty {
+		// 安全直通暂停或 0 台白名单模式：保持 53 端口在线并关闭 Fake-IP，直接由直连 DNS 返回真实公网 IP
 		dnsMap["enhanced-mode"] = "normal"
 		dnsMap["nameserver"] = directDNSList
 		dnsMap["respect-rules"] = false
 		dnsMap["use-hosts"] = true
 		dnsMap["use-system-hosts"] = false
+		if len(dnsPolicy.NoAAAADomains) > 0 {
+			passthroughNSPolicy := map[string]any{}
+			applyNoAAAAPolicy(func(k string, v any) { passthroughNSPolicy[k] = v })
+			if len(passthroughNSPolicy) > 0 {
+				dnsMap["nameserver-policy"] = passthroughNSPolicy
+			}
+		}
+	} else if isGlobalMode {
+		// 全局出站模式：仅豁免局域网/DDNS/引导DNS/代理节点自身域名走真实IP，其余公网域全部返回 Fake-IP 确保旁路静态回指模式无死角走全局出站
+		// 注意：fake-ip-filter-mode: rule 时每条规则必须由 formatMihomoFakeIPRealIPRule 转为 <TYPE>,<pattern>,real-ip 格式
+		baseGlobalPatterns := []string{
+			"*.lan", "*.local", "*.home", "*.internal", "*.home.arpa", "*.localdomain", "localhost",
+			"dns.alidns.com", "doh.pub",
+		}
+		globalFakeIPFilter := make([]string, 0, len(baseGlobalPatterns)+len(BuiltinDDNSDirectDomains)+len(preNodeDomains))
+		seenGlobalFilter := make(map[string]struct{}, len(baseGlobalPatterns)+len(BuiltinDDNSDirectDomains)+len(preNodeDomains))
+		appendGlobalRealIPRule := func(rawPat string) {
+			ruleStr := formatMihomoFakeIPRealIPRule(rawPat)
+			if ruleStr == "" {
+				return
+			}
+			if _, ok := seenGlobalFilter[ruleStr]; !ok {
+				seenGlobalFilter[ruleStr] = struct{}{}
+				globalFakeIPFilter = append(globalFakeIPFilter, ruleStr)
+			}
+		}
+		for _, pat := range baseGlobalPatterns {
+			appendGlobalRealIPRule(pat)
+		}
+		for _, ddns := range BuiltinDDNSDirectDomains {
+			appendGlobalRealIPRule(ddns)
+		}
+		for _, nd := range preNodeDomains {
+			appendGlobalRealIPRule(nd)
+		}
+		dnsMap["enhanced-mode"] = "fake-ip"
+		dnsMap["fake-ip-range"] = ResolveCoreFakeIPRange(dns.FakeIPRange, schema.EngineMihomo)
+		dnsMap["fake-ip-ttl"] = 1
+		dnsMap["fake-ip-filter-mode"] = "rule"
+		dnsMap["fake-ip-filter"] = globalFakeIPFilter
+		dnsMap["nameserver"] = fallbackDNSList
+		dnsMap["respect-rules"] = true
+		dnsMap["use-hosts"] = true
+		dnsMap["use-system-hosts"] = false
+		globalNSPolicy := map[string]any{
+			"*.lan":          directDNSList,
+			"*.local":        directDNSList,
+			"*.home":         directDNSList,
+			"*.internal":     directDNSList,
+			"*.home.arpa":    directDNSList,
+			"*.localdomain":  directDNSList,
+			"localhost":      directDNSList,
+			"dns.alidns.com": directDNSList,
+			"doh.pub":        directDNSList,
+		}
+		applyNoAAAAPolicy(func(k string, v any) { globalNSPolicy[k] = v })
+		dnsMap["nameserver-policy"] = globalNSPolicy
 	} else {
 		if dns.EnableFakeIP {
 			dnsMap["enhanced-mode"] = "fake-ip"
@@ -417,6 +631,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 					nsPolicy.SetIfAbsent(pat, fallbackDNSList)
 				}
 			}
+			applyNoAAAAPolicy(nsPolicy.Set)
 		}
 		if hasCNDomainMRS {
 			nsPolicy := newOrderedYAMLMap(len(availableLayer4DirectTags) + len(dnsPolicy.MihomoDirectNSPolicyDomains) + len(dnsPolicy.MihomoProxyNSPolicyDomains) + 16)
@@ -451,25 +666,36 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			dnsMap["use-hosts"] = true
 			dnsMap["use-system-hosts"] = false
 			dnsMap["fallback-filter"] = map[string]any{
-				"geoip":      true,
+
+				"geoip": hasGeoIPData,
+
 				"geoip-code": "CN",
 				"ipcidr": []string{
 					"240.0.0.0/4",
 				},
 			}
+
 			nsPolicy := newOrderedYAMLMap(len(availableLayer4DirectTags) + len(dnsPolicy.MihomoDirectNSPolicyDomains) + len(dnsPolicy.MihomoProxyNSPolicyDomains) + 8)
 			// (a) Private / LAN
-			nsPolicy.Set("geosite:private", directDNSList)
+			if hasGeoSiteData {
+				nsPolicy.Set("geosite:private", directDNSList)
+			}
 			// (b) Explicit user overrides
 			applyUserOverridesNSPolicy(nsPolicy)
 			// (c) Layer 4 download/CN rule-set: keys
 			applyLayer4NSPolicy(nsPolicy)
 			// (d) Domestic geosite + GameProxySuffixes
-			nsPolicy.SetIfAbsent("geosite:cn,private", directDNSList)
-			nsPolicy.SetIfAbsent("geosite:cn", directDNSList)
+			if hasGeoSiteData {
+				nsPolicy.SetIfAbsent("geosite:cn,private", directDNSList)
+			}
+			if hasGeoSiteData {
+				nsPolicy.SetIfAbsent("geosite:cn", directDNSList)
+			}
 			applyGameProxyNSPolicy(nsPolicy)
 			// (e) Overseas catch-all (strictly last)
-			nsPolicy.SetIfAbsent("geosite:geolocation-!cn", fallbackDNSList)
+			if hasGeoSiteData {
+				nsPolicy.SetIfAbsent("geosite:geolocation-!cn", fallbackDNSList)
+			}
 			dnsMap["nameserver-policy"] = nsPolicy
 		}
 	}
@@ -532,6 +758,12 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		for k, v := range p.RawConfig {
 			pMap[k] = v
 		}
+
+		if dp := strings.TrimSpace(p.DialerProxy); dp != "" {
+			pMap["dialer-proxy"] = dp
+		}
+		delete(pMap, "detour")
+
 		if pMap["type"] == nil && p.Type != "" {
 			pMap["type"] = p.Type
 		}
@@ -828,10 +1060,19 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 				}
 			}
 			if ports != "" {
-				mihomoPorts := strings.ReplaceAll(ports, ":", "-")
-				pMap["ports"] = mihomoPorts
-				pMap["mport"] = mihomoPorts
-				pMap["hop-interval"] = 30
+				if _, mihomoPorts := SanitizePortRange(ports, "-"); mihomoPorts != "" {
+					pMap["ports"] = mihomoPorts
+					pMap["mport"] = mihomoPorts
+					pMap["hop-interval"] = 30
+				} else {
+					delete(pMap, "ports")
+					delete(pMap, "mport")
+					delete(pMap, "hop-interval")
+				}
+			} else {
+				delete(pMap, "ports")
+				delete(pMap, "mport")
+				delete(pMap, "hop-interval")
 			}
 			// 🛡️ 修复：若 obfs 为 map (如 sing-box 订阅解析出的 {"type":"salamander","password":"..."})，转换为 Mihomo 格式
 			if obfsMap, ok := pMap["obfs"].(map[string]any); ok {
@@ -983,7 +1224,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		}
 	}
 	isGroupEnabled := func(name string) bool {
-		return enabledGroups[name] && validTargets[name]
+		return enabledGroups[name] && validTargets[name] && !ir.IsGroupRuleRoutingDisabled(name)
 	}
 	subNameByID := make(map[string]string, len(ir.Subscriptions))
 	for _, s := range ir.Subscriptions {
@@ -997,20 +1238,37 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			proxySubByName[pr.Name] = pr.SubID
 		}
 	}
+	proxyByName := make(map[string]schema.ProxyNode, len(ir.Proxies))
+	for _, pr := range ir.Proxies {
+		if pr.Name != "" {
+			proxyByName[pr.Name] = pr
+		}
+	}
+	mhNodeDialer := make(map[string]string)
 	for _, pMap := range proxiesList {
 		pName, _ := pMap["name"].(string)
 		subID := proxySubByName[pName]
+		pr := proxyByName[pName]
+		explicitDP := strings.TrimSpace(pr.DialerProxy)
+		if explicitDP != "" {
+			pMap["dialer-proxy"] = explicitDP
+		}
 		for _, field := range []string{"dialer-proxy", "underlying-proxy"} {
 			if rawRef, exists := pMap[field]; exists && rawRef != nil {
 				rawStr := strings.TrimSpace(fmt.Sprintf("%v", rawRef))
 				resolved, remapped, ok := ResolveDialerProxyTarget(pName, subID, rawStr, subNameByID, validTargets)
-				if !ok {
+				if !ok || schema.IsReservedChainTarget(resolved) {
 					delete(pMap, field)
 					if rawStr != "" {
-						log.Printf("⚠️ [Mihomo] 节点 [%s] 的前置链式目标 %s=%q 不存在，已自动剥离以防内核启动失败", pName, field, rawStr)
+						log.Printf("⚠️ [Mihomo] 节点 [%s] 的前置链式目标 %s=%q 不存在或不可链路化，已自动剥离以防内核启动失败", pName, field, rawStr)
 					}
-				} else if remapped {
-					pMap[field] = resolved
+				} else {
+					if remapped {
+						pMap[field] = resolved
+					}
+					if _, hasEdge := mhNodeDialer[pName]; !hasEdge {
+						mhNodeDialer[pName] = resolved
+					}
 				}
 			}
 		}
@@ -1140,12 +1398,77 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		})
 		validTargets[schema.ProbeSlotGroupName] = true
 	}
+
+	finalGlobalTarget := resolveGlobalTarget(validTargets)
+	if isGlobalMode && !portableActive && !validTargets["GLOBAL"] {
+		globalMembers := make([]string, 0, len(proxiesList)+4)
+		seenGM := make(map[string]struct{})
+		addGM := func(name string) {
+			if name == "" || name == schema.ProbeSlotGroupName {
+				return
+			}
+			if _, ok := seenGM[name]; !ok {
+				seenGM[name] = struct{}{}
+				globalMembers = append(globalMembers, name)
+			}
+		}
+		addGM(finalGlobalTarget)
+		addGM(foreignGroup)
+		for _, g := range ir.Groups {
+			if !g.Disabled && g.Name != "DIRECT" && g.Name != "REJECT" && g.Name != "🎯 国内流量" && g.Name != "🎯 全球直连" && g.Name != "🛑 广告拦截" {
+				addGM(g.Name)
+			}
+		}
+		for _, p := range proxiesList {
+			if name, ok := p["name"].(string); ok {
+				addGM(name)
+			}
+		}
+		addGM("DIRECT")
+		groupsList = append(groupsList, map[string]any{
+			"name":    "GLOBAL",
+			"type":    "select",
+			"proxies": globalMembers,
+		})
+		validTargets["GLOBAL"] = true
+	}
+
 	cfg["proxy-groups"] = groupsList
+
+	if len(mhNodeDialer) > 0 {
+		mhGroupMembers := make(map[string][]string, len(groupsList))
+		for _, gMap := range groupsList {
+			gName, _ := gMap["name"].(string)
+			if gName == "" {
+				continue
+			}
+			if members, ok := gMap["proxies"].([]string); ok {
+				mhGroupMembers[gName] = members
+			}
+		}
+		if strippedCycles := BreakDialerCycles(mhNodeDialer, mhGroupMembers); len(strippedCycles) > 0 {
+			for _, pMap := range proxiesList {
+				pName, _ := pMap["name"].(string)
+				if oldHop, bad := strippedCycles[pName]; bad {
+					delete(pMap, "dialer-proxy")
+					delete(pMap, "underlying-proxy")
+					log.Printf("⚠️ [Mihomo] 检测到链式代理环路，已自动剥离节点 [%s] 的前置中转 %q", pName, oldHop)
+				}
+			}
+		}
+	}
+
 	// 217heidai MRS Adaptive Rule Providers for Mihomo (Full Dual-Engine Coverage)
 	ruleProviders := map[string]any{}
 	addRuleProvider := func(tag, behavior, localPath string) {
+		if !isMRSAvailable(localPath) {
+			if !portableActive {
+				log.Printf("⚠️ [Mihomo] 本地规则集 %s 缺失，已自动降级跳过引用（建议前往控制台「规则管理」同步规则库）", localPath)
+			}
+			return
+		}
 		if portableActive {
-			if strings.TrimSpace(slot.RuleBaseURL) == "" || !isMRSAvailable(localPath) {
+			if strings.TrimSpace(slot.RuleBaseURL) == "" {
 				return
 			}
 			if prov, ok := newPortableMihomoRuleProvider(behavior, localPath, slot.RuleBaseURL, slot.ExportToken); ok {
@@ -1208,24 +1531,126 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 	//   Layer 5: QUIC strategy + Orca + GamingLowLatency (when enabled) + Overseas .mrs (github_mrs above microsoft_mrs) & fallback service suffixes
 	//   Layer 6: GeoIP CN DIRECT,no-resolve + ir.Rules + Final MATCH
 	rulesList := make([]string, 0)
+
 	proxyOverrideSet := make(map[string]struct{}, len(dnsPolicy.ForceProxyDomains))
 	for _, pd := range dnsPolicy.ForceProxyDomains {
 		proxyOverrideSet[pd] = struct{}{}
 	}
-	// Layer 1: Private / LAN DIRECT
-	if privateDomainTag != "" {
-		rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,DIRECT", privateDomainTag))
+	resolveValidDeviceCIDR := func(rawIP string) (string, bool) {
+		ip := strings.TrimSpace(rawIP)
+		if ip == "" || ip == "-" {
+			return "", false
+		}
+		if !strings.Contains(ip, "/") {
+			if parsed := stdnet.ParseIP(ip); parsed == nil {
+				return "", false
+			}
+			if strings.Contains(ip, ":") {
+				return ip + "/128", true
+			}
+			return ip + "/32", true
+		}
+		if _, _, err := stdnet.ParseCIDR(ip); err != nil {
+			return "", false
+		}
+		return ip, true
 	}
-	if _, ok := ruleProviders["geoip_private_mrs"]; ok {
-		rulesList = append(rulesList, "RULE-SET,geoip_private_mrs,DIRECT,no-resolve")
+
+	// Global and whitelist modes may return before the normal device layer.
+	if !isDirectPassthrough {
+		for _, dev := range ir.DevicePolicies {
+			if dev.Mode == "block" {
+				if isGlobalMode || whitelistActive {
+					if cidr, ok := resolveValidDeviceCIDR(dev.IP); ok {
+						rulesList = append(rulesList, fmt.Sprintf("SRC-IP-CIDR,%s,REJECT", cidr))
+					}
+				}
+				continue
+			}
+			globalDirect := isGlobalMode && (dev.Mode == "direct" || dev.Mode == "bypass" || (dev.Mode == "node" && strings.EqualFold(strings.TrimSpace(dev.BoundNode), "DIRECT")))
+			if !globalDirect && !dev.BypassAdblock && !strings.EqualFold(strings.TrimSpace(dev.SceneTag), "office") {
+				continue
+			}
+			if cidr, ok := resolveValidDeviceCIDR(dev.IP); ok {
+				rulesList = append(rulesList, fmt.Sprintf("SRC-IP-CIDR,%s,DIRECT", cidr))
+			}
+		}
 	}
-	// Note: Omit GEOIP,private,DIRECT as it matches 198.18.0.0/15 (Fake-IP range) and breaks proxy routing
-	rulesList = append(rulesList, "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve")
-	rulesList = append(rulesList, "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve")
-	rulesList = append(rulesList, "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve")
-	rulesList = append(rulesList, "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve")
-	rulesList = append(rulesList, "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve")
-	// Domestic & Overseas DNS IP-CIDR routing rules (prevents bypass/timeout when respect-rules=true)
+
+	appendUserOverrideRules := func() {
+		// Layer 1b: Explicit User Overrides (ForceGroupRules > Reject > ForceProxyDomains > ForceDirectDomains)
+		// Placed strictly ABOVE 217heidai_ads so owner overrides can never be shadowed by ad lists.
+		for _, fg := range dnsPolicy.ForceGroupRules {
+			_, fgEnabled := enabledTargets[fg.Group]
+			if fg.Group == "DIRECT" || fg.Group == "REJECT" || (fgEnabled && validTargets[fg.Group]) {
+				rulesList = append(rulesList, fmt.Sprintf("%s,%s,%s", fg.Type, fg.Pattern, fg.Group))
+			} else if ShouldLogCompilerStat("ForceGroupRuleUnknownGroup", fg.Group) {
+				log.Printf("[UserOverrides] Skipped force_group_rules entry %s,%s targeting unknown/disabled group %q", fg.Type, fg.Pattern, fg.Group)
+			}
+		}
+		for _, d := range dnsPolicy.ForceRejectDomains {
+			rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,REJECT", d))
+		}
+		mergedOverrides := MergeOverrideDomainRules(dnsPolicy.ForceProxyDomains, dnsPolicy.ForceDirectDomains)
+		if len(mergedOverrides) > 0 {
+			proxyTarget := mihomoRuleTarget(policy.OverrideProxyTarget(validTargets))
+			for _, entry := range mergedOverrides {
+				if entry.IsProxy {
+					rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", entry.Domain, proxyTarget))
+				} else {
+					rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,DIRECT", entry.Domain))
+				}
+			}
+		}
+		// Domain Filter Whitelist (放行域名 / 优先直连放行，彻底消除误杀)
+		for _, d := range ir.AdBlockWhitelist {
+			d = strings.TrimSpace(d)
+			if d != "" {
+				rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,DIRECT", d))
+			}
+		}
+	}
+
+	appendInfraDirect := func() {
+		if privateDomainTag != "" {
+			rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,DIRECT", privateDomainTag))
+		}
+		if _, ok := ruleProviders["geoip_private_mrs"]; ok {
+			rulesList = append(rulesList, "RULE-SET,geoip_private_mrs,DIRECT,no-resolve")
+		}
+
+		rulesList = append(rulesList,
+			"AND,((NETWORK,UDP),(DST-PORT,123)),DIRECT",
+			"DST-PORT,123,DIRECT",
+			"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+			"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+			"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+			"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+			"IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
+			"DOMAIN-SUFFIX,pool.ntp.org,DIRECT",
+			"DOMAIN-SUFFIX,time.windows.com,DIRECT",
+			"DOMAIN-SUFFIX,time.apple.com,DIRECT",
+			"DOMAIN-SUFFIX,time.google.com,DIRECT",
+			"DOMAIN-SUFFIX,ntp.aliyun.com,DIRECT",
+			"DOMAIN-SUFFIX,ntp.tencent.com,DIRECT", "DOMAIN-SUFFIX,ntp.nasa.gov,DIRECT", "DOMAIN-SUFFIX,time.nist.gov,DIRECT", "DOMAIN-SUFFIX,time.android.com,DIRECT", "DOMAIN-SUFFIX,time.cloudflare.com,DIRECT", "DOMAIN-SUFFIX,time.aws.com,DIRECT", "DOMAIN-SUFFIX,ntp.ubuntu.com,DIRECT", "DOMAIN-SUFFIX,cloud.mikrotik.com,DIRECT", "DOMAIN-SUFFIX,routeros.com,DIRECT",
+			"DOMAIN-SUFFIX,mikrotik.com,DIRECT",
+		)
+		if net.IPv6 {
+			rulesList = append(rulesList,
+				"IP-CIDR6,fc00::/7,DIRECT,no-resolve",
+				"IP-CIDR6,fe80::/10,DIRECT,no-resolve",
+				"IP-CIDR6,::1/128,DIRECT,no-resolve",
+			)
+		}
+	}
+
+	// 0. User Custom Overrides (non-whitelist mode keeps legacy placement; whitelist mode places them after the source-IP guard)
+	if !whitelistActive {
+		appendInfraDirect()
+		appendUserOverrideRules()
+	}
+
+	// 0.5 Domestic & Overseas DNS IP-CIDR routing rules (prevents bypass/timeout when respect-rules=true)
 	seenDirectDNSIP := make(map[string]struct{}, 4)
 	addDirectDNSIPRule := func(ip string) {
 		if ip == "" {
@@ -1255,10 +1680,12 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		}
 	}
 	if !portableActive && hasProxyPath && validTargets[schema.ProbeSlotGroupName] {
-		// 控制面双栈环回隔离规则：仅命中本机 127.0.0.0/8 与 ::1/128 访问 speed.cloudflare.com 的 CONNECT 抽检流，零影响局域网客户端
+		// 控制面双栈环回隔离规则：仅命中本机 127.0.0.0/8 与 ::1/128 访问抽检端点的 CONNECT 流，零影响局域网客户端
 		rulesList = append(rulesList,
 			fmt.Sprintf("AND,((SRC-IP-CIDR,127.0.0.0/8,no-resolve),(DOMAIN,speed.cloudflare.com)),%s", schema.ProbeSlotGroupName),
 			fmt.Sprintf("AND,((SRC-IP-CIDR,::1/128,no-resolve),(DOMAIN,speed.cloudflare.com)),%s", schema.ProbeSlotGroupName),
+			fmt.Sprintf("AND,((SRC-IP-CIDR,127.0.0.0/8,no-resolve),(DOMAIN,cloudflare.com)),%s", schema.ProbeSlotGroupName),
+			fmt.Sprintf("AND,((SRC-IP-CIDR,::1/128,no-resolve),(DOMAIN,cloudflare.com)),%s", schema.ProbeSlotGroupName),
 		)
 	}
 	if portableActive {
@@ -1270,7 +1697,8 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			rulesList = append(rulesList, "IP-CIDR6,fc00::/7,DIRECT,no-resolve", "IP-CIDR6,fe80::/10,DIRECT,no-resolve", "IP-CIDR6,::1/128,DIRECT,no-resolve")
 		}
 	}
-	if hasProxyPath && validTargets[foreignGroup] {
+
+	if hasProxyPath && validTargets[remoteDNSProxyGroup] {
 		seenDoHIP := make(map[string]struct{}, 4)
 		addDoHIPRule := func(ip string) {
 			if ip == "" {
@@ -1280,7 +1708,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 				return
 			}
 			seenDoHIP[ip] = struct{}{}
-			rulesList = append(rulesList, fmt.Sprintf("IP-CIDR,%s/32,%s,no-resolve", ip, foreignGroup))
+			rulesList = append(rulesList, fmt.Sprintf("IP-CIDR,%s/32,%s,no-resolve", ip, remoteDNSProxyGroup))
 		}
 		addDoHIPRule("1.1.1.1")
 		addDoHIPRule("8.8.8.8")
@@ -1290,81 +1718,85 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			}
 		}
 	}
-	// Top-Priority Infrastructure Direct Rules (NTP, RouterOS Cloud - Prevents reboot deadlock)
-	rulesList = append(rulesList, "AND,((NETWORK,UDP),(DST-PORT,123)),DIRECT")
-	rulesList = append(rulesList, "DST-PORT,123,DIRECT")
-	rulesList = append(rulesList, "DOMAIN-SUFFIX,pool.ntp.org,DIRECT")
-	rulesList = append(rulesList, "DOMAIN-SUFFIX,time.windows.com,DIRECT")
-	rulesList = append(rulesList, "DOMAIN-SUFFIX,time.apple.com,DIRECT")
-	rulesList = append(rulesList, "DOMAIN-SUFFIX,time.google.com,DIRECT")
-	rulesList = append(rulesList, "DOMAIN-SUFFIX,ntp.nasa.gov,DIRECT")
-	rulesList = append(rulesList, "DOMAIN-SUFFIX,time.nist.gov,DIRECT")
-	rulesList = append(rulesList, "DOMAIN-SUFFIX,time.android.com,DIRECT")
-	rulesList = append(rulesList, "DOMAIN-SUFFIX,time.cloudflare.com,DIRECT")
-	rulesList = append(rulesList, "DOMAIN-SUFFIX,time.aws.com,DIRECT")
-	rulesList = append(rulesList, "DOMAIN-SUFFIX,ntp.ubuntu.com,DIRECT")
-	rulesList = append(rulesList, "DOMAIN-SUFFIX,ntp.aliyun.com,DIRECT")
-	rulesList = append(rulesList, "DOMAIN-SUFFIX,ntp.tencent.com,DIRECT")
-	rulesList = append(rulesList, "DOMAIN-SUFFIX,cloud.mikrotik.com,DIRECT")
-	rulesList = append(rulesList, "DOMAIN-SUFFIX,routeros.com,DIRECT")
-	rulesList = append(rulesList, "DOMAIN-SUFFIX,mikrotik.com,DIRECT")
-	// Layer 1b: Explicit User Overrides (ForceGroupRules > Reject > ForceProxyDomains > ForceDirectDomains)
-	// Placed strictly ABOVE 217heidai_ads so owner overrides can never be shadowed by ad lists.
-	for _, fg := range dnsPolicy.ForceGroupRules {
-		_, fgEnabled := enabledTargets[fg.Group]
-		if fg.Group == "DIRECT" || fg.Group == "REJECT" || (fgEnabled && validTargets[fg.Group]) {
-			rulesList = append(rulesList, fmt.Sprintf("%s,%s,%s", fg.Type, fg.Pattern, fg.Group))
-		} else if ShouldLogCompilerStat("ForceGroupRuleUnknownGroup", fg.Group) {
-			log.Printf("[UserOverrides] Skipped force_group_rules entry %s,%s targeting unknown/disabled group %q", fg.Type, fg.Pattern, fg.Group)
-		}
-	}
-	for _, d := range dnsPolicy.ForceRejectDomains {
-		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,REJECT", d))
-	}
-	mergedOverrides := MergeOverrideDomainRules(dnsPolicy.ForceProxyDomains, dnsPolicy.ForceDirectDomains)
-	if len(mergedOverrides) > 0 {
-		proxyTarget := mihomoRuleTarget(policy.OverrideProxyTarget(validTargets))
-		for _, entry := range mergedOverrides {
-			if entry.IsProxy {
-				rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", entry.Domain, proxyTarget))
+
+	if whitelistActive {
+		appendInfraDirect()
+		if whitelistEmpty {
+			rulesList = append(rulesList, "MATCH,DIRECT")
+			rulesList = filterMihomoRulesForActiveProviders(rulesList, ruleProviders)
+			optEmpty, _ := OptimizeMihomoRules(rulesList)
+			prunedEmpty := pruneUnusedMihomoRuleProviders(ruleProviders, dnsMap, optEmpty)
+			if len(prunedEmpty) == 0 {
+				delete(cfg, "rule-providers")
 			} else {
-				rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,DIRECT", entry.Domain))
+				cfg["rule-providers"] = prunedEmpty
+			}
+			cfg["rules"] = optEmpty
+			return yaml.Marshal(cfg)
+		}
+		if guardRule := BuildMihomoWhitelistGuardRule(AppendLoopbackCIDRs(whitelistCIDRs)); guardRule != "" {
+			rulesList = append(rulesList, guardRule)
+		}
+		appendUserOverrideRules()
+	}
+
+	if isGlobalMode {
+		// 全局出站模式（保留 mode: rule 防跳过 rules）：仅豁免直连/办公设备、局域网、NTP、引导 DNS、DDNS 与代理节点自身防自环，其余全量经 globalTarget 出站
+		seenSelfHost := make(map[string]struct{}, len(preNodeDomains)+len(preNodeIPs))
+		for _, nd := range preNodeDomains {
+			if _, ok := seenSelfHost["d:"+nd]; !ok {
+				seenSelfHost["d:"+nd] = struct{}{}
+				rulesList = append(rulesList, fmt.Sprintf("DOMAIN,%s,DIRECT", nd))
 			}
 		}
+		for _, nip := range preNodeIPs {
+			if _, ok := seenSelfHost["i:"+nip]; !ok {
+				seenSelfHost["i:"+nip] = struct{}{}
+				rulesList = append(rulesList, fmt.Sprintf("IP-CIDR,%s,DIRECT,no-resolve", nip))
+			}
+		}
+		globalMatchOut := finalGlobalTarget
+		if !validTargets[globalMatchOut] {
+			globalMatchOut = "DIRECT"
+		}
+		rulesList = append(rulesList, fmt.Sprintf("MATCH,%s", globalMatchOut))
+
+		rulesList = filterMihomoRulesForActiveProviders(rulesList, ruleProviders)
+		optimizedGlobalRules, _ := OptimizeMihomoRules(rulesList)
+		prunedGlobalProviders := pruneUnusedMihomoRuleProviders(ruleProviders, dnsMap, optimizedGlobalRules)
+		if len(prunedGlobalProviders) == 0 {
+			delete(cfg, "rule-providers")
+		} else {
+			cfg["rule-providers"] = prunedGlobalProviders
+		}
+		cfg["rules"] = optimizedGlobalRules
+		return yaml.Marshal(cfg)
 	}
-	// Domain Filter Whitelist (放行域名 / 优先直连放行，彻底消除误杀)
-	for _, d := range ir.AdBlockWhitelist {
-		d = strings.TrimSpace(d)
-		if d != "" {
-			rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,DIRECT", d))
+
+	// 2. 217heidai MRS High-Performance Interception Rules (Mihomo Adaptive)
+
+	if ir.AdBlockEnabled && !ir.IsGroupRuleRoutingDisabled("🛑 广告拦截") {
+		if _, ok := ruleProviders["217heidai_ads"]; ok {
+			rulesList = append(rulesList, "RULE-SET,217heidai_ads,REJECT")
 		}
 	}
-	// Layer 2: Ads REJECT (217heidai_ads only; privacy_domain is geosite:private and handled in Layer 1 as DIRECT)
-	if ir.AdBlockEnabled {
-		rulesList = append(rulesList, "RULE-SET,217heidai_ads,REJECT")
-	}
-	// Device Policies (Per-device overrides)
+	// 1. Device Policies (Top Priority)
 	for _, dev := range ir.DevicePolicies {
-		ip := strings.TrimSpace(dev.IP)
-		if ip == "" || ip == "-" {
+		cidr, ok := resolveValidDeviceCIDR(dev.IP)
+		if !ok {
 			continue
 		}
-		cidr := ip
-		if !strings.Contains(cidr, "/") {
-			if parsed := stdnet.ParseIP(cidr); parsed == nil {
-				continue
-			}
-			if strings.Contains(cidr, ":") {
-				cidr = cidr + "/128"
-			} else {
-				cidr = cidr + "/32"
-			}
-		} else if _, _, err := stdnet.ParseCIDR(cidr); err != nil {
-			continue
-		}
+
 		if dev.Mode == "block" {
-			rulesList = append(rulesList, fmt.Sprintf("SRC-IP-CIDR,%s,REJECT", cidr))
-		} else if dev.Mode == "bypass" || dev.Mode == "direct" || (dev.Mode == "node" && strings.EqualFold(strings.TrimSpace(dev.BoundNode), "DIRECT")) {
+			if !whitelistActive {
+				rulesList = append(rulesList, fmt.Sprintf("SRC-IP-CIDR,%s,REJECT", cidr))
+			}
+			continue
+		}
+		if dev.BypassAdblock || strings.EqualFold(strings.TrimSpace(dev.SceneTag), "office") {
+			continue
+		}
+		if dev.Mode == "direct" || dev.Mode == "bypass" || (dev.Mode == "node" && strings.EqualFold(strings.TrimSpace(dev.BoundNode), "DIRECT")) {
 			rulesList = append(rulesList, fmt.Sprintf("SRC-IP-CIDR,%s,DIRECT", cidr))
 		} else if dev.Mode == "node" && strings.TrimSpace(dev.BoundNode) != "" {
 			target := strings.TrimSpace(dev.BoundNode)
@@ -1420,6 +1852,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			rulesList = append(rulesList, fmt.Sprintf("RULE-SET,%s,DIRECT", d.tag))
 		}
 	}
+
 	cnOutbound := "DIRECT"
 	if isGroupEnabled("🎯 国内流量") {
 		cnOutbound = "🎯 国内流量"
@@ -1524,7 +1957,9 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		}
 	}
 	// 2a. YouTube Video Streaming High-Speed Direct Rules
-	if isGroupEnabled("YouTube") {
+
+	if validTargets["YouTube"] && !ir.IsGroupRuleRoutingDisabled("YouTube") {
+
 		rulesList = append(rulesList, "DOMAIN-SUFFIX,googlevideo.com,YouTube")
 		rulesList = append(rulesList, "DOMAIN-SUFFIX,ytimg.com,YouTube")
 		rulesList = append(rulesList, "DOMAIN-SUFFIX,youtube.com,YouTube")
@@ -1554,7 +1989,7 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,ookla.com,%s", foreignGroup))
 	}
 	// 2a-2. AI (OpenAI / Claude / Perplexity / Copilot / Grok / LLMs)
-	if aiTargetGroup != "" && isGroupEnabled(aiTargetGroup) {
+	if aiTargetGroup != "" && validTargets[aiTargetGroup] && !ir.IsGroupRuleRoutingDisabled(aiTargetGroup) {
 		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,openai.com,%s", aiTargetGroup))
 		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,chatgpt.com,%s", aiTargetGroup))
 		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,oaistatic.com,%s", aiTargetGroup))
@@ -1575,7 +2010,9 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,midjourney.com,%s", aiTargetGroup))
 	}
 	// 2a-3. Gemini & Antigravity (Google Gemini / Antigravity / AI Studio / DeepMind)
-	if isGroupEnabled("Gemini & Antigravity") {
+
+	if validTargets["Gemini & Antigravity"] && !ir.IsGroupRuleRoutingDisabled("Gemini & Antigravity") {
+
 		rulesList = append(rulesList, "DOMAIN,antigravity-unleash.goog,Gemini & Antigravity")
 		rulesList = append(rulesList, "DOMAIN,antigravity.dev,Gemini & Antigravity")
 		rulesList = append(rulesList, "DOMAIN-SUFFIX,antigravity.dev,Gemini & Antigravity")
@@ -1608,43 +2045,27 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 		rulesList = append(rulesList, "DOMAIN-SUFFIX,notebooklm.google.com,Gemini & Antigravity")
 	}
 	// 2b. High-Speed Business Service Rules (Native Domain-Suffix + MRS-first with GEOSITE fallback only when MRS absent)
-	bizRules := []struct {
-		group    string
-		suffixes []string
-		geosite  string
-		mrsTag   string
-	}{
-		{"AI", []string{"openai.com", "chatgpt.com", "anthropic.com", "claude.ai", "claude.com", "claudecdn.com", "claudecontent.com", "oaistatic.com", "oaiusercontent.com", "sora.com", "perplexity.ai", "x.ai", "grok.com", "copilot.microsoft.com", "sydney.bing.com", "mistral.ai", "poe.com", "midjourney.com"}, "openai", "openai_mrs"},
-		{"Gemini & Antigravity", []string{"gemini.google.com", "gemini.google", "aistudio.google.com", "ai.studio", "deepmind.google", "deepmind.com", "antigravity.dev", "antigravity.google", "notebooklm.google"}, "google-gemini", ""},
-		{"YouTube", []string{"youtube.com", "ytimg.com", "googlevideo.com", "youtu.be", "youtubei.googleapis.com", "yt3.ggpht.com", "yt4.ggpht.com", "gvt1.com", "1e100.net", "googleusercontent.com"}, "youtube", "youtube_mrs"},
-		{"Google", []string{"google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "ggpht.com", "goog", "run.app", "1e100.net", "gvt1.com"}, "google", "google_mrs"},
-		{"GitHub & Docker", []string{"github.com", "githubusercontent.com", "docker.com", "docker.io", "ghcr.io"}, "github", "github_mrs"},
-		{"Telegram", []string{"telegram.org", "t.me", "telegram.me", "telegra.ph"}, "telegram", "telegram_mrs"},
-		{"Twitter (X)", []string{"twitter.com", "x.com", "twimg.com", "t.co"}, "twitter", "twitter_mrs"},
-		{"Netflix & 流媒体", []string{"netflix.com", "netflix.net", "nflximg.net", "nflxvideo.net", "nflxso.net", "nflxext.com", "disneyplus.com", "hbo.com"}, "netflix", "netflix_mrs"},
-		{"Spotify", []string{"spotify.com", "scdn.co", "spoti.fi"}, "spotify", "spotify_mrs"},
-		{"Steam 游戏", []string{"steampowered.com", "steamcommunity.com", "steamgames.com", "steamusercontent.com", "steamcontent.com"}, "steam", "steam_mrs"},
-		{"Apple 服务", []string{"apple.com", "icloud.com", "aaplimg.com", "itunes.com"}, "apple", "apple_mrs"},
-		{"Microsoft", []string{"microsoft.com", "windows.com", "live.com", "office.com", "azure.com", "msftconnecttest.com"}, "microsoft", "microsoft_mrs"},
-	}
+
+	bizRules := sharedMihomoBizRules
+
 	for _, br := range bizRules {
-		if disabledGroups[br.group] {
-			continue
-		}
-		target := br.group
-		if !isGroupEnabled(target) && target == "Apple 服务" {
-			target = "DIRECT"
-		}
-		if isGroupEnabled(br.group) || target == "DIRECT" {
+
+		if validTargets[br.group] && !ir.IsGroupRuleRoutingDisabled(br.group) {
+
 			for _, s := range br.suffixes {
-				rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", s, target))
+				rulesList = append(rulesList, fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", s, br.group))
 			}
 			_, hasMRS := ruleProviders[br.mrsTag]
-			if br.geosite != "" && !hasMRS && !hasCNDomainMRS {
-				rulesList = append(rulesList, fmt.Sprintf("GEOSITE,%s,%s", br.geosite, target))
+
+			if br.geosite != "" && !hasMRS && !hasCNDomainMRS && hasGeoSiteData {
+
+				rulesList = append(rulesList, fmt.Sprintf("GEOSITE,%s,%s", br.geosite, br.group))
+
 			}
 			if br.group == "Telegram" {
-				if _, hasTgIP := ruleProviders["telegram_ip_mrs"]; !hasTgIP && !hasCNIPMRS {
+
+				if _, hasTgIP := ruleProviders["telegram_ip_mrs"]; !hasTgIP && !hasCNIPMRS && hasGeoIPData {
+
 					rulesList = append(rulesList, "GEOIP,telegram,Telegram")
 				}
 			}
@@ -1706,7 +2127,9 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 						log.Printf("[RuleSanitizer] Skipped unmapped Mihomo GEOSITE rule '%s' (no local .mrs provider)", val)
 					}
 				}
-			} else {
+
+			} else if hasGeoSiteData {
+
 				rulesList = append(rulesList, fmt.Sprintf("GEOSITE,%s,%s", val, target))
 			}
 		case "geoip":
@@ -1718,10 +2141,14 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			} else if val == "TELEGRAM" {
 				if _, ok := ruleProviders["telegram_ip_mrs"]; ok {
 					rulesList = append(rulesList, fmt.Sprintf("RULE-SET,telegram_ip_mrs,%s", target))
-				} else if !hasCNIPMRS {
+
+				} else if !hasCNIPMRS && hasGeoIPData {
+
 					rulesList = append(rulesList, fmt.Sprintf("GEOIP,%s,%s", val, target))
 				}
-			} else {
+
+			} else if hasGeoIPData {
+
 				rulesList = append(rulesList, fmt.Sprintf("GEOIP,%s,%s", val, target))
 			}
 		case "ip_cidr":
@@ -1757,9 +2184,9 @@ func BuildMihomoWithSlot(ir *schema.ConfigIR, slot *SlotCompileOptions) ([]byte,
 			rulesList = append(rulesList, "MATCH,DIRECT")
 		}
 	}
-	if portableActive {
-		rulesList = filterMihomoRulesForActiveProviders(rulesList, ruleProviders)
-	}
+
+	rulesList = filterMihomoRulesForActiveProviders(rulesList, ruleProviders)
+
 	// Compact Radix Tree Optimization for Mihomo rules
 	optimizedRules, stats := OptimizeMihomoRules(rulesList)
 	if stats.PrunedCount > 0 && ShouldLogCompilerStat("MihomoRuleOptimizer", fmt.Sprintf("%d:%d->%d", stats.PrunedCount, stats.OriginalCount, stats.OptimizedCount)) {

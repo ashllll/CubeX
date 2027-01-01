@@ -274,7 +274,7 @@ var builtinBizRules = []bizRuleSpec{
 	{slug: "zoom", targetName: "Microsoft"},
 	{slug: "amazon", targetKind: bizTargetForeign},
 	{slug: "speedtest", targetKind: bizTargetForeign},
-	{slug: "tiktok", targetKind: bizTargetForeign},
+	{slug: "tiktok", targetKind: bizTargetAI},
 	{slug: "reddit", targetKind: bizTargetForeign},
 	// Broad overseas catch-all sets MUST stay strictly at the end so specific business sets above never get shadowed.
 	{slug: "gfw", mrsFile: "gfw_domain.mrs", targetKind: bizTargetForeign},

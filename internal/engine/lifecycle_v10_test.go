@@ -156,28 +156,6 @@ func setupRealDualCoreSingleStoreSandbox(t *testing.T) (workDir string, layout c
 	return workDir, layout
 }
 
-func reserveDispatcherPorts(t *testing.T) (dns, mixed, clash int) {
-	t.Helper()
-	// Keep every listener open until all three ports have been assigned.
-	loopback := net.IPv4(127, 0, 0, 1)
-	udp, tcp, err := listenDNSPair(&net.UDPAddr{IP: loopback}, net.Listen)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer udp.Close()
-	defer tcp.Close()
-	dns = udp.LocalAddr().(*net.UDPAddr).Port
-	for _, port := range []*int{&mixed, &clash} {
-		ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: loopback})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ln.Close()
-		*port = ln.Addr().(*net.TCPAddr).Port
-	}
-	return dns, mixed, clash
-}
-
 func TestDispatcherPortsDistinct(t *testing.T) {
 	for i := 0; i < 64; i++ {
 		dns, mixed, clash := reserveDispatcherPorts(t)
@@ -355,7 +333,7 @@ func testRealDualCoreLifecycle(t *testing.T, mbb bool) {
 	}))
 	defer echoSrv.Close()
 
-	dnsPort, mixedPort, clashPort := reserveDispatcherPorts(t)
+	dnsPort, mixedPort, clashPort, releasePorts := holdDispatcherPorts(t)
 
 	ir := schema.NewDefaultIR()
 	ir.Meta.ActiveEngine = schema.EngineMihomo
@@ -389,6 +367,7 @@ func testRealDualCoreLifecycle(t *testing.T, mbb bool) {
 	}
 
 	// 1. Cold boot Mihomo & verify immediate LKG persistence + single_store isolation
+	releasePorts()
 	bootRes, err := mgr.SwitchEngine(schema.EngineMihomo)
 	if err != nil || !bootRes.Success {
 		t.Fatalf("cold boot Mihomo failed: err=%v res=%+v", err, bootRes)
@@ -473,11 +452,11 @@ func testRealDualCoreLifecycle(t *testing.T, mbb bool) {
 		prevPID = curPID
 	}
 	t.Logf("Verified real dual-core 2-roundtrip hot-swap: Mihomo=%s, sing-box=%s", mhVer, sbVer)
-	if config.DefaultSingBoxVersion != "v1.14.9" {
-		t.Fatalf("DefaultSingBoxVersion = %q, want v1.14.9", config.DefaultSingBoxVersion)
+	if config.DefaultSingBoxVersion != "v1.14.13" {
+		t.Fatalf("DefaultSingBoxVersion = %q, want v1.14.13", config.DefaultSingBoxVersion)
 	}
-	if !strings.Contains(sbVer, "1.14.9") {
-		t.Fatalf("expected real sing-box Clash API version to contain 1.14.9, got %q", sbVer)
+	if !strings.Contains(sbVer, "1.14.13") {
+		t.Fatalf("expected real sing-box Clash API version to contain 1.14.13, got %q", sbVer)
 	}
 
 	if mbb {

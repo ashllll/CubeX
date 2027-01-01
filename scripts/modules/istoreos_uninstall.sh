@@ -89,11 +89,12 @@ fi
 _NFT_REMOVED=0
 if [ -f /etc/nftables.d/10-cubex-offload-exempt.nft ] || \
    [ -f /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft ] || \
-   [ -f /etc/nftables.d/20-cubex-dns-intercept.nft ]; then
+   [ -f /etc/nftables.d/20-cubex-dns-intercept.nft ] || [ -f /etc/nftables.d/15-cubex-tg-exempt.nft ]; then
     _NFT_REMOVED=1
 fi
 
-rm -f /usr/share/luci/menu.d/luci-app-cubex.json \
+rm -f /usr/libexec/cubex-luci-direct \
+      /usr/share/luci/menu.d/luci-app-cubex.json \
       /usr/share/rpcd/acl.d/luci-app-cubex.json \
       /www/luci-static/resources/view/cubex/dashboard.js \
       /usr/bin/cubex \
@@ -101,6 +102,7 @@ rm -f /usr/share/luci/menu.d/luci-app-cubex.json \
       /etc/sysctl.d/99-cubex.conf \
       /etc/nftables.d/10-cubex-offload-exempt.nft \
       /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft \
+      /etc/nftables.d/15-cubex-tg-exempt.nft \
       /etc/nftables.d/20-cubex-dns-intercept.nft 2>/dev/null || true
 rmdir /www/luci-static/resources/view/cubex 2>/dev/null || true
 
@@ -112,6 +114,10 @@ if command -v uci >/dev/null 2>&1; then
             uci -q delete "firewall.${_fw_key}" || true
             _UCI_FW_CHANGED=1
         fi
+    done
+    for _fw_tg in $(uci -q show firewall 2>/dev/null | sed -n 's/^firewall\.\(cubex_tg_[^.=]*\)=.*/\1/p' | sort -u); do
+        uci -q delete "firewall.${_fw_tg}" || true
+        _UCI_FW_CHANGED=1
     done
     if [ -f "${INSTALL_DIR}/firewall_lan_forward.cubex.bak" ]; then
         _IU_ORIG_FWD=$(head -n 1 "${INSTALL_DIR}/firewall_lan_forward.cubex.bak" 2>/dev/null || true)
@@ -144,9 +150,22 @@ if command -v uci >/dev/null 2>&1; then
             _UCI_NET_CHANGED=1
         fi
     done
+    for _net_tg in $(uci -q show network 2>/dev/null | sed -n 's/^network\.\(cubex_tg_[^.=]*\)=.*/\1/p' | sort -u); do
+        uci -q delete "network.${_net_tg}" || true
+        _UCI_NET_CHANGED=1
+    done
     if [ "$_UCI_NET_CHANGED" -eq 1 ]; then
         uci commit network >/dev/null 2>&1 || true
         /etc/init.d/network reload >/dev/null 2>&1 || true
+    fi
+    _UCI_MW_CHANGED=0
+    for _mw_tg in $(uci -q show mwan3 2>/dev/null | sed -n 's/^mwan3\.\(cubex_tg_[^.=]*\)=.*/\1/p' | sort -u); do
+        uci -q delete "mwan3.${_mw_tg}" || true
+        _UCI_MW_CHANGED=1
+    done
+    if [ "$_UCI_MW_CHANGED" -eq 1 ]; then
+        uci commit mwan3 >/dev/null 2>&1 || true
+        [ -x /usr/sbin/mwan3 ] && /usr/sbin/mwan3 restart >/dev/null 2>&1 || true
     fi
 fi
 
@@ -209,10 +228,12 @@ if [ -f /etc/sysupgrade.conf ]; then
         skip { next }
         index($0, idir) > 0 { next }
         index($0, "luci-app-cubex") > 0 { next }
+        index($0, "/usr/libexec/cubex-luci-direct") > 0 { next }
         index($0, "/etc/init.d/cubex") > 0 { next }
         index($0, "/etc/sysctl.d/99-cubex.conf") > 0 { next }
         index($0, "/etc/nftables.d/10-cubex") > 0 { next }
         index($0, "/usr/share/nftables.d/chain-pre/forward/10-cubex") > 0 { next }
+        index($0, "/etc/nftables.d/15-cubex") > 0 { next }
         index($0, "/etc/nftables.d/20-cubex") > 0 { next }
         { print }
     ' /etc/sysupgrade.conf > "$_SYSUP_TMP" 2>/dev/null || true

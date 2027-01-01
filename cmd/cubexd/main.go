@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -17,7 +18,7 @@ import (
 )
 
 var (
-	version = "v10.3.1"
+	version = "v10.3.8"
 
 	startTime = time.Now()
 )
@@ -147,6 +148,22 @@ func main() {
 			dir = config.ResolveDefaultWorkDir()
 		}
 	}
+
+	if envPort := os.Getenv("CUBEX_PORT"); envPort != "" && *listenAddr == ":2026" {
+		*listenAddr = ":" + envPort
+	} else if envPort := os.Getenv("PORT"); envPort != "" && *listenAddr == ":2026" {
+		*listenAddr = ":" + envPort
+	} else if *listenAddr == ":2026" {
+		portFile := filepath.Join(config.ResolveStorageLayout(dir).DataDir, "console-port")
+		if raw, err := os.ReadFile(portFile); err == nil {
+			if p := strings.TrimSpace(string(raw)); p != "" {
+				if n, pErr := strconv.Atoi(p); pErr == nil && n >= 1 && n <= 65535 {
+					*listenAddr = ":" + p
+				}
+			}
+		}
+	}
+
 	mode := strings.ToLower(strings.TrimSpace(*runMode))
 	if mode == "" {
 		mode = strings.ToLower(strings.TrimSpace(os.Getenv("CUBEX_MODE")))

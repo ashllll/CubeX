@@ -388,7 +388,7 @@ func TestUpgradeMihomoCore_PrecheckAndRestartRollback(t *testing.T) {
 	}
 	cfgPath := filepath.Join(etcDir, "config.yaml")
 
-	newBinPayload := buildMockBinaryPayload(t, "v1.19.35", 128)
+	newBinPayload := buildMockBinaryPayload(t, "v1.19.36", 128)
 	gzBytes := packGzipBytes(t, newBinPayload)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -405,7 +405,7 @@ func TestUpgradeMihomoCore_PrecheckAndRestartRollback(t *testing.T) {
 	}
 
 	// Case A: Invalid config.yaml rejected by `<tmpPath> -t -d <etcDir> -f <cfg>` before touching old binary
-	if err := os.WriteFile(cfgPath, []byte("mixed-port: 7890 # INVALID_FOR_v1.19.35\n"), 0644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte("mixed-port: 7890 # INVALID_FOR_v1.19.36\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := mgr.UpgradeMihomoCore(func() error {
@@ -418,7 +418,7 @@ func TestUpgradeMihomoCore_PrecheckAndRestartRollback(t *testing.T) {
 		t.Fatalf("expected mihomo binary untouched at v1.19.34, got %q", got)
 	}
 
-	// Case B: Valid config.yaml, restartFn fails on v1.19.35 -> atomic .bak restore + recovery restart + explicit error
+	// Case B: Valid config.yaml, restartFn fails on v1.19.36 -> atomic .bak restore + recovery restart + explicit error
 	if err := os.WriteFile(cfgPath, []byte("mixed-port: 7890\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -426,8 +426,8 @@ func TestUpgradeMihomoCore_PrecheckAndRestartRollback(t *testing.T) {
 	_, err := mgr.UpgradeMihomoCore(func() error {
 		cur := mgr.GetLocalMihomoVersion()
 		seen = append(seen, cur)
-		if cur == "v1.19.35" {
-			return errors.New("mihomo v1.19.35 startup failed")
+		if cur == "v1.19.36" {
+			return errors.New("mihomo v1.19.36 startup failed")
 		}
 		return nil
 	})
@@ -437,8 +437,8 @@ func TestUpgradeMihomoCore_PrecheckAndRestartRollback(t *testing.T) {
 	if got := mgr.GetLocalMihomoVersion(); got != "v1.19.34" {
 		t.Fatalf("expected mihomo binary restored to v1.19.34 after restart failure, got %q", got)
 	}
-	if len(seen) != 2 || seen[0] != "v1.19.35" || seen[1] != "v1.19.34" {
-		t.Fatalf("expected restart sequence [v1.19.35, v1.19.34], got %v", seen)
+	if len(seen) != 2 || seen[0] != "v1.19.36" || seen[1] != "v1.19.34" {
+		t.Fatalf("expected restart sequence [v1.19.36, v1.19.34], got %v", seen)
 	}
 }
 

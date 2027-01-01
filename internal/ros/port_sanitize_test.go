@@ -155,7 +155,7 @@ func TestUpgradePanel_CrossSegmentV999ToV991(t *testing.T) {
 	}
 
 	destPath := filepath.Join(binDir, "cubexd.new")
-	dlURL := mgr.device.optimizeURL(fmt.Sprintf("https://github.com/zyeyefyass/CubeX/releases/download/%s/cubexd-linux-amd64", "v9.91"))
+	dlURL := mgr.device.optimizeURL(fmt.Sprintf("https://github.com/%s/releases/download/%s/cubexd-linux-amd64", panelRepository, "v9.91"))
 	if err := mgr.device.downloadFile(dlURL, destPath); err != nil {
 		t.Fatalf("downloadFile failed: %v", err)
 	}

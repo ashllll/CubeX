@@ -22,6 +22,14 @@ func resolveAPIBase() string {
 	}
 	port := strings.TrimSpace(os.Getenv("CUBEX_PORT"))
 	if port == "" {
+		portFile := filepath.Join(resolveOfflineDataDir(""), "console-port")
+		if raw, err := os.ReadFile(portFile); err == nil {
+			if p := strings.TrimSpace(string(raw)); p != "" {
+				port = p
+			}
+		}
+	}
+	if port == "" {
 		port = config.DefaultPortStr
 	}
 	return fmt.Sprintf("http://127.0.0.1:%s/api/v1", port)
@@ -92,6 +100,12 @@ func main() {
 		handleStatus()
 	case "auth":
 		handleAuth(os.Args[2:])
+	case "rollback":
+		handleRollback(os.Args[2:])
+	case "port":
+		handlePort(os.Args[2:])
+	case "reset-password":
+		handleResetPassword(os.Args[2:])
 	case "help", "-h", "--help":
 		printBanner()
 		printHelp()
@@ -124,6 +138,9 @@ func printMenu() {
 	fmt.Println("  \033[36mcubex bypass\033[0m            - 紧急直连逃生模式")
 	fmt.Println("  \033[36mcubex status\033[0m            - 实时查看网关运行指标与内存开销")
 	fmt.Println("  \033[36mcubex auth <status|set-password|disable>\033[0m - 本机初始化或管理控制台访问密码")
+	fmt.Println("  \033[36mcubex rollback\033[0m          - 校验并离线回滚至上一版本 (cubexd.bak)")
+	fmt.Println("  \033[36mcubex port <port>\033[0m       - 离线修改 Web 控制台监听端口并同步 LuCI")
+	fmt.Println("  \033[36mcubex reset-password\033[0m    - 离线清空控制台密码锁与活跃会话")
 	fmt.Println()
 }
 

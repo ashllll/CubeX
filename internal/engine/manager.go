@@ -73,6 +73,112 @@ const (
 
 var pipeDigitsRegex = regexp.MustCompile(`\d+`)
 
+// ClassifyEngineLogLine 对双核 stdout/stderr 日志做分级与降噪分类（导出供单测验证）：
+// 1. 后台 urltest 周期探测淘汰单个失效节点属于常规探活噪音，统一降级为 WARN（不染红 ERROR）；
+// 2. 内核冷启/热切后 12 秒建网过渡期内偶发的瞬时 DNS/首包超时，降级为 WARN 并附注启动过渡标记。
+func ClassifyEngineLogLine(lower string, withinBootWindow bool) (level string, isURLTestNoise bool, isBootTransition bool, drop bool) {
+	isURLTestNoise = strings.Contains(lower, "outbound/urltest") &&
+		(strings.Contains(lower, "i/o timeout") ||
+			strings.Contains(lower, "context deadline exceeded") ||
+			strings.Contains(lower, "connection refused") ||
+			strings.Contains(lower, "eof") ||
+			strings.Contains(lower, "network is unreachable"))
+	if isURLTestNoise {
+		return "WARN", true, false, false
+	}
+
+	if withinBootWindow &&
+		(strings.Contains(lower, "dns resolve failed: all dns requests failed") ||
+			(strings.Contains(lower, ":53: i/o timeout") && strings.Contains(lower, "read udp"))) {
+		return "WARN", false, true, false
+	}
+
+	isBenign := strings.Contains(lower, "operation was canceled") ||
+		strings.Contains(lower, "context canceled") ||
+		strings.Contains(lower, "context deadline exceeded") ||
+		strings.Contains(lower, "i/o timeout") ||
+		strings.Contains(lower, "use of closed network connection") ||
+		strings.Contains(lower, "connection reset by peer") ||
+		strings.Contains(lower, "broken pipe") ||
+		strings.Contains(lower, "missing fakeip record") ||
+		strings.Contains(lower, "endpoint not connected") ||
+		strings.Contains(lower, "software caused connection abort") ||
+		strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "connection download closed") ||
+		strings.Contains(lower, "connection upload closed") ||
+		strings.Contains(lower, "network is unreachable") ||
+		strings.Contains(lower, "no route to host") ||
+		strings.Contains(lower, "default interface changed by monitor") ||
+		strings.Contains(lower, "tunsetoffload") ||
+		strings.Contains(lower, "enable offload") ||
+		strings.Contains(lower, "tls: first record does not look like a tls handshake")
+
+	isLifecycleInfo := strings.Contains(lower, "shutting down") ||
+		strings.Contains(lower, "shutdown complete") ||
+		strings.Contains(lower, "service stopped") ||
+		strings.Contains(lower, "service reload") ||
+		strings.Contains(lower, "graceful shutdown")
+
+	isStartupListeningInfo := strings.Contains(lower, "listening at:") ||
+		strings.Contains(lower, "listening on ") ||
+		strings.Contains(lower, "tun adapter listening") ||
+		(strings.Contains(lower, "dns server(") && strings.Contains(lower, "listening")) ||
+		strings.Contains(lower, "restful api listening") ||
+		strings.Contains(lower, "mixed(http+socks) proxy listening") ||
+		strings.Contains(lower, "tproxy server listening") ||
+		strings.Contains(lower, "redir server listening")
+
+	isExplicitInfo := strings.Contains(lower, "level=info") || strings.Contains(lower, " info ")
+
+	isDNSDiagRelevant := isDNSDiagRelevantLine(lower)
+	isNodeHandshakeFailure := strings.Contains(lower, "hysteria") ||
+		strings.Contains(lower, "quic") ||
+		strings.Contains(lower, "handshake") ||
+		strings.Contains(lower, "x509:") ||
+		strings.Contains(lower, "certificate") ||
+		strings.Contains(lower, "authenticate") ||
+		(strings.Contains(lower, "outbound/") && !strings.Contains(lower, "outbound/urltest"))
+	isRealFailure := strings.Contains(lower, "context deadline exceeded") ||
+		strings.Contains(lower, "i/o timeout") ||
+		strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "servfail") ||
+		strings.Contains(lower, "handshake") ||
+		strings.Contains(lower, "x509:") ||
+		strings.Contains(lower, "authenticate")
+	isRaceCanceled := (strings.Contains(lower, "context canceled") ||
+		strings.Contains(lower, "operation was canceled")) && !isRealFailure
+
+	if isRaceCanceled {
+		return "", false, false, true
+	}
+
+	isHealthCheckWarn := strings.Contains(lower, "activate health check") ||
+		(strings.Contains(lower, "failed multiple times") && strings.Contains(lower, "health check"))
+	isRoutineNodeDialTimeout := (strings.Contains(lower, "[tcp] dial ") || strings.Contains(lower, "[udp] dial ")) &&
+		!isDNSDiagRelevant && !isNodeHandshakeFailure &&
+		(strings.Contains(lower, "i/o timeout") || strings.Contains(lower, "context deadline exceeded"))
+
+	if isHealthCheckWarn || isRoutineNodeDialTimeout {
+		return "WARN", false, false, false
+	}
+	if isBenign && !isDNSDiagRelevant && !isNodeHandshakeFailure {
+		return "", false, false, true
+	}
+	if isLifecycleInfo || isStartupListeningInfo {
+		return "INFO", false, false, false
+	}
+	if isRealFailure || strings.Contains(lower, "error") || strings.Contains(lower, "fatal") || strings.Contains(lower, "panic") || strings.Contains(lower, "fail") {
+		return "ERROR", false, false, false
+	}
+	if strings.Contains(lower, "warn") || (isDNSDiagRelevant && !isExplicitInfo) {
+		return "WARN", false, false, false
+	}
+	if strings.Contains(lower, "debug") {
+		return "DEBUG", false, false, false
+	}
+	return "INFO", false, false, false
+}
+
 // shouldEmitCorePipeLine 对内核 stdout/stderr 透传行按 30 秒时间窗去重合并，防止异常死循环刷爆宿主日志。
 func shouldEmitCorePipeLine(pipeType, cleanLine string) (emit bool, suppressed int) {
 	sig := pipeType + "|" + pipeDigitsRegex.ReplaceAllString(strings.TrimSpace(cleanLine), "#")
@@ -221,6 +327,8 @@ type Manager struct {
 	switchingGraceDeadline atomic.Int64
 	coreReady              atomic.Bool
 	bootedAt               time.Time
+	onCrashRecovered       func(from, to schema.EngineType, detail string)
+	lastCoreStartUnix      atomic.Int64
 	stopCh                 chan struct{}
 	stopOnce               sync.Once
 	faultMu                sync.Mutex
@@ -603,7 +711,7 @@ func (m *Manager) restoreIRFromLKGLocked(layout config.StoreLayout, activeEng sc
 	m.precompiledMu.Unlock()
 	if m.ir != nil {
 		_ = os.MkdirAll(layout.DataDir, 0700)
-		if data, mErr := json.MarshalIndent(m.ir, "", "  "); mErr == nil {
+		if data, mErr := marshalIRForDisk(m.ir); mErr == nil {
 			_ = schema.WriteFileAtomicSecure(filepath.Join(layout.DataDir, "config.ir.json"), data)
 		}
 	}
@@ -625,6 +733,13 @@ func (m *Manager) SetFaultCallbacks(onAllCoresDown func(reason string), onUpstre
 	m.cbMu.Unlock()
 }
 
+// SetCrashRecoveredCallback registers a non-blocking notification hook fired after supervisor auto-recovery.
+func (m *Manager) SetCrashRecoveredCallback(cb func(from, to schema.EngineType, detail string)) {
+	m.cbMu.Lock()
+	m.onCrashRecovered = cb
+	m.cbMu.Unlock()
+}
+
 // WarmStandbyConfigs pre-compiles standby engine configuration in the background to achieve zero-millisecond compile latency during hot-swap.
 func (m *Manager) WarmStandbyConfigs() {
 	ver := m.irVersion.Load()
@@ -640,6 +755,11 @@ func (m *Manager) prewarmStandbyVersion(targetVer uint64) {
 	if ir == nil {
 		return
 	}
+	// Skip holding a duplicate standby config buffer in RAM on low-memory hosts or large proxy sets.
+	if totalMB := perf.DetectTotalRAMMb(); (totalMB > 0 && totalMB <= 512) || len(ir.Proxies) >= 300 {
+		return
+	}
+
 	// Initial version guard before expensive compilation
 	if m.irVersion.Load() != targetVer {
 		return
@@ -705,49 +825,44 @@ func (m *Manager) GetCurrentProcPID() int {
 	return 0
 }
 
-// GetCoreMemoryRSS returns the live real-time resident set size (RSS in MB) of the active engine process.
-
-func (m *Manager) GetCoreMemoryRSS() float64 {
+// GetCoreMemorySnapshot 返回活跃内核进程真实 VmRSS (MB)、PID 与采集来源（无虚构兜底值）。
+func (m *Manager) GetCoreMemorySnapshot() (vmRSSMB float64, pid int, source string) {
 	m.mu.RLock()
 	proc := m.currentProc
-	eng := m.activeEngine
 	m.mu.RUnlock()
-	if proc != nil && proc.Pid > 0 && runtime.GOOS == "linux" {
-		statusPath := fmt.Sprintf("/proc/%d/status", proc.Pid)
-		if data, err := os.ReadFile(statusPath); err == nil {
-			lines := strings.Split(string(data), "\n")
-			var rssAnon, vmRss float64
-			for _, line := range lines {
-				if strings.HasPrefix(line, "RssAnon:") {
-					fields := strings.Fields(line)
-					if len(fields) >= 2 {
-						if kb, err := strconv.ParseFloat(fields[1], 64); err == nil && kb > 0 {
-							rssAnon = kb / 1024.0
-						}
-					}
-				} else if strings.HasPrefix(line, "VmRSS:") {
-					fields := strings.Fields(line)
-					if len(fields) >= 2 {
-						if kb, err := strconv.ParseFloat(fields[1], 64); err == nil && kb > 0 {
-							vmRss = kb / 1024.0
-						}
-					}
+
+	if proc == nil || proc.Pid <= 0 {
+		return 0, 0, "unavailable"
+	}
+	pid = proc.Pid
+	if runtime.GOOS != "linux" {
+		return 0, pid, "unavailable"
+	}
+	statusPath := fmt.Sprintf("/proc/%d/status", pid)
+	data, err := os.ReadFile(statusPath)
+	if err != nil {
+		return 0, pid, "unavailable"
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "VmRSS:") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				if kb, pErr := strconv.ParseFloat(fields[1], 64); pErr == nil && kb >= 0 {
+					return kb / 1024.0, pid, "procfs"
 				}
-			}
-			// Prefer RssAnon (actual physical RAM used by Go heap/stack, excluding file-backed executable mmap)
-			if rssAnon > 0 {
-				return rssAnon
-			}
-			if vmRss > 0 {
-				return vmRss
 			}
 		}
 	}
-	// Fallback estimate if /proc is not available or before process starts
-	if eng == schema.EngineMihomo {
-		return 36.5
+	return 0, pid, "unavailable"
+}
+
+// GetCoreMemoryRSS returns the live real-time VmRSS (MB) of the active engine process (0 when unavailable).
+func (m *Manager) GetCoreMemoryRSS() float64 {
+	vmRSS, _, src := m.GetCoreMemorySnapshot()
+	if src == "procfs" {
+		return vmRSS
 	}
-	return 28.5
+	return 0
 }
 
 // GetLastResult returns the telemetry of the most recent switch.
@@ -1016,90 +1131,34 @@ func (m *Manager) streamLogPipeWithDiag(eng schema.EngineType, pipeType string, 
 			procDiag.record(pipeType, cleanLine)
 		}
 		m.captureCoreOutputFrom(ownerPID, pipeType, cleanLine)
-		level := "INFO"
+
 		lower := strings.ToLower(cleanLine)
-		// Benign socket cancellation & routine external network timeouts, client aborts,
-		// connection resets, or container interface monitor events that should be categorized as DEBUG
-		isBenign := strings.Contains(lower, "operation was canceled") ||
-			strings.Contains(lower, "context canceled") ||
-			strings.Contains(lower, "context deadline exceeded") ||
-			strings.Contains(lower, "i/o timeout") ||
-			strings.Contains(lower, "use of closed network connection") ||
-			strings.Contains(lower, "connection reset by peer") ||
-			strings.Contains(lower, "broken pipe") ||
-			strings.Contains(lower, "missing fakeip record") ||
-			strings.Contains(lower, "endpoint not connected") ||
-			strings.Contains(lower, "software caused connection abort") ||
-			strings.Contains(lower, "connection refused") ||
-			strings.Contains(lower, "connection download closed") ||
-			strings.Contains(lower, "connection upload closed") ||
-			strings.Contains(lower, "network is unreachable") ||
-			strings.Contains(lower, "no route to host") ||
-			strings.Contains(lower, "default interface changed by monitor") ||
-			strings.Contains(lower, "tunsetoffload") ||
-			strings.Contains(lower, "enable offload") ||
-			strings.Contains(lower, "tls: first record does not look like a tls handshake")
-		isLifecycleInfo := strings.Contains(lower, "shutting down") ||
-			strings.Contains(lower, "shutdown complete") ||
-			strings.Contains(lower, "service stopped") ||
-			strings.Contains(lower, "service reload") ||
-			strings.Contains(lower, "graceful shutdown")
-		isStartupListeningInfo := strings.Contains(lower, "listening at:") ||
-			strings.Contains(lower, "listening on ") ||
-			strings.Contains(lower, "tun adapter listening") ||
-			(strings.Contains(lower, "dns server(") && strings.Contains(lower, "listening")) ||
-			strings.Contains(lower, "restful api listening") ||
-			strings.Contains(lower, "mixed(http+socks) proxy listening") ||
-			strings.Contains(lower, "tproxy server listening") ||
-			strings.Contains(lower, "redir server listening")
-		isExplicitInfo := strings.Contains(lower, "level=info") || strings.Contains(lower, " info ")
+
+		startMs := m.lastCoreStartUnix.Load()
+		withinBootWindow := time.Since(m.bootedAt) <= 12*time.Second || (startMs > 0 && time.Since(time.UnixMilli(startMs)) <= 12*time.Second)
+		classifiedLevel, isURLTestNoise, isBootTransition, dropLine := ClassifyEngineLogLine(lower, withinBootWindow)
+		if dropLine {
+			continue
+		}
+		level := classifiedLevel
+
 		isDNSDiagRelevant := isDNSDiagRelevantLine(lower)
-		isNodeHandshakeFailure := strings.Contains(lower, "hysteria") ||
+		isNodeHandshakeFailure := !isURLTestNoise && !isBootTransition && (strings.Contains(lower, "hysteria") ||
 			strings.Contains(lower, "quic") ||
 			strings.Contains(lower, "handshake") ||
 			strings.Contains(lower, "x509:") ||
 			strings.Contains(lower, "certificate") ||
 			strings.Contains(lower, "authenticate") ||
-			strings.Contains(lower, "outbound/")
-		isRealFailure := strings.Contains(lower, "context deadline exceeded") ||
-			strings.Contains(lower, "i/o timeout") ||
-			strings.Contains(lower, "connection refused") ||
-			strings.Contains(lower, "servfail") ||
-			strings.Contains(lower, "handshake") ||
-			strings.Contains(lower, "x509:") ||
-			strings.Contains(lower, "authenticate")
-		isRaceCanceled := (strings.Contains(lower, "context canceled") ||
-			strings.Contains(lower, "operation was canceled")) && !isRealFailure
-		isHealthCheckWarn := strings.Contains(lower, "activate health check") ||
-			(strings.Contains(lower, "failed multiple times") && strings.Contains(lower, "health check"))
-		isRoutineNodeDialTimeout := (strings.Contains(lower, "[tcp] dial ") || strings.Contains(lower, "[udp] dial ")) &&
-			!isDNSDiagRelevant && !isNodeHandshakeFailure &&
-			(strings.Contains(lower, "i/o timeout") || strings.Contains(lower, "context deadline exceeded"))
-		if isRaceCanceled {
-			continue
-		}
+			(strings.Contains(lower, "outbound/") && !strings.Contains(lower, "outbound/urltest")))
+
 		m.faultMu.Lock()
 		logObs := m.onCoreLogLine
 		m.faultMu.Unlock()
 		if logObs != nil {
 			logObs(eng, cleanLine)
 		}
-		if isHealthCheckWarn {
-			level = "WARN"
-		} else if isRoutineNodeDialTimeout {
-			level = "WARN"
-		} else if isBenign && !isDNSDiagRelevant && !isNodeHandshakeFailure {
-			continue
-		} else if isLifecycleInfo || isStartupListeningInfo {
-			level = "INFO"
-		} else if isRealFailure || strings.Contains(lower, "error") || strings.Contains(lower, "fatal") || strings.Contains(lower, "panic") || strings.Contains(lower, "fail") {
-			level = "ERROR"
-		} else if strings.Contains(lower, "warn") || (isDNSDiagRelevant && !isExplicitInfo) {
-			level = "WARN"
-		} else if strings.Contains(lower, "debug") {
-			level = "DEBUG"
-		}
-		if ((isDNSDiagRelevant || isNodeHandshakeFailure) && level != "INFO") || level == "ERROR" {
+
+		if ((isDNSDiagRelevant || isNodeHandshakeFailure) && level == "ERROR") || level == "ERROR" {
 			m.writeDiagLog(level, module, cleanLine)
 		}
 		if emit, suppressed := shouldEmitCorePipeLine(pipeType, cleanLine); emit {
@@ -1139,11 +1198,21 @@ func (m *Manager) streamLogPipeWithDiag(eng schema.EngineType, pipeType string, 
 				}
 			}
 		}
-		// 3-second burst deduplication for identical WARN/ERROR core lines (prevents 16x health-check spam)
+
+		if isBootTransition {
+			displayMsg = "[启动过渡期] " + displayMsg
+		}
+
+		// 3-second burst deduplication (60s for background urltest dead-node probes)
 		if level == "WARN" || level == "ERROR" {
 			now := time.Now()
+			win := dedupWindow
 			dedupKey := level + "|" + displayMsg
-			if prev, ok := dedupMap[dedupKey]; ok && now.Sub(prev.lastSeen) < dedupWindow {
+			if isURLTestNoise {
+				win = 60 * time.Second
+				dedupKey = "URLTEST_WARN|" + string(eng)
+			}
+			if prev, ok := dedupMap[dedupKey]; ok && now.Sub(prev.lastSeen) < win {
 				prev.suppressed++
 				continue
 			}
@@ -1158,7 +1227,7 @@ func (m *Manager) streamLogPipeWithDiag(eng schema.EngineType, pipeType string, 
 				}
 			}
 			if prev, ok := dedupMap[dedupKey]; ok && prev.suppressed > 0 {
-				displayMsg = fmt.Sprintf("%s (过去 3s 内已折叠 %d 条重复告警)", displayMsg, prev.suppressed)
+				displayMsg = fmt.Sprintf("%s (过去 %.0fs 内已折叠 %d 条同类探活告警)", displayMsg, win.Seconds(), prev.suppressed)
 			}
 			dedupMap[dedupKey] = &dedupEntry{lastSeen: now}
 		}
@@ -1323,6 +1392,62 @@ func (m *Manager) waitEngineProcess(eng schema.EngineType, cmd *exec.Cmd, pipeWG
 		}
 	}
 	log.Printf("⚠️ [Engine] Core process %s (PID %d) exited: %v (state: %v)", eng, pid, err, state)
+}
+
+// DryRunValidateIR verifies network port contracts and performs dual-core compilation + native binary dry-run checks
+// (whenever mihomo / sing-box binaries are installed) against a candidate IR without touching live processes.
+func (m *Manager) DryRunValidateIR(ir *schema.ConfigIR) error {
+	if ir == nil {
+		return fmt.Errorf("配置 IR 不能为空")
+	}
+	if err := validateIRNetworkPorts(ir); err != nil {
+		return err
+	}
+
+	mhData, err := compiler.BuildMihomo(ir)
+	if err != nil {
+		return fmt.Errorf("Mihomo 配置编译失败: %w", err)
+	}
+	sbData, err := compiler.BuildSingBox(ir)
+	if err != nil {
+		return fmt.Errorf("sing-box 配置编译失败: %w", err)
+	}
+
+	etcDir := config.ResolveStorageLayout(m.workDir).EtcDir
+	tmpDir, err := os.MkdirTemp("", "cubex-dryrun-*")
+	if err != nil {
+		return nil
+	}
+	defer os.RemoveAll(tmpDir)
+
+	checks := []struct {
+		eng     schema.EngineType
+		binName string
+		cfgName string
+		payload []byte
+	}{
+		{schema.EngineMihomo, "mihomo", "config.yaml", mhData},
+		{schema.EngineSingbox, "sing-box", "sing-box.json", sbData},
+	}
+
+	for _, c := range checks {
+		resolvedBin, binErr := ResolveCoreBinaryPath(m.workDir, c.binName)
+		if binErr != nil {
+			continue
+		}
+		execPath := resolveExecutablePath(resolvedBin)
+		if execPath == "" {
+			continue
+		}
+		cfgPath := filepath.Join(tmpDir, c.cfgName)
+		if wErr := os.WriteFile(cfgPath, c.payload, 0600); wErr != nil {
+			return fmt.Errorf("写入预检配置 %s 失败: %w", c.cfgName, wErr)
+		}
+		if dErr := m.dryRunCheck(c.eng, execPath, etcDir, cfgPath); dErr != nil {
+			return dErr
+		}
+	}
+	return nil
 }
 
 func (m *Manager) dryRunCheck(eng schema.EngineType, binPath, etcDir, configPath string) error {
@@ -1621,6 +1746,13 @@ func (m *Manager) prewarmEngineAssets(binPath, cfgPath string, srsPaths []string
 	}
 }
 
+func marshalIRForDisk(ir *schema.ConfigIR) ([]byte, error) {
+	if ir != nil && len(ir.Proxies) >= 150 {
+		return json.Marshal(ir)
+	}
+	return json.MarshalIndent(ir, "", "  ")
+}
+
 // reclaimOSMemory forces runtime GC and returns free heap spans to the OS via madvise
 func (m *Manager) reclaimOSMemory() {
 	runtime.GC()
@@ -1696,6 +1828,7 @@ func (m *Manager) rollback(eng schema.EngineType, etcDir string, snapshot map[st
 	if m.probeCoreHealth(eng, 3*time.Second) {
 		m.restoreIRFromLKGLocked(layout, eng, snapshot)
 		m.activeEngine = eng
+		m.lastCoreStartUnix.Store(time.Now().UnixMilli())
 		m.coreReady.Store(true)
 		m.clearLastCoreError()
 		clashAPI := m.clashAPI
@@ -2145,13 +2278,15 @@ func (m *Manager) SwitchEngine(target schema.EngineType) (*SwitchResult, error) 
 		m.precompiledMu.Lock()
 		m.precompiledConfig = make(map[schema.EngineType][]byte)
 		m.precompiledMu.Unlock()
-		if data, mErr := json.MarshalIndent(m.ir, "", "  "); mErr == nil {
+		if data, mErr := marshalIRForDisk(m.ir); mErr == nil {
 			_ = schema.WriteFileAtomicSecure(filepath.Join(layout.DataDir, "config.ir.json"), data)
 		}
 	}
 	// Immediately persist LKG IR & engine config backup as soon as health probe succeeds
 	m.persistLastKnownGoodLocked(layout, target, configFileName, configData)
+	configData = nil
 	m.activeEngine = target
+	m.lastCoreStartUnix.Store(time.Now().UnixMilli())
 	m.coreReady.Store(true)
 	m.clearLastCoreError()
 	m.setLifecycleState(LifecycleRunning, fmt.Sprintf("%s 运行就绪", target))
@@ -2259,8 +2394,11 @@ func (m *Manager) prewarmEngineForEpoch(target schema.EngineType, epoch uint64) 
 			}
 		}
 		cancel()
-		// 2. Pre-warm entire group
-		uGroup := fmt.Sprintf("%s/group/%s/delay?url=%s&timeout=2000", clashAPI, escaped, url.QueryEscape(testURL))
+
+		// 2. Pre-warm entire group (keep-fixed=true preserves fixed/manual node selection on Mihomo v1.19.36+)
+
+		uGroup := fmt.Sprintf("%s/group/%s/delay?url=%s&timeout=2000&keep-fixed=true", clashAPI, escaped, url.QueryEscape(testURL))
+
 		ctx2, cancel2 := context.WithTimeout(context.Background(), 2200*time.Millisecond)
 		req2, err2 := http.NewRequestWithContext(ctx2, http.MethodGet, uGroup, nil)
 		if err2 == nil {
@@ -2503,7 +2641,7 @@ func (m *Manager) PatrolCircuitBreaker() int {
 					m.precompiledMu.Lock()
 					m.precompiledConfig = make(map[schema.EngineType][]byte)
 					m.precompiledMu.Unlock()
-					if data, err := json.MarshalIndent(m.ir, "", "  "); err == nil {
+					if data, err := marshalIRForDisk(m.ir); err == nil {
 						_ = schema.WriteFileAtomicSecure(filepath.Join(m.storageLayout().DataDir, "config.ir.json"), data)
 					}
 				}
@@ -2556,6 +2694,11 @@ func (m *Manager) StartEndToEndWatchdog() {
 				if active == "" || ir == nil || len(ir.Proxies) == 0 {
 					continue
 				}
+				if shouldSkipWatchdogProbe(ir, time.Now().Unix()) {
+					failCount = 0
+					continue
+				}
+
 				proxyURL, err := url.Parse(config.ResolveMixedProxyURL(ir.Network.MixedPort))
 				if err != nil {
 					continue
@@ -2615,6 +2758,14 @@ func (m *Manager) StartEndToEndWatchdog() {
 						domesticOK := probeDirectConnectivity()
 						action := decideWatchdogTimeoutAction(failCount, coreAlive, domesticOK)
 						switch action {
+						case "wan_down_hold":
+							if failCount == 3 || failCount >= 6 {
+								m.log("WARN", "WATCHDOG", "⚠️ 检测到国内直连也不可达（疑似 WAN 断网），保持当前引擎不切换、不改动规则")
+							}
+							if failCount >= 6 {
+								failCount = 0
+							}
+							continue
 						case "upstream_stall":
 							m.cbMu.RLock()
 							upCb := m.onUpstreamStall
@@ -2650,6 +2801,19 @@ func (m *Manager) StartEndToEndWatchdog() {
 	})
 }
 
+func shouldSkipWatchdogProbe(ir *schema.ConfigIR, nowUnix int64) bool {
+	if ir == nil {
+		return true
+	}
+	if ir.Meta.ProxyMode == schema.ModeDirect {
+		return true
+	}
+	if ir.Meta.DirectUntilUnix > nowUnix {
+		return true
+	}
+	return ir.Meta.ProxyPaused || (compiler.IsDeviceWhitelistActive(ir) && len(compiler.CollectWhitelistDeviceCIDRs(ir)) == 0)
+}
+
 func decideWatchdogTimeoutAction(failCount int, coreAlive, domesticOK bool) string {
 	if failCount < 3 {
 		return "none"
@@ -2657,16 +2821,13 @@ func decideWatchdogTimeoutAction(failCount int, coreAlive, domesticOK bool) stri
 	if !coreAlive {
 		return "switch_engine"
 	}
-	if domesticOK {
-		if failCount < 6 {
-			return "upstream_stall"
-		}
-		return "suppress_switch"
+	if !domesticOK {
+		return "wan_down_hold"
 	}
-	if failCount >= 6 {
-		return "switch_engine"
+	if failCount < 6 {
+		return "upstream_stall"
 	}
-	return "none"
+	return "suppress_switch"
 }
 
 func probeDirectConnectivity() bool {

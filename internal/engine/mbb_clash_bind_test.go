@@ -129,7 +129,7 @@ func TestEnsureFrontDispatcherWithErr_RebindFailureRestoresPreviousAndReturnsErr
 	t.Setenv("CUBEX_DISABLE_MBB", "")
 	t.Setenv("CUBEX_LOCAL_CONTROLLER_ONLY", "1")
 
-	dnsPort, mixedPort, clashPort := reserveDispatcherPorts(t)
+	dnsPort, mixedPort, clashPort, releasePorts := holdDispatcherPorts(t)
 
 	ir := schema.NewDefaultIR()
 	ir.Network.AllowLAN = false
@@ -138,6 +138,7 @@ func TestEnsureFrontDispatcherWithErr_RebindFailureRestoresPreviousAndReturnsErr
 	ir.Network.ClashAPIPort = clashPort
 
 	m := &Manager{ir: ir.Clone(), lastKnownGoodIR: ir.Clone()}
+	releasePorts()
 	useMBB, err := m.ensureFrontDispatcherForOS(ir, "linux")
 	if err != nil || !useMBB {
 		t.Fatalf("initial FrontDispatcher bind failed: useMBB=%v err=%v", useMBB, err)

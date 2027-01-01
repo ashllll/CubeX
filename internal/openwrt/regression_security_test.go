@@ -92,3 +92,22 @@ func TestOpenWrtPortHandlingSkipsUbusOnSSHAndFallsBackTo22(t *testing.T) {
 		}
 	}
 }
+
+func TestPanelRedirectIsOnlyInstalledForLAN(t *testing.T) {
+	raw, err := os.ReadFile("client.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body, ok := strings.Cut(string(raw), "func (c *Client) ApplyBypass(")
+	body, _, _ = strings.Cut(body, "ip rule del to 198.18.")
+	if !ok || strings.Count(body, "uci set firewall.cubex_dnat=redirect") != 1 || !strings.Contains(body, "LAN_IP=$(uci") || !strings.Contains(body, "LAN_DEV=$(uci") {
+		t.Fatal("missing LAN discovery or duplicate redirect")
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if strings.Contains(line, "iptables ") && strings.Contains(line, "--dport 2026") {
+			if !strings.Contains(line, `"$LAN_DEV"`) || strings.Contains(line, "PREROUTING") && !strings.Contains(line, `-d "$LAN_IP"`) {
+				t.Fatalf("unscoped panel rule: %s", line)
+			}
+		}
+	}
+}

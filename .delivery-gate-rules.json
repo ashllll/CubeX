@@ -18,6 +18,39 @@
       "pattern": "net\\.Listen\\(\\s*\"tcp\"\\s*,\\s*\\w*udp\\w*\\.LocalAddr\\(\\)\\.String\\(\\)\\s*\\)",
       "message": "A UDP ephemeral port can already be in use by TCP",
       "fix_hint": "Use listenDNSPair to bind both DNS protocols together."
+    },
+    {
+      "id": "CUBEX_OTA_SOURCE_DRIFT",
+      "severity": "P1",
+      "extensions": [
+        ".go",
+        ".sh",
+        ".py"
+      ],
+      "pattern": "(?:github\\.com/(?:repos/)?|raw\\.githubusercontent\\.com/)zyeyefyass/CubeX/(?:releases/|main/(?:meta\\.json|install\\.sh))",
+      "message": "Panel OTA points at a different release repository",
+      "fix_hint": "Use panel_repository.conf for the CubeX updater and generated installers."
+    },
+    {
+      "id": "CUBEX_DISPATCHER_LOOPBACK_RESERVATION",
+      "severity": "P1",
+      "extensions": [
+        ".go"
+      ],
+      "pattern": "net\\.ListenTCP\\(\"tcp4\",\\s*&net\\.TCPAddr\\{IP:\\s*loopback\\}\\)",
+      "message": "A loopback-only probe does not reserve the wildcard dispatcher address",
+      "fix_hint": "Reserve the wildcard TCP and UDP pair using holdTestPort."
+    },
+    {
+      "id": "CUBEX_UNSCOPED_PANEL_REDIRECT",
+      "severity": "P0",
+      "extensions": [
+        ".go",
+        ".sh"
+      ],
+      "pattern": "iptables\\s+-t\\s+nat\\s+-(?:I|A)\\s+PREROUTING\\s+(?:\\d+\\s+)?-p\\s+tcp\\s+--dport\\s+2026\\s+-j\\s+DNAT",
+      "message": "An unconditional panel redirect accepts traffic outside LAN.",
+      "fix_hint": "Match both incoming LAN device and destination LAN address."
     }
   ]
 }

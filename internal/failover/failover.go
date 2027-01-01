@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/zyeyefyass/CubeX/internal/dataplane"
@@ -58,6 +59,7 @@ type Adapters struct {
 	StaleFlowCleaner       StaleFlowCleaner
 	WANConnectionHealer    WANConnectionHealer
 	FailOpen               FailOpen
+	RegionAlert            func()
 	Log                    LogSink
 	Telemetry              TelemetrySink
 	LocalConnectivityCheck func() bool
@@ -126,6 +128,9 @@ func (h *Handlers) onSwitch(ev probe.SwitchEvent) {
 	if h.History != nil {
 		h.History.Record(ev)
 	}
+	if ev.Emergency && strings.Contains(ev.Reason, "跨区切换") && a.RegionAlert != nil {
+		a.RegionAlert()
+	}
 	plainReason := probe.FormatPlainSwitchReason(ev.Reason, ev.Emergency, ev)
 	if a.Log != nil {
 		a.Log.Add("INFO", "EWMA", fmt.Sprintf("微秒闭环选路: 组 [%s] 节点自适应切换: %s -> %s (原因: %s, 紧急: %v)", ev.Group, ev.FromNode, ev.ToNode, plainReason, ev.Emergency))
@@ -184,6 +189,9 @@ func (h *Handlers) allCoresDown(reason string) {
 }
 
 func (h *Handlers) upstreamStalled(active schema.EngineType, detail string) {
+	if strings.Contains(detail, "抑制双核轮切") && h.adapters.RegionAlert != nil {
+		h.adapters.RegionAlert()
+	}
 	if h.adapters.Log != nil {
 		h.adapters.Log.Add("WARN", "WATCHDOG", fmt.Sprintf("⚠️ 引擎 %s 上游节点链路异常（内核与国内直连正常），交由 EWMA/熔断调度处理: %s", active, detail))
 	}
@@ -218,6 +226,7 @@ type Config struct {
 	ManagedGroups          []string
 	FallbackGroups         func() []string
 	LocalConnectivityCheck func() bool
+	RegionAlert            func()
 	Log                    LogSink
 	Telemetry              TelemetrySink
 }
@@ -232,7 +241,7 @@ func New(cfg Config) *Runtime {
 	}
 	handlers := NewHandlers(Adapters{
 		Core: cfg.Core, Scheduler: nil, StaleFlowCleaner: r.StaleFlowKiller,
-		Log: cfg.Log, Telemetry: cfg.Telemetry, LocalConnectivityCheck: cfg.LocalConnectivityCheck,
+		RegionAlert: cfg.RegionAlert, Log: cfg.Log, Telemetry: cfg.Telemetry, LocalConnectivityCheck: cfg.LocalConnectivityCheck,
 	})
 	r.WANHealer = dataplane.NewWANHealer(cfg.ClashAPIBase, cfg.ClashAPISecret, func(reason string) {
 		if cfg.Log != nil {
@@ -258,7 +267,7 @@ func New(cfg Config) *Runtime {
 	r.EWMAScheduler = probe.NewEWMAScheduler(probe.SchedulerConfig{
 		ClashAPIBase: cfg.ClashAPIBase, ClashAPISecret: cfg.ClashAPISecret,
 		ClashAPISecretProvider: cfg.ClashAPISecretProvider,
-		TickInterval: 15 * time.Second, MaxConcurrency: 4, ManagedGroups: managed,
+		TickInterval:           15 * time.Second, MaxConcurrency: 4, ManagedGroups: managed,
 		FallbackGroups: cfg.FallbackGroups,
 		ReadinessCheck: readiness, StartupGrace: 30 * time.Second,
 	}, cfg.EWMA, handlers.onSwitch)

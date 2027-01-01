@@ -8,7 +8,23 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+
+	"github.com/zyeyefyass/CubeX/internal/schema"
 )
+
+func hasCubexComment(comment string) bool {
+	return strings.Contains(comment, "CubeX") || strings.Contains(comment, "MiCube")
+}
+
+func (m *routingModule) queryROSList(path string) ([]map[string]any, error) {
+	data, err := m.QueryROS(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []map[string]any
+	err = json.Unmarshal(data, &out)
+	return out, err
+}
 
 // matchROSGateway compares gateway against targetIP exactly, supporting comma-separated gateway lists or interface suffix (%bridge).
 func matchROSGateway(gw, targetIP string) bool {
@@ -86,26 +102,16 @@ func (m *routingModule) InspectRouting() (*InspectionReport, error) {
 		return report, nil
 	}
 	// Fetch RouterOS resources
-	var routes []map[string]any
-	if data, err := m.QueryROS("/ip/route"); err == nil {
-		_ = json.Unmarshal(data, &routes)
-	}
-	var filters []map[string]any
-	if data, err := m.QueryROS("/ip/firewall/filter"); err == nil {
-		_ = json.Unmarshal(data, &filters)
-	}
-	var mangles []map[string]any
-	if data, err := m.QueryROS("/ip/firewall/mangle"); err == nil {
-		_ = json.Unmarshal(data, &mangles)
-	}
-	var nats []map[string]any
-	if data, err := m.QueryROS("/ip/firewall/nat"); err == nil {
-		_ = json.Unmarshal(data, &nats)
-	}
-	var tables []map[string]any
-	if data, err := m.QueryROS("/routing/table"); err == nil {
-		_ = json.Unmarshal(data, &tables)
-	}
+	routes, _ := m.queryROSList("/ip/route")
+
+	filters, _ := m.queryROSList("/ip/firewall/filter")
+
+	mangles, _ := m.queryROSList("/ip/firewall/mangle")
+
+	nats, _ := m.queryROSList("/ip/firewall/nat")
+
+	tables, _ := m.queryROSList("/routing/table")
+
 	// 1. Check /routing/table (table cubex, plus legacy micube / table-cubex-8228)
 	tableOK := false
 	var tableVal string
@@ -301,9 +307,7 @@ func (m *routingModule) InspectRouting() (*InspectionReport, error) {
 	bypassOK := false
 	lanOK := false
 	var foundBypassName string
-	if data, err := m.QueryROS("/ip/firewall/address-list"); err == nil {
-		var lists []map[string]any
-		_ = json.Unmarshal(data, &lists)
+	if lists, err := m.queryROSList("/ip/firewall/address-list"); err == nil {
 		for _, l := range lists {
 			listName, _ := l["list"].(string)
 			addr, _ := l["address"].(string)
@@ -435,9 +439,7 @@ func (m *routingModule) InspectRouting() (*InspectionReport, error) {
 	// 10. Check Netwatch HA Failover (/tool/netwatch)
 	var nwFound bool
 	var nwStatus string
-	if nwData, err := m.QueryROS("/tool/netwatch"); err == nil {
-		var nwList []map[string]any
-		_ = json.Unmarshal(nwData, &nwList)
+	if nwList, err := m.queryROSList("/tool/netwatch"); err == nil {
 		for _, nw := range nwList {
 			host, _ := nw["host"].(string)
 			comment, _ := nw["comment"].(string)
@@ -834,9 +836,7 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 		id   string
 		name string
 	}, 0, 2)
-	if data, err := m.QueryROS("/routing/table"); err == nil {
-		var tables []map[string]any
-		_ = json.Unmarshal(data, &tables)
+	if tables, err := m.queryROSList("/routing/table"); err == nil {
 		for _, t := range tables {
 			name, _ := t["name"].(string)
 			if name == "cubex" {
@@ -907,9 +907,7 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 	for _, lt := range legacyTables {
 		legacyNames = append(legacyNames, lt.name)
 	}
-	if mData, mErr := m.QueryROS("/ip/firewall/mangle"); mErr == nil {
-		var preMangles []map[string]any
-		_ = json.Unmarshal(mData, &preMangles)
+	if preMangles, mErr := m.queryROSList("/ip/firewall/mangle"); mErr == nil {
 		for _, mg := range preMangles {
 			id, _ := mg[".id"].(string)
 			if id != "" && isLegacyRoutingMangle(mg, legacyNames...) {
@@ -1001,9 +999,7 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 		res.Actions = append(res.Actions, "Fake-IP 黑洞防外泄兜底路由 (198.18.0.0/15 blackhole distance=200) 正常就绪")
 	}
 	// 2b-3. Ensure RouterOS v7 Multi-WAN Routing Rules (/routing/rule) to prevent PCC/NTH multi-WAN hijack
-	if rRuleData, err := m.QueryROS("/routing/rule"); err == nil {
-		var rRules []map[string]any
-		_ = json.Unmarshal(rRuleData, &rRules)
+	if rRules, err := m.queryROSList("/routing/rule"); err == nil {
 		hasRuleFakeIP := false
 		hasRuleHost := false
 		for _, rr := range rRules {
@@ -1040,6 +1036,10 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 			}
 		}
 	}
+
+	// 2b-4. Telegram Official Direct-IP CIDR Bypass Routes (defaults to true)
+	m.syncROSTelegramCIDRs(targetIP, existingRoutes, res)
+
 	// 2c. Ensure /ip/settings: send-redirects=no (消除同网段旁路二层三角路由 TCP 停顿与卡顿重传)
 	_, _ = m.PostROS("/ip/settings/set", map[string]any{
 		"send-redirects": "no",
@@ -1047,9 +1047,7 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 	res.Actions = append(res.Actions, "已确认关闭 RouterOS ICMP 重定向 (/ip/settings send-redirects=no，消除二层三角路由 TCP 停顿)")
 	// 3. Ensure /ip/firewall/address-list: MICUBE_BYPASS, LAN_SUBNET
 	existingLists := make(map[string]bool)
-	if data, err := m.QueryROS("/ip/firewall/address-list"); err == nil {
-		var lists []map[string]any
-		_ = json.Unmarshal(data, &lists)
+	if lists, err := m.queryROSList("/ip/firewall/address-list"); err == nil {
 		for _, l := range lists {
 			existingLists[fmt.Sprintf("%v_%v", l["list"], l["address"])] = true
 		}
@@ -1066,9 +1064,7 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 		}
 	}
 	// Migrate and clean legacy MICUBE_BYPASS entries if any
-	if data, err := m.QueryROS("/ip/firewall/address-list"); err == nil {
-		var allLists []map[string]any
-		_ = json.Unmarshal(data, &allLists)
+	if allLists, err := m.queryROSList("/ip/firewall/address-list"); err == nil {
 		for _, item := range allLists {
 			if item["list"] == "MICUBE_BYPASS" {
 				if lid, ok := item[".id"].(string); ok && lid != "" {
@@ -1090,10 +1086,8 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 	}
 	res.Actions = append(res.Actions, "已确认防死锁与内网清单 CUBEX_BYPASS / LAN_SUBNET")
 	// 4. Query filters for FastTrack and Forward checks
-	var existingFilters []map[string]any
-	if data, err := m.QueryROS("/ip/firewall/filter"); err == nil {
-		_ = json.Unmarshal(data, &existingFilters)
-	}
+	existingFilters, _ := m.queryROSList("/ip/firewall/filter")
+
 	// 4b. Ensure FastTrack rule is configured to exclude CubeX AND placed before established accept
 	var fasttrackID string
 	var establishedID string
@@ -1475,9 +1469,7 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 		res.Actions = append(res.Actions, "TCP MSS Clamping 规则已生效 (保持最佳 MTU/MSS 传输性能与抗封锁能力)")
 	}
 	// 6b. Purge 2000::/3 Reject & Inject IPv6 DNS Leak Mitigation (放行合法 IPv6 互联网访问，精准拦截外部 IPv6 53/853 DNS 侧漏)
-	if ipv6Filters, err := m.QueryROS("/ipv6/firewall/filter"); err == nil {
-		var v6Rules []map[string]any
-		_ = json.Unmarshal(ipv6Filters, &v6Rules)
+	if v6Rules, err := m.queryROSList("/ipv6/firewall/filter"); err == nil {
 		// 1. Purge legacy 2000::/3 reject rules
 		for _, r := range v6Rules {
 			id, _ := r[".id"].(string)
@@ -1588,7 +1580,7 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 					_ = m.DeleteROS("/tool/netwatch/" + id)
 					res.Actions = append(res.Actions, "已将旧版 Netwatch 升级为端到端数据面真活性哨兵")
 				}
-			} else if (strings.Contains(comment, "CubeX") || strings.Contains(comment, "MiCube")) && id != "" {
+			} else if (hasCubexComment(comment)) && id != "" {
 				_ = m.DeleteROS("/tool/netwatch/" + id)
 				res.Actions = append(res.Actions, "已清理失效 Netwatch 探针规则")
 			}
@@ -1635,49 +1627,19 @@ func (m *routingModule) applyRoutingLocked(targetIP string) (*ApplyResult, error
 		}
 		res.Actions = append(res.Actions, fmt.Sprintf("Netwatch 端到端合成 DNS 哨兵已就绪 (%s:%d · /api/v1/health/dataplane + health.cubex.local)", targetIP, ctrlPort))
 	}
-	// 7. Clean up Stale Non-FIB Tables & Inactive NAT rules
+
+	// 7. Clean up CubeX legacy NAT rules only (never delete user-owned Phantun or WireGuard items)
 	for _, n := range existingNats {
 		comment, _ := n["comment"].(string)
 		id, _ := n[".id"].(string)
-		if strings.Contains(comment, "Phantun") && id != "" {
+		if id != "" && hasCubexComment(comment) && strings.Contains(comment, "Phantun") {
 			_ = m.DeleteROS("/ip/firewall/nat/" + id)
 			res.Actions = append(res.Actions, "已清理失效端口映射规则: "+comment)
 		}
 	}
-	// 8. Clean up WireGuard Filter Rules, Interfaces, and IP pools from RouterOS
-	for _, f := range existingFilters {
-		comment, _ := f["comment"].(string)
-		dport, _ := f["dst-port"].(string)
-		id, _ := f[".id"].(string)
-		if (strings.Contains(strings.ToLower(comment), "wireguard") || dport == "13231" || dport == "51820") && id != "" {
-			_ = m.DeleteROS("/ip/firewall/filter/" + id)
-			res.Actions = append(res.Actions, "已清理 RouterOS 防火墙中的 WireGuard 规则: "+comment)
-		}
-	}
-	if wgData, err := m.QueryROS("/interface/wireguard"); err == nil {
-		var wgIfs []map[string]any
-		_ = json.Unmarshal(wgData, &wgIfs)
-		for _, w := range wgIfs {
-			name := fmt.Sprintf("%v", w["name"])
-			id, _ := w[".id"].(string)
-			if (strings.Contains(strings.ToLower(name), "wg") || strings.Contains(strings.ToLower(name), "micube") || strings.Contains(strings.ToLower(name), "cubex")) && id != "" {
-				_ = m.DeleteROS("/interface/wireguard/" + id)
-				res.Actions = append(res.Actions, "已清理 RouterOS 中的 WireGuard 虚拟接口: "+name)
-			}
-		}
-	}
-	if addrData, err := m.QueryROS("/ip/address"); err == nil {
-		var addrs []map[string]any
-		_ = json.Unmarshal(addrData, &addrs)
-		for _, a := range addrs {
-			addrStr, _ := a["address"].(string)
-			id, _ := a[".id"].(string)
-			if strings.HasPrefix(addrStr, "10.88.0.") && id != "" {
-				_ = m.DeleteROS("/ip/address/" + id)
-				res.Actions = append(res.Actions, "已清理 WireGuard 虚拟网段 IP: "+addrStr)
-			}
-		}
-	}
+
+	// 8. (Removed in v10.3.1 / Issue #29): Never delete user WireGuard interfaces, ports, or 10.88.0.x addresses.
+
 	// 9. Auto-enforce Container restart-policy=on-failure and memory limits (memory-high=256M memory-max=384M)
 	if cData, err := m.QueryROS("/container"); err == nil {
 		var containers []map[string]any
@@ -1794,7 +1756,7 @@ func isLegacyRoutingMangle(mg map[string]any, extraTableNames ...string) bool {
 		}
 	}
 	if srcList == "!MICUBE_BYPASS" || srcList == "!CUBEX_BYPASS" {
-		if mark == "cubex" || strings.Contains(comment, "CubeX") || strings.Contains(comment, "MiCube") {
+		if mark == "cubex" || hasCubexComment(comment) {
 			return true
 		}
 	}
@@ -1812,13 +1774,11 @@ func (m *routingModule) CleanRoutingRules() (*ApplyResult, error) {
 		Errors:  make([]string, 0),
 	}
 	// 1. Remove Mangle rule with comment "CubeX Policy Routing" or legacy/dangling marks
-	if data, err := m.QueryROS("/ip/firewall/mangle"); err == nil {
-		var mangles []map[string]any
-		_ = json.Unmarshal(data, &mangles)
+	if mangles, err := m.queryROSList("/ip/firewall/mangle"); err == nil {
 		for _, mg := range mangles {
 			comment, _ := mg["comment"].(string)
 			id, _ := mg[".id"].(string)
-			if id != "" && !isPreservedMangleRule(comment) && (strings.Contains(comment, "CubeX") || strings.Contains(comment, "MiCube") || isLegacyRoutingMangle(mg)) {
+			if id != "" && !isPreservedMangleRule(comment) && (hasCubexComment(comment) || isLegacyRoutingMangle(mg)) {
 				if delErr := m.DeleteROS("/ip/firewall/mangle/" + id); delErr == nil {
 					res.Actions = append(res.Actions, "已移除 RouterOS Mangle 策略分流打标规则")
 				}
@@ -1826,9 +1786,7 @@ func (m *routingModule) CleanRoutingRules() (*ApplyResult, error) {
 		}
 	}
 	// 2. Remove DNS redirect rules with comment "CubeX DNS UDP Hijack" / "CubeX DNS TCP Hijack"
-	if data, err := m.QueryROS("/ip/firewall/nat"); err == nil {
-		var nats []map[string]any
-		_ = json.Unmarshal(data, &nats)
+	if nats, err := m.queryROSList("/ip/firewall/nat"); err == nil {
 		for _, n := range nats {
 			comment, _ := n["comment"].(string)
 			id, _ := n[".id"].(string)
@@ -1840,9 +1798,7 @@ func (m *routingModule) CleanRoutingRules() (*ApplyResult, error) {
 		}
 	}
 	// 3. Remove /routing/rule entries with comment containing "CubeX"
-	if data, err := m.QueryROS("/routing/rule"); err == nil {
-		var rules []map[string]any
-		_ = json.Unmarshal(data, &rules)
+	if rules, err := m.queryROSList("/routing/rule"); err == nil {
 		for _, rr := range rules {
 			comment, _ := rr["comment"].(string)
 			id, _ := rr[".id"].(string)
@@ -1879,15 +1835,12 @@ func (m *routingModule) RemoveBypass(targetIP, backupDNS string) ([]string, erro
 	}
 	logs := make([]string, 0, 12)
 	// 1. Remove Netwatch probes first so down/up scripts do not trigger mid-withdrawal
-	if data, err := m.QueryROS("/tool/netwatch"); err == nil {
-		var nwList []map[string]any
-		_ = json.Unmarshal(data, &nwList)
+	if nwList, err := m.queryROSList("/tool/netwatch"); err == nil {
 		removedNW := 0
 		for _, nw := range nwList {
 			comment, _ := nw["comment"].(string)
-			host, _ := nw["host"].(string)
 			id, _ := nw[".id"].(string)
-			if id != "" && (strings.Contains(comment, "CubeX") || strings.Contains(comment, "MiCube") || (targetIP != "" && host == targetIP && comment != "")) {
+			if id != "" && hasCubexComment(comment) {
 				if m.DeleteROS("/tool/netwatch/"+id) == nil {
 					removedNW++
 				}
@@ -1898,9 +1851,7 @@ func (m *routingModule) RemoveBypass(targetIP, backupDNS string) ([]string, erro
 		}
 	}
 	// 2. Remove CubeX / Fake-IP routes before removing routing tables
-	if data, err := m.QueryROS("/ip/route"); err == nil {
-		var routes []map[string]any
-		_ = json.Unmarshal(data, &routes)
+	if routes, err := m.queryROSList("/ip/route"); err == nil {
 		removedRoutes := 0
 		for _, r := range routes {
 			id, _ := r[".id"].(string)
@@ -1912,7 +1863,7 @@ func (m *routingModule) RemoveBypass(targetIP, backupDNS string) ([]string, erro
 			gw := fmt.Sprintf("%v", r["gateway"])
 			comm, _ := r["comment"].(string)
 			isCubexTable := table == "cubex" || table == "micube" || table == "table-cubex-8228"
-			isCubexComment := strings.Contains(comm, "CubeX") || strings.Contains(comm, "MiCube")
+			isCubexComment := hasCubexComment(comm)
 			isFakeIPRoute := (table == "" || table == "main") &&
 				(dst == "198.18.0.0/15" || dst == "198.18.0.0/16" || dst == "198.19.0.0/16") &&
 				(isCubexComment || targetIP == "" || matchROSGateway(gw, targetIP))
@@ -1928,15 +1879,13 @@ func (m *routingModule) RemoveBypass(targetIP, backupDNS string) ([]string, erro
 	}
 	// 2b. Remove CubeX / legacy / dangling Mangle rules BEFORE deleting /routing/table
 	// so RouterOS never converts active marks into orphan "*hex" references.
-	if data, err := m.QueryROS("/ip/firewall/mangle"); err == nil {
-		var mangles []map[string]any
-		_ = json.Unmarshal(data, &mangles)
+	if mangles, err := m.queryROSList("/ip/firewall/mangle"); err == nil {
 		removedMangle := 0
 		for _, mg := range mangles {
 			id, _ := mg[".id"].(string)
 			comm, _ := mg["comment"].(string)
 			mark, _ := mg["new-routing-mark"].(string)
-			if id != "" && (strings.Contains(comm, "CubeX") || strings.Contains(comm, "MiCube") || mark == "cubex" || isLegacyRoutingMangle(mg)) {
+			if id != "" && (hasCubexComment(comm) || mark == "cubex" || isLegacyRoutingMangle(mg)) {
 				if m.DeleteROS("/ip/firewall/mangle/"+id) == nil {
 					removedMangle++
 				}
@@ -1947,9 +1896,7 @@ func (m *routingModule) RemoveBypass(targetIP, backupDNS string) ([]string, erro
 		}
 	}
 	// 3. Remove /routing/table entries (cubex / micube / table-cubex-8228)
-	if data, err := m.QueryROS("/routing/table"); err == nil {
-		var tables []map[string]any
-		_ = json.Unmarshal(data, &tables)
+	if tables, err := m.queryROSList("/routing/table"); err == nil {
 		for _, tbl := range tables {
 			name, _ := tbl["name"].(string)
 			id, _ := tbl[".id"].(string)
@@ -1961,16 +1908,14 @@ func (m *routingModule) RemoveBypass(targetIP, backupDNS string) ([]string, erro
 		}
 	}
 	// 4. Remove /routing/rule Multi-WAN protection rules
-	if data, err := m.QueryROS("/routing/rule"); err == nil {
-		var rules []map[string]any
-		_ = json.Unmarshal(data, &rules)
+	if rules, err := m.queryROSList("/routing/rule"); err == nil {
 		removedRules := 0
 		for _, rr := range rules {
 			id, _ := rr[".id"].(string)
 			comm, _ := rr["comment"].(string)
 			dst := fmt.Sprintf("%v", rr["dst-address"])
 			tbl := fmt.Sprintf("%v", rr["table"])
-			if id != "" && (strings.Contains(comm, "CubeX") || strings.Contains(comm, "MiCube") || (dst == "198.18.0.0/15" && tbl == "main")) {
+			if id != "" && (hasCubexComment(comm) || (dst == "198.18.0.0/15" && tbl == "main")) {
 				if m.DeleteROS("/routing/rule/"+id) == nil {
 					removedRules++
 				}
@@ -1981,14 +1926,13 @@ func (m *routingModule) RemoveBypass(targetIP, backupDNS string) ([]string, erro
 		}
 	}
 	// 5. Remove CubeX NAT and Filter rules (preserving native FastTrack)
-	if data, err := m.QueryROS("/ip/firewall/nat"); err == nil {
-		var nats []map[string]any
-		_ = json.Unmarshal(data, &nats)
+
+	if nats, err := m.queryROSList("/ip/firewall/nat"); err == nil {
 		removedNAT := 0
 		for _, n := range nats {
 			id, _ := n[".id"].(string)
 			comm, _ := n["comment"].(string)
-			if id != "" && (strings.Contains(comm, "CubeX") || strings.Contains(comm, "MiCube")) {
+			if id != "" && (hasCubexComment(comm)) {
 				if m.DeleteROS("/ip/firewall/nat/"+id) == nil {
 					removedNAT++
 				}
@@ -1998,15 +1942,14 @@ func (m *routingModule) RemoveBypass(targetIP, backupDNS string) ([]string, erro
 			logs = append(logs, fmt.Sprintf("✓ [RouterOS] 已清理 %d 条 CubeX NAT / DNS 重定向规则", removedNAT))
 		}
 	}
-	if data, err := m.QueryROS("/ip/firewall/filter"); err == nil {
-		var filters []map[string]any
-		_ = json.Unmarshal(data, &filters)
+
+	if filters, err := m.queryROSList("/ip/firewall/filter"); err == nil {
 		removedFilter := 0
 		for _, f := range filters {
 			id, _ := f[".id"].(string)
 			comm, _ := f["comment"].(string)
 			action, _ := f["action"].(string)
-			if id != "" && action != "fasttrack-connection" && (strings.Contains(comm, "CubeX") || strings.Contains(comm, "MiCube")) {
+			if id != "" && action != "fasttrack-connection" && (hasCubexComment(comm)) {
 				if m.DeleteROS("/ip/firewall/filter/"+id) == nil {
 					removedFilter++
 				}
@@ -2017,9 +1960,7 @@ func (m *routingModule) RemoveBypass(targetIP, backupDNS string) ([]string, erro
 		}
 	}
 	// 6. Remove CubeX address-list entries
-	if data, err := m.QueryROS("/ip/firewall/address-list"); err == nil {
-		var lists []map[string]any
-		_ = json.Unmarshal(data, &lists)
+	if lists, err := m.queryROSList("/ip/firewall/address-list"); err == nil {
 		removedAddr := 0
 		for _, item := range lists {
 			id, _ := item[".id"].(string)
@@ -2028,9 +1969,9 @@ func (m *routingModule) RemoveBypass(targetIP, backupDNS string) ([]string, erro
 			if id == "" {
 				continue
 			}
-			isCubexList := listName == "CUBEX_BYPASS" || listName == "MICUBE_BYPASS" || listName == "cubex-clients"
+			isCubexList := listName == "CUBEX_BYPASS" || listName == "MICUBE_BYPASS" || listName == "cubex-clients" || listName == "CUBEX_TG_BYPASS"
 			isCubexLAN := listName == "LAN_SUBNET" && (comm == "Local LAN Subnet" || strings.Contains(comm, "CubeX"))
-			if isCubexList || isCubexLAN || strings.Contains(comm, "CubeX") || strings.Contains(comm, "MiCube") {
+			if isCubexList || isCubexLAN || hasCubexComment(comm) {
 				if m.DeleteROS("/ip/firewall/address-list/"+id) == nil {
 					removedAddr++
 				}
@@ -2042,14 +1983,12 @@ func (m *routingModule) RemoveBypass(targetIP, backupDNS string) ([]string, erro
 	}
 	// 7. Remove IPv6 firewall filter & mangle rules created by CubeX, plus any legacy CubeX-managed IPv6 address/dhcp-client entries
 	for _, v6Path := range []string{"/ipv6/firewall/filter", "/ipv6/firewall/mangle"} {
-		if data, err := m.QueryROS(v6Path); err == nil {
-			var rules []map[string]any
-			_ = json.Unmarshal(data, &rules)
+		if rules, err := m.queryROSList(v6Path); err == nil {
 			removedV6 := 0
 			for _, r := range rules {
 				id, _ := r[".id"].(string)
 				comm, _ := r["comment"].(string)
-				if id != "" && (strings.Contains(comm, "CubeX") || strings.Contains(comm, "MiCube")) {
+				if id != "" && (hasCubexComment(comm)) {
 					if m.DeleteROS(v6Path+"/"+id) == nil {
 						removedV6++
 					}
@@ -2095,10 +2034,8 @@ func (m *routingModule) RemoveBypass(targetIP, backupDNS string) ([]string, erro
 			var dhcpNets []map[string]any
 			if json.Unmarshal(dhcpData, &dhcpNets) == nil {
 				// Query /ip/address to detect actual router interface IP instead of hardcoding .1
-				var rosAddrs []map[string]any
-				if addrData, aErr := m.QueryROS("/ip/address"); aErr == nil {
-					_ = json.Unmarshal(addrData, &rosAddrs)
-				}
+				rosAddrs, _ := m.queryROSList("/ip/address")
+
 				for _, dn := range dhcpNets {
 					dnID, _ := dn[".id"].(string)
 					currDNS, _ := dn["dns-server"].(string)
@@ -2239,13 +2176,11 @@ func (m *routingModule) CleanAndReapplyRouting(targetIP string) (*ApplyResult, e
 		Errors:  make([]string, 0),
 	}
 	// 1. Clean Mangle rules (any with micube / table-cubex-8228 / dangling *hex mark or CubeX/MiCube)
-	if data, err := m.QueryROS("/ip/firewall/mangle"); err == nil {
-		var mangles []map[string]any
-		_ = json.Unmarshal(data, &mangles)
+	if mangles, err := m.queryROSList("/ip/firewall/mangle"); err == nil {
 		for _, mg := range mangles {
 			comment, _ := mg["comment"].(string)
 			id, _ := mg[".id"].(string)
-			if id != "" && !isPreservedMangleRule(comment) && (strings.Contains(comment, "CubeX") || strings.Contains(comment, "MiCube") || isLegacyRoutingMangle(mg)) {
+			if id != "" && !isPreservedMangleRule(comment) && (hasCubexComment(comment) || isLegacyRoutingMangle(mg)) {
 				if delErr := m.DeleteROS("/ip/firewall/mangle/" + id); delErr == nil {
 					res.Actions = append(res.Actions, "已清理 RouterOS Mangle 策略分流打标规则 (杜绝全局抢流)")
 				}
@@ -2253,14 +2188,12 @@ func (m *routingModule) CleanAndReapplyRouting(targetIP string) (*ApplyResult, e
 		}
 	}
 	// 2. Clean DNS nat hijack rules (keep healthy active CubeX rules pointing to targetIP to prevent DNS teardown race)
-	if data, err := m.QueryROS("/ip/firewall/nat"); err == nil {
-		var nats []map[string]any
-		_ = json.Unmarshal(data, &nats)
+	if nats, err := m.queryROSList("/ip/firewall/nat"); err == nil {
 		for _, n := range nats {
 			comment, _ := n["comment"].(string)
 			id, _ := n[".id"].(string)
 			toAddr, _ := n["to-addresses"].(string)
-			if (strings.Contains(comment, "CubeX") || strings.Contains(comment, "MiCube")) && id != "" {
+			if hasCubexComment(comment) && id != "" {
 				if strings.Contains(comment, "CubeX-DNS-Hijack") && toAddr == targetIP {
 					// Keep active healthy DNS hijack rule untouched, preventing DNS leak window!
 					continue
@@ -2278,9 +2211,7 @@ func (m *routingModule) CleanAndReapplyRouting(targetIP string) (*ApplyResult, e
 		res.Actions = append(res.Actions, fmt.Sprintf("已自动清理 %d 条失效/冲突 Fake-IP 回指路由 (确保 100%% 指向当前容器)", purgedRoutes))
 	}
 	// 3b. Clean stale Fake-IP connections in RouterOS connection tracking table (prevent missing fakeip record loop)
-	if data, err := m.QueryROS("/ip/firewall/connection"); err == nil {
-		var conns []map[string]any
-		_ = json.Unmarshal(data, &conns)
+	if conns, err := m.queryROSList("/ip/firewall/connection"); err == nil {
 		purged := 0
 		for _, c := range conns {
 			dst := fmt.Sprintf("%v", c["dst-address"])
@@ -2464,7 +2395,7 @@ func isCubexManagedIPv6Address(a map[string]any) bool {
 	if comment == "CubeX LAN IPv6" {
 		return true
 	}
-	if fromPool == "CubeX-IPv6-Pool" && (comment == "" || strings.Contains(comment, "CubeX") || strings.Contains(comment, "MiCube")) {
+	if fromPool == "CubeX-IPv6-Pool" && (comment == "" || hasCubexComment(comment)) {
 		return true
 	}
 	return false
@@ -3370,4 +3301,164 @@ func (m *routingModule) NotifyEngineReady(ctx context.Context) error {
 		recordErr(fErr)
 	}
 	return firstErr
+}
+
+func (m *routingModule) syncROSTelegramCIDRs(targetIP string, existingRoutes []map[string]any, res *ApplyResult) {
+	setting := m.device.configSnapshot().RouteTelegramCIDRs
+	enableTG := setting == nil || *setting
+	tgSet := make(map[string]bool, len(schema.TelegramOfficialIPv4CIDRs))
+	for _, c := range schema.TelegramOfficialIPv4CIDRs {
+		tgSet[c] = true
+	}
+
+	if !enableTG {
+		removedTG := 0
+		for _, r := range existingRoutes {
+			id, _ := r[".id"].(string)
+			comm, _ := r["comment"].(string)
+			dst := fmt.Sprintf("%v", r["dst-address"])
+			if id != "" && (strings.Contains(comm, "CubeX-TG") || (tgSet[dst] && hasCubexComment(comm))) {
+				if m.DeleteROS("/ip/route/"+id) == nil {
+					removedTG++
+				}
+			}
+		}
+		if lists, err := m.queryROSList("/ip/firewall/address-list"); err == nil {
+			for _, item := range lists {
+				id, _ := item[".id"].(string)
+				listName, _ := item["list"].(string)
+				comm, _ := item["comment"].(string)
+				if id != "" && (listName == "CUBEX_TG_BYPASS" || strings.Contains(comm, "CubeX-TG")) {
+					_ = m.DeleteROS("/ip/firewall/address-list/" + id)
+				}
+			}
+		}
+		if mangles, err := m.queryROSList("/ip/firewall/mangle"); err == nil {
+			for _, mg := range mangles {
+				id, _ := mg[".id"].(string)
+				comm, _ := mg["comment"].(string)
+				if id != "" && strings.Contains(comm, "CubeX-TG") {
+					_ = m.DeleteROS("/ip/firewall/mangle/" + id)
+				}
+			}
+		}
+		if rRules, err := m.queryROSList("/routing/rule"); err == nil {
+			for _, rr := range rRules {
+				id, _ := rr[".id"].(string)
+				comm, _ := rr["comment"].(string)
+				if id != "" && strings.Contains(comm, "CubeX-TG") {
+					_ = m.DeleteROS("/routing/rule/" + id)
+				}
+			}
+		}
+		if removedTG > 0 && res != nil {
+			res.Actions = append(res.Actions, fmt.Sprintf("✓ [RouterOS] 已关闭并清理 %d 条 Telegram 裸 IP 静态回指路由", removedTG))
+		}
+		return
+	}
+
+	existingTG := make(map[string]map[string]any, len(schema.TelegramOfficialIPv4CIDRs))
+	for _, r := range existingRoutes {
+		table, _ := r["routing-table"].(string)
+		dst := fmt.Sprintf("%v", r["dst-address"])
+		if (table == "" || table == "main") && tgSet[dst] {
+			existingTG[dst] = r
+		}
+	}
+	createdTG, updatedTG := 0, 0
+	for _, cidr := range schema.TelegramOfficialIPv4CIDRs {
+		if ex, ok := existingTG[cidr]; ok {
+			gw := fmt.Sprintf("%v", ex["gateway"])
+			id, _ := ex[".id"].(string)
+			cg, _ := ex["check-gateway"].(string)
+			if !matchROSGateway(gw, targetIP) && id != "" {
+				if m.PatchROS("/ip/route/"+id, map[string]any{
+					"gateway":       targetIP,
+					"check-gateway": "ping",
+					"distance":      "1",
+					"comment":       "CubeX-TG-Bypass",
+				}) == nil {
+					updatedTG++
+				}
+			} else if cg != "ping" && id != "" {
+				_ = m.PatchROS("/ip/route/"+id, map[string]any{"check-gateway": "ping", "comment": "CubeX-TG-Bypass"})
+			}
+		} else {
+			if _, err := m.PutROS("/ip/route", map[string]any{
+				"dst-address":   cidr,
+				"gateway":       targetIP,
+				"check-gateway": "ping",
+				"distance":      "1",
+				"comment":       "CubeX-TG-Bypass",
+			}); err == nil {
+				createdTG++
+			}
+		}
+	}
+
+	if lists, err := m.queryROSList("/ip/firewall/address-list"); err == nil {
+		haveAddr := make(map[string]bool)
+		for _, item := range lists {
+			listName, _ := item["list"].(string)
+			addr, _ := item["address"].(string)
+			if listName == "CUBEX_TG_BYPASS" {
+				haveAddr[addr] = true
+			}
+		}
+		for _, cidr := range schema.TelegramOfficialIPv4CIDRs {
+			if !haveAddr[cidr] {
+				_, _ = m.PutROS("/ip/firewall/address-list", map[string]any{
+					"list":    "CUBEX_TG_BYPASS",
+					"address": cidr,
+					"comment": "CubeX-TG-Bypass",
+				})
+			}
+		}
+	}
+	if mangles, err := m.queryROSList("/ip/firewall/mangle"); err == nil {
+		hasTGMangle := false
+		for _, mg := range mangles {
+			comm, _ := mg["comment"].(string)
+			if strings.Contains(comm, "CubeX-TG-PCC-Exempt") {
+				hasTGMangle = true
+				break
+			}
+		}
+		if !hasTGMangle {
+			_, _ = m.PutROS("/ip/firewall/mangle", map[string]any{
+				"chain":            "prerouting",
+				"action":           "accept",
+				"dst-address-list": "CUBEX_TG_BYPASS",
+				"place-before":     "0",
+				"comment":          "CubeX-TG-PCC-Exempt",
+			})
+		}
+	}
+	if rRules, err := m.queryROSList("/routing/rule"); err == nil {
+		haveRule := make(map[string]bool)
+		for _, rr := range rRules {
+			dstAddr := fmt.Sprintf("%v", rr["dst-address"])
+			tbl := fmt.Sprintf("%v", rr["table"])
+			if tbl == "main" && tgSet[dstAddr] {
+				haveRule[dstAddr] = true
+			}
+		}
+		for _, cidr := range schema.TelegramOfficialIPv4CIDRs {
+			if !haveRule[cidr] {
+				_, _ = m.PutROS("/routing/rule", map[string]any{
+					"dst-address": cidr,
+					"action":      "lookup-only-in-table",
+					"table":       "main",
+					"comment":     "CubeX-TG-MultiWAN",
+				})
+			}
+		}
+	}
+	if res != nil {
+		if createdTG > 0 || updatedTG > 0 {
+			res.Actions = append(res.Actions, fmt.Sprintf("✓ [RouterOS] 已协同下发 Telegram 裸 IP 静态回指路由 (新增 %d / 校准 %d，共 %d 段 -> %s)", createdTG, updatedTG, len(schema.TelegramOfficialIPv4CIDRs), targetIP))
+		} else {
+			res.Actions = append(res.Actions, fmt.Sprintf("Telegram 裸 IP 静态回指路由 (%d 段 -> %s) 正常就绪", len(schema.TelegramOfficialIPv4CIDRs), targetIP))
+		}
+	}
 }

@@ -32,6 +32,7 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/themes"
 	"github.com/zyeyefyass/CubeX/internal/traffic"
 	"github.com/zyeyefyass/CubeX/internal/upstream"
+	"github.com/zyeyefyass/CubeX/internal/webhook"
 	"io"
 	"log"
 	"net"
@@ -259,10 +260,14 @@ func NewServer(dir string, corePID int) (*Server, error) {
 			managedEWMA = append(managedEWMA, reg.FallName)
 		}
 	}
+	srv.webhookMgr = webhook.NewManager(dataDir, version, detectOutboundIP)
 	failoverRuntime := failover.New(failover.Config{
+		RegionAlert: func() {
+			srv.webhookMgr.EmitAsync(webhook.EventRegionFailover, "上游节点不可用", "区域故障转移，详见本地日志")
+		},
 		Core: engMgr, EWMA: srv.ewmaMgr, ClashAPIBase: clashAPIAddr, ClashAPISecret: clashSecret,
 		ClashAPISecretProvider: dynamicClashSecret,
-		ManagedGroups: managedEWMA, LocalConnectivityCheck: func() bool {
+		ManagedGroups:          managedEWMA, LocalConnectivityCheck: func() bool {
 			return probeWANConnectivity("223.5.5.5:53", 300*time.Millisecond)
 		},
 		FallbackGroups: func() []string {
@@ -309,6 +314,7 @@ func NewServer(dir string, corePID int) (*Server, error) {
 			return rosMgr.ApplyRouting("")
 		},
 	)
+
 	srv.coordinator = NewRuntimeCoordinator(srv.engMgr, srv.rosMgr, srv.ewmaSched)
 	srv.upstreamReg = upstream.NewRegistry(4, 30*time.Second)
 	srv.registerDefaultUpstreamProviders()
@@ -322,6 +328,17 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 	}
 	dir := srv.workDir
 	dataDir := srv.dataDir()
+	srv.webhookMgr.Start()
+	engMgr.SetCrashRecoveredCallback(func(from, to schema.EngineType, detail string) {
+		if srv.webhookMgr != nil {
+			srv.webhookMgr.EmitAsync(webhook.EventCoreCrashRecovered, "双核异常崩溃已自愈", fmt.Sprintf("%s -> %s: %s", from, to, detail))
+		}
+	})
+	perf.SetAutoCleanHook(func(res perf.StorageCleanResult) {
+		if srv.webhookMgr != nil {
+			srv.webhookMgr.EmitAsync(webhook.EventDiskCleanup, "低磁盘水位自动瘦身完成", fmt.Sprintf("释放 %.2f MiB，当前可用 %d MiB (占用 %.1f%%)", res.FreedMB, res.ReportAfter.AvailMB, res.ReportAfter.UsedPercent))
+		}
+	})
 	runtimeTmpfsDir, _ := config.ResolveRuntimeTmpfsDir(dataDir)
 	managedLogPaths := []string{
 		"/var/log/cubexd.log",
@@ -346,6 +363,7 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 	srv.memGuard.SetPeriodicHook(func() {
 		perf.CleanupOrphanTempFiles(5*time.Minute, orphanTempDirs...)
 		perf.GuardManagedLogsAndDisk(dir, managedLogPaths, perf.DefaultLogTruncateBytes, perf.DefaultMinDiskFreeMB)
+		perf.MaybeAutoCleanOnLowDisk(dir, dataDir, managedLogPaths)
 	})
 	SafeGo("IdleMemoryScavenger", func() {
 		srv.memGuard.StartIdleScavenger(stopCtx, 3*time.Minute)
@@ -430,6 +448,9 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 		} else {
 			log.Printf("🚀 [Engine] Core engine %s successfully started on boot\n", activeEng)
 		}
+
+		srv.reconcileDirectPassthroughState()
+
 		if srv.shouldRunROSPatrol() {
 			SafeGo("DaemonROSBoot", func() {
 				if err := rosMgr.RestoreRulesAfterBoot(); err == nil {
@@ -459,6 +480,7 @@ func (srv *Server) startWorkers(stopCtx context.Context, inherited bool) {
 						if srv.draining.Load() {
 							return
 						}
+						srv.reconcileWhitelistMACDrift()
 						if hostMgr.IsIKuaiOrOpenWrtConfigured() {
 							if logs, err := hostMgr.SyncHostBypass(); err == nil && len(logs) > 0 {
 								for _, l := range logs {
@@ -677,73 +699,83 @@ type delayFlightCall struct {
 }
 
 type Server struct {
-	liveUpgrade        func() error
-	handedOff          atomic.Bool
-	handoffMu          sync.Mutex
-	handoffListener    net.Listener
-	handoffSocketPath  string
-	listenAddr         string
-	standby            atomic.Bool
-	workDir            string
-	engMgr             *engine.Manager
-	netCtrl            *netstack.Controller
-	rosClient          *netstack.RosClient
-	subCenter          *sub.Center
-	adblockMgr         *adblock.Manager
-	dnsRewriteMgr      *dnsrewrite.Manager
-	backupMgr          *backup.Manager
-	aiCopilot          *ai.Copilot
-	hostMgr            *host.Manager
-	rosMgr             *ros.Manager
-	devMgr             *device.Manager
-	themeMgr           *themes.Manager
-	diagEngine         *diagnostics.Engine
-	bbrMgr             *netstack.BBRManager
-	authMgr            *ConsoleAuthManager
-	commitConfirmMgr   *CommitConfirmManager
-	mdnsResponder      *mdns.Responder
-	ewmaMgr            *probe.EWMAManager
-	ewmaSched          *probe.EWMAScheduler
-	switchHistory      *probe.SwitchHistoryRing
-	coordinator        *RuntimeCoordinator
-	upstreamReg        *upstream.Registry
-	autoSyncGuard      *sub.AutoSyncGuard
+	liveUpgrade            func() error
+	handedOff              atomic.Bool
+	handoffMu              sync.Mutex
+	handoffListener        net.Listener
+	handoffSocketPath      string
+	listenAddr             string
+	standby                atomic.Bool
+	workDir                string
+	engMgr                 *engine.Manager
+	netCtrl                *netstack.Controller
+	rosClient              *netstack.RosClient
+	subCenter              *sub.Center
+	adblockMgr             *adblock.Manager
+	dnsRewriteMgr          *dnsrewrite.Manager
+	backupMgr              *backup.Manager
+	aiCopilot              *ai.Copilot
+	hostMgr                *host.Manager
+	rosMgr                 *ros.Manager
+	devMgr                 *device.Manager
+	themeMgr               *themes.Manager
+	diagEngine             *diagnostics.Engine
+	bbrMgr                 *netstack.BBRManager
+	authMgr                *ConsoleAuthManager
+	commitConfirmMgr       *CommitConfirmManager
+	mdnsResponder          *mdns.Responder
+	ewmaMgr                *probe.EWMAManager
+	ewmaSched              *probe.EWMAScheduler
+	switchHistory          *probe.SwitchHistoryRing
+	coordinator            *RuntimeCoordinator
+	upstreamReg            *upstream.Registry
+	autoSyncGuard          *sub.AutoSyncGuard
 	subSnapshots           *sub.SnapshotStore
 	subSyncMu              sync.Mutex
 	allowPrivateSubTargets bool // test-only seam for httptest loopback subscription mocks
-	wanHealer          *dataplane.WANHealer
-	userOverrideMgr    *compiler.UserOverrideManager
-	stallDetector      *probe.PassiveStallDetector
-	triangleEngine     *probe.TriangleEngine
-	bandwidthProber    *probe.BandwidthProber
-	bandwidthProbeMu   sync.Mutex
-	bandwidthInitOnce  sync.Once
-	staleFlowKiller    *dataplane.StaleFlowKiller
-	circuitBreaker     *probe.PassiveCircuitBreaker
-	failOpenCtrl       *dataplane.FailOpenController
-	memGuard           *perf.MemoryGuard
-	coreVerMu          sync.Mutex
-	coreVerCache       map[string]cachedCoreBinaryVer
-	configIRCacheMu    sync.Mutex
-	configIRCacheVer   uint64
-	configIRCacheData  []byte
-	securityRadarMu    sync.Mutex
-	securityRadarVer   uint64
-	securityRadarAt    time.Time
-	securityRadarData  *security.SecurityAuditReport
-	securityRadarBusy  bool
-	isMaintenance      atomic.Bool
-	draining           atomic.Bool
-	dataplaneSnapshot  atomic.Pointer[DataplaneHealthSnapshot]
-	logBuffer          *RingLogBuffer
-	liveUpSpeed        atomic.Int64
-	liveDownSpeed      atomic.Int64
-	liveConnCount      atomic.Int32
-	httpClient         *http.Client
-	trafficMu          sync.Mutex
-	trafficMonth       string
-	monthOutboundBytes int64
-	monthInboundBytes  int64
+	subFailStreakMu        sync.Mutex
+	subFailStreak          map[string]int
+	webhookMgr             *webhook.Manager
+	wanHealer              *dataplane.WANHealer
+	userOverrideMgr        *compiler.UserOverrideManager
+	stallDetector          *probe.PassiveStallDetector
+	triangleEngine         *probe.TriangleEngine
+	bandwidthProber        *probe.BandwidthProber
+	bandwidthProbeMu       sync.Mutex
+	bandwidthInitOnce      sync.Once
+	traceSessMu            sync.Mutex
+	traceSess              *activeTraceSession
+	chainExitLastAt        map[string]time.Time
+	chainExitMu            sync.Mutex
+	staleFlowKiller        *dataplane.StaleFlowKiller
+	circuitBreaker         *probe.PassiveCircuitBreaker
+	failOpenCtrl           *dataplane.FailOpenController
+	memGuard               *perf.MemoryGuard
+	coreVerMu              sync.Mutex
+	coreVerCache           map[string]cachedCoreBinaryVer
+	configIRCacheMu        sync.Mutex
+	configIRCacheVer       uint64
+	configIRCacheData      []byte
+	securityRadarMu        sync.Mutex
+	securityRadarVer       uint64
+	securityRadarAt        time.Time
+	securityRadarData      *security.SecurityAuditReport
+	securityRadarBusy      bool
+	isMaintenance          atomic.Bool
+	directTimerMu          sync.Mutex
+	directAutoRestoreTimer *time.Timer
+	directTimerEpoch       uint64
+	draining               atomic.Bool
+	dataplaneSnapshot      atomic.Pointer[DataplaneHealthSnapshot]
+	logBuffer              *RingLogBuffer
+	liveUpSpeed            atomic.Int64
+	liveDownSpeed          atomic.Int64
+	liveConnCount          atomic.Int32
+	httpClient             *http.Client
+	trafficMu              sync.Mutex
+	trafficMonth           string
+	monthOutboundBytes     int64
+	monthInboundBytes      int64
 	// In-Flight Singleflight & Multi-Strategy Group Delay Cache
 	delayCacheMu          sync.RWMutex
 	delayCache            map[string]delayCacheEntry
@@ -812,6 +844,9 @@ func (s *Server) Close() {
 		s.delaySaveTimer = nil
 	}
 	s.delaySaveMu.Unlock()
+
+	s.cancelDirectRestoreTimer()
+
 	s.trafficMu.Lock()
 	s.saveTrafficStateLocked(true)
 	s.trafficMu.Unlock()
@@ -847,6 +882,9 @@ func (s *Server) Close() {
 	s.stopOnce.Do(func() {
 		if s.stopCh != nil {
 			close(s.stopCh)
+			if s.webhookMgr != nil {
+				s.webhookMgr.Stop()
+			}
 		}
 	})
 }
@@ -992,6 +1030,13 @@ func (s *Server) syncAdblockToEngines() {
 	if _, _, err := s.mutateIR(ConfigApplyPersistOnly, 0, func(ir *schema.ConfigIR) error {
 		ir.AdBlockEnabled = cfg.Enabled
 		ir.AdBlockWhitelist = cfg.WhitelistDomains
+		for i := range ir.Groups {
+			if ir.Groups[i].Name == "🛑 广告拦截" {
+				ir.Groups[i].RuleDisabled = !cfg.Enabled
+				break
+			}
+		}
+
 		return nil
 	}); err != nil {
 		log.Printf("[Engine] persist IR before reload: %v", err)
@@ -1066,6 +1111,18 @@ func maskROSConfigResponse(raw map[string]string) map[string]string {
 		out["password"] = schema.MaskSecret(p)
 	}
 	return out
+}
+
+func (s *Server) storageInspectionArgs() (workDir, dataDir string, managedLogs []string) {
+	workDir = s.workDir
+	dataDir = s.dataDir()
+	managedLogs = []string{
+		"/var/log/cubex.log",
+		"/var/log/cubex.err",
+		filepath.Join(dataDir, "cubexd.log"),
+		filepath.Join(workDir, "cubexd.log"),
+	}
+	return workDir, dataDir, managedLogs
 }
 
 func detectOutboundIP() string {

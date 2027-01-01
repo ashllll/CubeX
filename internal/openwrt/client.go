@@ -5,6 +5,8 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"github.com/zyeyefyass/CubeX/internal/netutil"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -12,17 +14,24 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zyeyefyass/CubeX/internal/netutil"
+	"github.com/zyeyefyass/CubeX/internal/schema"
 	"golang.org/x/crypto/ssh"
 )
 
 // Config represents connection parameters for OpenWrt router (UBUS JSON-RPC or Dropbear SSH).
 type Config struct {
-	Host             string `json:"host"`
-	Port             int    `json:"port"` // Default 80 / 443 (HTTP/UBUS) or 22 (SSH)
-	User             string `json:"user"` // Default "root"
-	Password         string `json:"password"`
-	PreserveHostDHCP bool   `json:"preserve_host_dhcp,omitempty"`
+	Host               string `json:"host"`
+	Port               int    `json:"port"` // Default 80 / 443 (HTTP/UBUS) or 22 (SSH)
+	User               string `json:"user"` // Default "root"
+	Password           string `json:"password"`
+	PreserveHostDHCP   bool   `json:"preserve_host_dhcp,omitempty"`
+	RouteTelegramCIDRs *bool  `json:"route_telegram_cidrs,omitempty"`
+}
+
+// ShouldRouteTelegramCIDRs reports whether OpenWrt sync should inject static routes & fw4 exemptions
+// for Telegram official direct-IP CIDRs (default true).
+func (c Config) ShouldRouteTelegramCIDRs() bool {
+	return c.RouteTelegramCIDRs == nil || *c.RouteTelegramCIDRs
 }
 
 // LANClient represents a discovered LAN/VLAN device on OpenWrt (/tmp/dhcp.leases & /proc/net/arp).
@@ -41,6 +50,7 @@ type Client struct {
 	authMu     sync.Mutex
 	httpClient *http.Client
 	ubusSID    string
+	sshExec    func(cmd, stdin string, timeout time.Duration) (string, error)
 }
 
 // UbusRequest matches OpenWrt standard JSON-RPC 2.0 structure.
@@ -139,11 +149,9 @@ func (c *Client) probeViaUbus() (*SystemInfo, error) {
 			Free  uint64 `json:"free"`
 		} `json:"memory"`
 	}
-
 	if err := json.Unmarshal(res, &sysData); err != nil {
 		return nil, err
 	}
-
 	fwVer := "firewall4"
 	// Check if firewall service is firewall3 or 4
 	if fwRes, err := c.callUbus("uci", "get", map[string]any{"config": "firewall"}); err == nil && len(fwRes) > 0 {
@@ -151,7 +159,6 @@ func (c *Client) probeViaUbus() (*SystemInfo, error) {
 			fwVer = "firewall3"
 		}
 	}
-
 	info := &SystemInfo{
 		Hostname:      sysData.Hostname,
 		Model:         sysData.Model,
@@ -165,7 +172,6 @@ func (c *Client) probeViaUbus() (*SystemInfo, error) {
 	}
 	return info, nil
 }
-
 func (c *Client) ensureUbusSession() error {
 	c.mu.Lock()
 	if c.ubusSID != "" {
@@ -173,10 +179,8 @@ func (c *Client) ensureUbusSession() error {
 		return nil
 	}
 	c.mu.Unlock()
-
 	c.authMu.Lock()
 	defer c.authMu.Unlock()
-
 	c.mu.Lock()
 	if c.ubusSID != "" {
 		c.mu.Unlock()
@@ -187,7 +191,6 @@ func (c *Client) ensureUbusSession() error {
 	baseURL := c.getBaseURL()
 	client := c.httpClient
 	c.mu.Unlock()
-
 	payload := UbusRequest{
 		JSONRPC: "2.0",
 		ID:      1,
@@ -202,23 +205,19 @@ func (c *Client) ensureUbusSession() error {
 			},
 		},
 	}
-
 	b, _ := json.Marshal(payload)
 	resp, err := client.Post(baseURL, "application/json", bytes.NewReader(b))
 	if err != nil {
 		return fmt.Errorf("ubus connect error: %w", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("ubus HTTP %d", resp.StatusCode)
 	}
-
 	var ubusResp UbusResponse
 	if err := json.NewDecoder(resp.Body).Decode(&ubusResp); err != nil {
 		return fmt.Errorf("ubus decode error: %w", err)
 	}
-
 	var arr []any
 	if err := json.Unmarshal(ubusResp.Result, &arr); err == nil && len(arr) >= 2 {
 		if code, ok := arr[0].(float64); ok && code == 0 {
@@ -232,16 +231,13 @@ func (c *Client) ensureUbusSession() error {
 			}
 		}
 	}
-
 	return fmt.Errorf("ubus login invalid credentials or unsupported")
 }
-
 func (c *Client) callUbus(obj, method string, params map[string]any) ([]byte, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		c.mu.Lock()
 		sid := c.ubusSID
 		c.mu.Unlock()
-
 		if sid == "" {
 			if err := c.ensureUbusSession(); err != nil {
 				return nil, err
@@ -250,14 +246,12 @@ func (c *Client) callUbus(obj, method string, params map[string]any) ([]byte, er
 			sid = c.ubusSID
 			c.mu.Unlock()
 		}
-
 		payload := UbusRequest{
 			JSONRPC: "2.0",
 			ID:      2,
 			Method:  "call",
 			Params:  []any{sid, obj, method, params},
 		}
-
 		b, _ := json.Marshal(payload)
 		resp, err := c.httpClient.Post(c.getBaseURL(), "application/json", bytes.NewReader(b))
 		if err != nil {
@@ -267,7 +261,6 @@ func (c *Client) callUbus(obj, method string, params map[string]any) ([]byte, er
 		decErr := json.NewDecoder(resp.Body).Decode(&ubusResp)
 		statusCode := resp.StatusCode
 		resp.Body.Close()
-
 		if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
 			c.mu.Lock()
 			if c.ubusSID == sid {
@@ -279,7 +272,6 @@ func (c *Client) callUbus(obj, method string, params map[string]any) ([]byte, er
 		if decErr != nil {
 			return nil, decErr
 		}
-
 		var arr []any
 		if err := json.Unmarshal(ubusResp.Result, &arr); err == nil && len(arr) >= 1 {
 			if code, ok := arr[0].(float64); ok {
@@ -298,21 +290,37 @@ func (c *Client) callUbus(obj, method string, params map[string]any) ([]byte, er
 				}
 			}
 		}
-
 		return nil, fmt.Errorf("ubus call %s.%s failed: %s", obj, method, string(ubusResp.Result))
 	}
-
 	return nil, fmt.Errorf("ubus call %s.%s failed: session expired", obj, method)
 }
+func ensureTrailingNewline(s string) string {
+	if s == "" || strings.HasSuffix(s, "\n") {
+		return s
+	}
+	return s + "\n"
+}
 
-// runSSHCommand executes a shell command over Dropbear/OpenSSH with standard credentials and a strict timeout.
-func (c *Client) runSSHCommand(cmd string) (string, error) {
-	return c.runSSHCommandWithTimeout(cmd, 15*time.Second)
+// runSSHCommand executes a shell script over Dropbear/OpenSSH via `sh -s` + stdin
+// to avoid Dropbear MAX_CMD_LEN (9,000 B) limits.
+func (c *Client) runSSHCommand(script string) (string, error) {
+	return c.runSSHScriptWithTimeout(script, 15*time.Second)
+}
+
+func (c *Client) runSSHScriptWithTimeout(script string, execTimeout time.Duration) (string, error) {
+	return c.runSSHExecWithTimeout("sh -s", ensureTrailingNewline(script), execTimeout)
 }
 
 func (c *Client) runSSHCommandWithTimeout(cmd string, execTimeout time.Duration) (string, error) {
+	return c.runSSHExecWithTimeout(cmd, "", execTimeout)
+}
+
+func (c *Client) runSSHExecWithTimeout(cmd, stdin string, execTimeout time.Duration) (string, error) {
 	if execTimeout <= 0 {
 		execTimeout = 15 * time.Second
+	}
+	if c.sshExec != nil {
+		return c.sshExec(cmd, stdin, execTimeout)
 	}
 	if c.cfg.Host == "" {
 		return "", fmt.Errorf("openwrt host is empty")
@@ -321,7 +329,6 @@ func (c *Client) runSSHCommandWithTimeout(cmd string, execTimeout time.Duration)
 	if c.cfg.Port > 0 && c.cfg.Port != 80 && c.cfg.Port != 443 && c.cfg.Port != 8080 && c.cfg.Port != 8443 {
 		sshPort = c.cfg.Port
 	}
-
 	dialTimeout := 5 * time.Second
 	if execTimeout < dialTimeout {
 		dialTimeout = execTimeout
@@ -366,36 +373,78 @@ func (c *Client) runSSHCommandWithTimeout(cmd string, execTimeout time.Duration)
 		return "", fmt.Errorf("ssh dial to OpenWrt (%s) failed: %w", addr, err)
 	}
 	defer client.Close()
-
 	session, err := client.NewSession()
 	if err != nil {
 		return "", fmt.Errorf("new ssh session failed: %w", err)
 	}
 	defer session.Close()
-
-	type cmdResult struct {
-		out []byte
-		err error
+	type syncBuffer struct {
+		mu  sync.Mutex
+		buf bytes.Buffer
 	}
-	ch := make(chan cmdResult, 1)
-	netutil.SafeGo("runSSHCommand_319", func() {
-		out, err := session.CombinedOutput(cmd)
-		ch <- cmdResult{out: out, err: err}
-	})
+	var outBuf syncBuffer
+	outWriter := &lockedWriter{mu: &outBuf.mu, buf: &outBuf.buf}
+	session.Stdout = outWriter
+	session.Stderr = outWriter
 
-	select {
-	case res := <-ch:
-		if res.err != nil {
-			return strings.TrimSpace(string(res.out)), fmt.Errorf("command execution error: %w (%s)", res.err, strings.TrimSpace(string(res.out)))
+	var stdinPipe io.WriteCloser
+	if stdin != "" {
+		stdinPipe, err = session.StdinPipe()
+		if err != nil {
+			return "", fmt.Errorf("open ssh stdin pipe failed: %w", err)
 		}
-		return strings.TrimSpace(string(res.out)), nil
-	case <-time.After(execTimeout):
+	}
+	if err := session.Start(cmd); err != nil {
+		if stdinPipe != nil {
+			_ = stdinPipe.Close()
+		}
+		return "", fmt.Errorf("ssh start failed: %w", err)
+	}
+	if stdinPipe != nil {
+		netutil.SafeGo("openwrtWrite", func() {
+			// Ignore broken pipe / EOF if remote shell exits early (e.g., exit 0 or CUBEX_ERR_NO_UCI).
+			_, _ = io.WriteString(stdinPipe, stdin)
+			_ = stdinPipe.Close()
+		})
+	}
+
+	ch := make(chan error, 1)
+	netutil.SafeGo("openwrtWait", func() {
+		ch <- session.Wait()
+	})
+	timer := time.NewTimer(execTimeout)
+	defer timer.Stop()
+	select {
+	case waitErr := <-ch:
+		outBuf.mu.Lock()
+		outStr := strings.TrimSpace(outBuf.buf.String())
+		outBuf.mu.Unlock()
+		if waitErr != nil {
+			return outStr, fmt.Errorf("command execution error: %w (%s)", waitErr, outStr)
+		}
+		return outStr, nil
+	case <-timer.C:
+		if stdinPipe != nil {
+			_ = stdinPipe.Close()
+		}
 		_ = session.Signal(ssh.SIGKILL)
 		_ = session.Close()
+		// Close underlying TCP client so Wait/stdin goroutines unblock even if Dropbear ignores SIGKILL.
+		_ = client.Close()
 		return "", fmt.Errorf("ssh command execution timed out after %v", execTimeout)
 	}
 }
 
+type lockedWriter struct {
+	mu  *sync.Mutex
+	buf *bytes.Buffer
+}
+
+func (w *lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
+}
 func (c *Client) probeViaSSH() (*SystemInfo, error) {
 	script := `
 if [ -f /etc/openwrt_release ]; then
@@ -499,32 +548,77 @@ fi
 			info.FirewallVer = "firewall3"
 		}
 	}
-
 	return info, nil
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Three Core One-Click Healing Implementations (三大一键配置自愈与巡检)
 // ─────────────────────────────────────────────────────────────────────────────
+// Only use the installer-managed shim for its own container. An unrelated
+// macvlan device must not redirect traffic intended for a separate LAN host.
+const openWrtFakeIPRoute = `
+CUBEX_IP="%[1]s"
+route_iface=lan
+if [ "$(uci -q get network.cubex_shim.device)" = macvlan-shim ] &&
+   [ "$(uci -q get network.cubex_shim_route.target)" = "$CUBEX_IP" ]; then
+    route_iface=cubex_shim
+fi
+`
 
-// InspectRouting checks if 198.18.0.0/15 static route and DHCP Option 6 are configured on OpenWrt.
+const inspectFakeIPRoute = openWrtFakeIPRoute + `
+route=$(ip route show 198.18.0.0/15 2>/dev/null)
+if [ "$route_iface" = cubex_shim ]; then
+    case "$route " in
+        "198.18.0.0/15 via $CUBEX_IP dev macvlan-shim "*)
+            [ "$(uci -q get network.cubex_fakeip.interface)" = cubex_shim ] &&
+            [ "$(uci -q get network.cubex_fakeip.gateway)" = "$CUBEX_IP" ] && echo ROUTE_OK || echo ROUTE_MISSING ;;
+        *) echo ROUTE_MISSING ;;
+    esac
+elif echo "$route " | grep -Fq "via $CUBEX_IP " || [ "$(uci -q get network.cubex_fakeip.gateway)" = "$CUBEX_IP" ]; then
+    echo ROUTE_OK
+else
+    echo ROUTE_MISSING
+fi
+`
+
+const applyFakeIPRoute = openWrtFakeIPRoute + `
+if [ "$route_iface" = cubex_shim ]; then
+    ip link set macvlan-shim up
+    ip route replace "$CUBEX_IP/32" dev macvlan-shim
+    ip route replace 198.18.0.0/15 via "$CUBEX_IP" dev macvlan-shim
+else
+    ip route replace 198.18.0.0/15 via "$CUBEX_IP" 2>/dev/null || true
+fi
+uci -q delete network.cubex_fakeip || true
+uci set network.cubex_fakeip=route
+uci set network.cubex_fakeip.interface="$route_iface"
+uci set network.cubex_fakeip.target='198.18.0.0'
+uci set network.cubex_fakeip.netmask='255.254.0.0'
+uci set network.cubex_fakeip.gateway="$CUBEX_IP"
+if [ "$route_iface" = cubex_shim ]; then
+    uci set network.cubex_shim_route.interface='cubex_shim'
+    uci set network.cubex_shim_route.netmask='255.255.255.255'
+fi
+uci commit network
+`
+
+// InspectRouting checks if 198.18.0.0/15 static route and dnsmasq upstream forwarding are configured on OpenWrt.
 func (c *Client) InspectRouting(cubexIP string) (hasRoute bool, hasDNS bool, details string, err error) {
 	cubexIP = strings.TrimSpace(cubexIP)
 	parsedIP := net.ParseIP(cubexIP)
 	if cubexIP == "" || parsedIP == nil || parsedIP.To4() == nil || parsedIP.IsLoopback() {
 		return false, false, "", fmt.Errorf("invalid cubexIP: %q", cubexIP)
 	}
-	script := fmt.Sprintf(`
-if ip route show 198.18.0.0/15 2>/dev/null | grep -q "%[1]s" || uci -q get network.cubex_fakeip.gateway 2>/dev/null | grep -q "%[1]s"; then
-    echo "ROUTE_OK"
-else
-    echo "ROUTE_MISSING"
-fi
-if uci -q get dhcp.lan.dhcp_option 2>/dev/null | grep -q "6,%[1]s"; then
-    echo "DNS_OK"
-else
-    echo "DNS_MISSING"
-fi
+	script := fmt.Sprintf(inspectFakeIPRoute+`
+_cbx_srv=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)
+case " $_cbx_srv " in
+    *" %[1]s "*) echo "DNS_OK" ;;
+    *) echo "DNS_MISSING" ;;
+esac
+_cbx_opts=$(uci -q get dhcp.lan.dhcp_option 2>/dev/null || true)
+case " $_cbx_opts " in
+    *" 6,%[1]s "*) echo "LEGACY_OPT6" ;;
+esac
 if [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ] || [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = "1" ]; then
     if uci -q get firewall.cubex_bypass.no_flow_offload 2>/dev/null | grep -q "1"; then
         echo "FLOW_EXEMPT_OK"
@@ -535,19 +629,16 @@ else
     echo "FLOW_OFF"
 fi
 `, cubexIP)
-
 	out, err := c.runSSHCommand(script)
 	if err != nil {
-		return false, false, "", fmt.Errorf("读取 OpenWrt 路由与 DHCP 状态失败: %w", err)
+		return false, false, "", fmt.Errorf("读取 OpenWrt 路由与 dnsmasq 状态失败: %w", err)
 	}
-
 	if strings.Contains(out, "ROUTE_OK") {
 		hasRoute = true
 	}
 	if strings.Contains(out, "DNS_OK") {
 		hasDNS = true
 	}
-
 	msgParts := []string{}
 	if hasRoute {
 		msgParts = append(msgParts, "Fake-IP 回指 198.18.0.0/15 就绪")
@@ -555,9 +646,12 @@ fi
 		msgParts = append(msgParts, "未发现 198.18.0.0/15 回指路由")
 	}
 	if hasDNS {
-		msgParts = append(msgParts, fmt.Sprintf("DHCP Option 6 已引导至 CubeX (%s)", cubexIP))
+		msgParts = append(msgParts, fmt.Sprintf("dnsmasq 上游转发已引导至 CubeX (%s)", cubexIP))
 	} else {
-		msgParts = append(msgParts, "DHCP Option 6 尚未引导至 CubeX")
+		msgParts = append(msgParts, "dnsmasq 上游转发尚未引导至 CubeX")
+	}
+	if strings.Contains(out, "LEGACY_OPT6") {
+		msgParts = append(msgParts, "检测到旧版 DHCP Option 6 残留（重跑自愈可平滑清理）")
 	}
 	if strings.Contains(out, "FLOW_EXEMPT_OK") {
 		msgParts = append(msgParts, "硬件/软件流量加速(Flow Offload)豁免已加固")
@@ -565,78 +659,62 @@ fi
 		msgParts = append(msgParts, "流量加速未注入豁免(待自愈)")
 	}
 	details = strings.Join(msgParts, " · ")
-
 	return hasRoute, hasDNS, details, nil
 }
 
-// ApplyBypass orchestrates Fake-IP 198.18.0.0/15 static return route, DHCP Option 6 injection, and 0-second failover.
+// ApplyBypass orchestrates Fake-IP 198.18.0.0/15 static return route, dnsmasq upstream switching (Option 6 legacy cleanup), and 0-second failover.
 func (c *Client) ApplyBypass(cubexIP string) ([]string, error) {
 	cubexIP = strings.TrimSpace(cubexIP)
 	parsedIP := net.ParseIP(cubexIP)
 	if cubexIP == "" || parsedIP == nil || parsedIP.To4() == nil || parsedIP.IsLoopback() {
 		return nil, fmt.Errorf("invalid cubexIP: %q", cubexIP)
 	}
+	return c.applyBypassScript(cubexIP, c.buildBypassScript(cubexIP))
+}
 
-	dhcpInjectScript := fmt.Sprintf(`# 2. DHCP Option 6 (DNS) Injection to point directly to CubeX (Safe non-blocking clean)
+func (c *Client) buildBypassScript(cubexIP string) string {
+	dhcpInjectScript := fmt.Sprintf(`# 2. Switch dnsmasq upstream to CubeX & smoothly remove legacy CubeX Option 6 residue only
 for opt in $(uci -q get dhcp.lan.dhcp_option 2>/dev/null); do
-    case "$opt" in
-        6,*) uci -q del_list dhcp.lan.dhcp_option="$opt" ;;
-    esac
+    if [ "$opt" = "6,%[1]s" ]; then
+        uci -q del_list dhcp.lan.dhcp_option="$opt" 2>/dev/null || true
+    fi
 done
-uci add_list dhcp.lan.dhcp_option='6,%[1]s'
+uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+uci add_list dhcp.@dnsmasq[0].server='%[1]s'
+uci set dhcp.@dnsmasq[0].noresolv='1'
 uci commit dhcp
-/etc/init.d/dnsmasq reload >/dev/null 2>&1 || /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true`, cubexIP)
-	watchdogUpDHCP := `            for opt in $(uci -q get dhcp.lan.dhcp_option 2>/dev/null); do
-                case "$opt" in 6,*) uci -q del_list dhcp.lan.dhcp_option="$opt" ;; esac
-            done
-            uci add_list dhcp.lan.dhcp_option="6,${CUBEX_IP}"
-            uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 || /etc/init.d/dnsmasq reload </dev/null >/dev/null 2>&1 || true`, cubexIP)
+	watchdogUpDHCP := `            uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
             uci add_list dhcp.@dnsmasq[0].server="${CUBEX_IP}"
             uci set dhcp.@dnsmasq[0].noresolv='1'
             uci commit dhcp
-            /etc/init.d/dnsmasq reload >/dev/null 2>&1`
-	watchdogDownDHCP := `            for opt in $(uci -q get dhcp.lan.dhcp_option 2>/dev/null); do
-                case "$opt" in 6,*) uci -q del_list dhcp.lan.dhcp_option="$opt" ;; esac
-            done
-            uci add_list dhcp.lan.dhcp_option="6,${BACKUP_DNS}"
-            uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+            /etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 || /etc/init.d/dnsmasq reload </dev/null >/dev/null 2>&1 || true`
+	watchdogDownDHCP := `            uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
             uci add_list dhcp.@dnsmasq[0].server="${BACKUP_DNS}"
             uci set dhcp.@dnsmasq[0].noresolv='0'
             uci commit dhcp
-            /etc/init.d/dnsmasq reload >/dev/null 2>&1`
+            /etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 || /etc/init.d/dnsmasq reload </dev/null >/dev/null 2>&1 || true`
 
 	if c.cfg.PreserveHostDHCP {
 		dhcpInjectScript = "# 2. PreserveHostDHCP enabled: skip modifying dhcp.lan.dhcp_option / dnsmasq"
 		watchdogUpDHCP = "            # PreserveHostDHCP enabled: route-only restore"
 		watchdogDownDHCP = "            # PreserveHostDHCP enabled: route-only escape"
+	} else {
+		watchdogUpDHCP += "\n            set_local_dns_redirects 1"
+		watchdogDownDHCP += "\n            set_local_dns_redirects 0"
 	}
 
-	script := fmt.Sprintf(`
-set -e
-# 1. Fake-IP 198.18.0.0/15 Return Route via CubeX Gateway (Instant Kernel Route + UCI Boot Persist)
-ip route replace 198.18.0.0/15 via %[1]s 2>/dev/null || true
-if ip link show macvlan-shim >/dev/null 2>&1; then
-    ip link set macvlan-shim up 2>/dev/null || true
-    ip route replace %[1]s/32 dev macvlan-shim 2>/dev/null || true
+	tgApplyScript, tgWatchdogUp, tgWatchdogDown := buildOpenWrtTelegramRouteSnippets(cubexIP, c.cfg.ShouldRouteTelegramCIDRs())
+	// The installer watchdog has neither route-only mode nor the optional CIDR hooks.
+	keepInstallerWatchdog := !c.cfg.PreserveHostDHCP && !c.cfg.ShouldRouteTelegramCIDRs()
+
+	script := fmt.Sprintf(`set -e
+if ! command -v uci >/dev/null 2>&1; then
+    echo "CUBEX_ERR_NO_UCI: 目标系统缺少 uci 命令，可能不是标准 OpenWrt / iStoreOS / ImmortalWrt 固件（例如老毛子 Padavan 或原厂闭源系统）" >&2
+    exit 127
 fi
-
-# Persist to UCI network for boot survival (Avoid synchronous network reload to prevent bridge drop and SSH SIGTERM)
-uci -q delete network.cubex_fakeip || true
-uci set network.cubex_fakeip=route
-uci set network.cubex_fakeip.interface='lan'
-uci set network.cubex_fakeip.target='198.18.0.0'
-uci set network.cubex_fakeip.netmask='255.254.0.0'
-uci set network.cubex_fakeip.gateway='%[1]s'
-
-if ip link show macvlan-shim >/dev/null 2>&1; then
-    uci -q delete network.cubex_shim_route || true
-    uci set network.cubex_shim_route=route
-    uci set network.cubex_shim_route.interface='cubex_shim'
-    uci set network.cubex_shim_route.target='%[1]s'
-    uci set network.cubex_shim_route.netmask='255.255.255.255'
-fi
-uci commit network
-
+`+applyFakeIPRoute+`
+%[5]s
 # 1.1 Seamless 2026 Port Forwarding (Scoped to LAN IP/device; never exposed to WAN)
 LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
 LAN_DEV=$(uci -q get network.lan.device 2>/dev/null || uci -q get network.lan.ifname 2>/dev/null || echo br-lan)
@@ -682,48 +760,59 @@ ip rule del to %[1]s lookup main pref 100 2>/dev/null || true
 ip rule add to %[1]s lookup main pref 100 2>/dev/null || true
 ip rule del from %[1]s lookup main pref 100 2>/dev/null || true
 ip rule add from %[1]s lookup main pref 100 2>/dev/null || true
-
 if [ -f /etc/config/mwan3 ]; then
     uci -q delete mwan3.cubex_fakeip || true
     uci set mwan3.cubex_fakeip=rule
     uci set mwan3.cubex_fakeip.dest_ip='198.18.0.0/15'
     uci set mwan3.cubex_fakeip.proto='all'
     uci set mwan3.cubex_fakeip.use_policy='default'
-
     uci -q delete mwan3.cubex_gw || true
     uci set mwan3.cubex_gw=rule
     uci set mwan3.cubex_gw.dest_ip='%[1]s'
     uci set mwan3.cubex_gw.proto='all'
     uci set mwan3.cubex_gw.use_policy='default'
-
     uci commit mwan3 2>/dev/null || true
-    /usr/sbin/mwan3 restart >/dev/null 2>&1 || true
+    /usr/sbin/mwan3 restart </dev/null >/dev/null 2>&1 || true
 fi
-
 %[2]s
-
-# 3. Deploy Industrial 0-Second Failover Procd Watchdog in OpenWrt
+# The Docker installer also manages DNS redirect failover and custom panel ports.
+if [ "$route_iface" = cubex_shim ] && [ "%[8]t" = true ] &&
+   [ -x /usr/bin/cubex-watchdog.sh ] &&
+   grep -Fxq '# CubeX OpenWrt Docker (macvlan-shim)' /usr/bin/cubex-watchdog.sh &&
+   grep -Fxq 'CUBEX_IP="%[1]s"' /usr/bin/cubex-watchdog.sh &&
+   ! grep -Fq 'dhcp.lan.dhcp_option="6,' /usr/bin/cubex-watchdog.sh; then
+    /etc/init.d/cubex-watchdog enable </dev/null >/dev/null 2>&1
+    /etc/init.d/cubex-watchdog restart </dev/null >/dev/null 2>&1
+    exit 0
+fi
 cat << 'EOF' > /usr/bin/cubex-watchdog.sh
 #!/bin/sh
-CUBEX_IP="%[1]s"
+`+openWrtFakeIPRoute+`
 BACKUP_DNS="223.5.5.5"
 SENTINEL_DOMAIN="health.cubex.local"
 SENTINEL_IP="127.0.20.26"
-
+set_local_dns_redirects() {
+    [ "$route_iface" = cubex_shim ] || return 0
+    for proto in udp tcp; do
+        section="firewall.cubex_dns_redir_$proto"
+        [ "$(uci -q get "$section.dest_ip")" = "$CUBEX_IP" ] || continue
+        uci set "$section.enabled=$1"
+    done
+    uci commit firewall
+    /etc/init.d/firewall reload </dev/null >/dev/null 2>&1
+}
 probe_dataplane() {
-    # 1. End-to-end HTTP data-plane check (never short-circuit on raw TCP 2026)
     if ! wget -q -T 2 -O - "http://${CUBEX_IP}:2026/api/v1/health/dataplane" 2>/dev/null | grep -q '"healthy":true'; then
         return 1
     fi
-    # 2. Synthetic DNS sentinel proof when nslookup is available
     if command -v nslookup >/dev/null 2>&1; then
-        if ! nslookup "${SENTINEL_DOMAIN}" "${CUBEX_IP}" 2>/dev/null | grep -q "${SENTINEL_IP}"; then
+        if ! nslookup -type=A "${SENTINEL_DOMAIN}" "${CUBEX_IP}" 2>/dev/null | grep -q "${SENTINEL_IP}" &&
+           ! nslookup "${SENTINEL_DOMAIN}" "${CUBEX_IP}" 2>/dev/null | grep -q "${SENTINEL_IP}"; then
             return 1
         fi
     fi
     return 0
 }
-
 is_down=0
 fail_streak=0
 ok_streak=0
@@ -733,7 +822,15 @@ while true; do
         ok_streak=$((ok_streak + 1))
         if [ "$is_down" -eq 1 ] && [ "$ok_streak" -ge 3 ]; then
             logger -t cubex-watchdog "🛡️ CubeX dataplane & DNS sentinel revived! Restoring Fake-IP route to ${CUBEX_IP}"
-            ip route replace 198.18.0.0/15 via "${CUBEX_IP}" 2>/dev/null || true
+            if [ "$route_iface" = cubex_shim ]; then
+                if ! ip route replace 198.18.0.0/15 via "$CUBEX_IP" dev macvlan-shim; then
+                    sleep 2
+                    continue
+                fi
+            else
+                ip route replace 198.18.0.0/15 via "$CUBEX_IP" 2>/dev/null || true
+            fi
+%[6]s
 %[3]s
             is_down=0
         fi
@@ -743,6 +840,7 @@ while true; do
         if [ "$is_down" -eq 0 ] && [ "$fail_streak" -ge 2 ]; then
             logger -t cubex-watchdog "🚨 CubeX dataplane/DNS sentinel DOWN! Fail-Open escape: cutting return route"
             ip route replace blackhole 198.18.0.0/15 2>/dev/null || true
+%[7]s
 %[4]s
             is_down=1
         fi
@@ -751,14 +849,11 @@ while true; do
 done
 EOF
 chmod +x /usr/bin/cubex-watchdog.sh
-
-# Install standard procd service for 0-second watchdog
 cat << 'EOF' > /etc/init.d/cubex-watchdog
 #!/bin/sh /etc/rc.common
 START=95
 STOP=10
 USE_PROCD=1
-
 start_service() {
     procd_open_instance
     procd_set_param command /usr/bin/cubex-watchdog.sh
@@ -769,36 +864,45 @@ start_service() {
 }
 EOF
 chmod +x /etc/init.d/cubex-watchdog
-/etc/init.d/cubex-watchdog enable >/dev/null 2>&1 || true
-/etc/init.d/cubex-watchdog restart >/dev/null 2>&1 || true
-`, cubexIP, dhcpInjectScript, watchdogUpDHCP, watchdogDownDHCP)
+/etc/init.d/cubex-watchdog enable </dev/null >/dev/null 2>&1 || true
+/etc/init.d/cubex-watchdog restart </dev/null >/dev/null 2>&1 || true
+`, cubexIP, dhcpInjectScript, watchdogUpDHCP, watchdogDownDHCP, tgApplyScript, tgWatchdogUp, tgWatchdogDown, keepInstallerWatchdog)
+	return script
+}
 
+func (c *Client) applyBypassScript(cubexIP, script string) ([]string, error) {
 	out, err := c.runSSHCommand(script)
 	if err != nil {
+		lowOut := strings.TrimSpace(out)
+		if strings.Contains(lowOut, "CUBEX_ERR_NO_UCI") {
+			return nil, fmt.Errorf("目标系统缺少 uci 命令，非标准 OpenWrt / iStoreOS / ImmortalWrt 固件（如老毛子 Padavan / 原厂定制固件），已终止自动下发以防断网")
+		}
+		if strings.Contains(err.Error(), "EOF") && lowOut == "" {
+			return nil, fmt.Errorf("OpenWrt SSH 远程执行异常中断（EOF，无输出）：请检查路由器 Dropbear 日志（logread）、确认 sh -s 可正常执行及 SSH 认证权限，或改用纯旁路模式在主路由手动添加 198.18.0.0/15 静态回指路由指向 CubeX IP")
+		}
 		return nil, fmt.Errorf("ApplyBypass failed on OpenWrt: %w (%s)", err, out)
 	}
 
 	if c.cfg.PreserveHostDHCP {
 		return []string{
-			fmt.Sprintf("✓ [OpenWrt] 已在 UCI network 写入 Fake-IP 回指路由: 198.18.0.0/15 via %s (dev lan)", cubexIP),
+			fmt.Sprintf("✓ [OpenWrt] 已在 UCI network 写入 Fake-IP 回指路由: 198.18.0.0/15 via %s", cubexIP),
 			"✓ [OpenWrt] 已启用「跳过主路由 DHCP 修改」：保留主路由原生 Option 6 与 dnsmasq 设置",
 			fmt.Sprintf("✓ [OpenWrt] 已植入仅回指逃生看门狗 (/usr/bin/cubex-watchdog.sh -> %s)", cubexIP),
 		}, nil
 	}
 	logs := []string{
-		fmt.Sprintf("✓ [OpenWrt] 已在 UCI network 写入 Fake-IP 回指路由: 198.18.0.0/15 via %s (dev lan)", cubexIP),
-		fmt.Sprintf("✓ [OpenWrt] 已在 UCI dhcp 注入 DHCP Option 6: 全局 DNS 引导至 %s", cubexIP),
-		"✓ [OpenWrt] 重载 network 与 dnsmasq 守护进程，客户端无感平滑切换",
-		fmt.Sprintf("✓ [OpenWrt] 已植入毫秒级逃生看门狗 (/usr/bin/cubex-watchdog.sh ➔ %s 宕机自动回退 223.5.5.5)", cubexIP),
+		fmt.Sprintf("✓ [OpenWrt] 已在 UCI network 写入 Fake-IP 回指路由: 198.18.0.0/15 via %s", cubexIP),
+		fmt.Sprintf("✓ [OpenWrt] 已切换 dnsmasq 上游转发至 %s（并平滑清理旧版 CubeX Option 6 残留，保留用户自定义 DHCP Option）", cubexIP),
+		"✓ [OpenWrt] 重启 dnsmasq 清空缓存，客户端无需续租即可平滑生效",
+		fmt.Sprintf("✓ [OpenWrt] 已植入毫秒级逃生看门狗 (/usr/bin/cubex-watchdog.sh ➔ %s 宕机仅切 dnsmasq 回退 223.5.5.5)", cubexIP),
 	}
 	return logs, nil
 }
 
 // ApplyFirewall configures kernel forwarding, disables asymmetric rp_filter, and unlocks firewall4 (nftables) / firewall3 (iptables).
 func (c *Client) ApplyFirewall() ([]string, error) {
-	script := `
-set -e
-# 1. Kernel Forwarding & Asymmetric Route Bypass Protection
+	tgFwSnippet := buildOpenWrtTelegramFirewallSnippet(c.cfg.ShouldRouteTelegramCIDRs())
+	script := `set -e
 sysctl -w net.ipv4.ip_forward=1
 sysctl -w net.ipv4.conf.all.rp_filter=0
 sysctl -w net.ipv4.conf.default.rp_filter=0
@@ -808,8 +912,6 @@ LAN_DEV=${LAN_DEV%% *}
 if [ -d /proc/sys/net/ipv4/conf/br-lan ]; then
     sysctl -w net.ipv4.conf.br-lan.rp_filter=0
 fi
-
-# 2. OpenWrt Zone Forwarding (locate exact LAN zone by name='lan', NEVER blind @zone[0])
 _CBX_ZIDX=0
 while uci -q get "firewall.@zone[${_CBX_ZIDX}]" >/dev/null 2>&1; do
     if [ "$(uci -q get "firewall.@zone[${_CBX_ZIDX}].name" 2>/dev/null || true)" = "lan" ]; then
@@ -819,10 +921,7 @@ while uci -q get "firewall.@zone[${_CBX_ZIDX}]" >/dev/null 2>&1; do
     fi
     _CBX_ZIDX=$((_CBX_ZIDX + 1))
 done
-
-# 3. Universal Firewall Forwarding (Natively compatible with fw4 nftables & fw3 iptables)
 rm -f /etc/nftables.d/10-cubex-bypass.nft 2>/dev/null || true
-
 rm -f /etc/nftables.d/10-cubex-offload-exempt.nft 2>/dev/null || true
 [ -z "$LAN_DEV" ] && LAN_DEV="br-lan"
 # Flow Offloading exemption before fw4 flow add @ft; scoped to LAN interfaces and persists across firewall reload
@@ -850,7 +949,6 @@ uci set firewall.cubex_bypass.proto='all'
 uci set firewall.cubex_bypass.target='ACCEPT'
 if [ "$IS_FW4" = "1" ]; then
     uci set firewall.cubex_bypass.no_flow_offload='1'
-    # Symmetric LAN->LAN hairpin MASQUERADE for 198.18.0.0/15 so asymmetric TCP ACK/ClientHello is never dropped as INVALID
     uci -q delete firewall.cubex_fakeip_hairpin || true
     uci set firewall.cubex_fakeip_hairpin=nat
     uci set firewall.cubex_fakeip_hairpin.name='CubeX-FakeIP-Hairpin'
@@ -862,39 +960,30 @@ else
     uci -q delete firewall.cubex_fakeip_hairpin || true
 fi
 uci commit firewall
-
-# Suppress ICMP Redirects on LAN so clients do not cache broken asymmetric paths
+__CUBEX_TG_FW__
 sysctl -w net.ipv4.conf.all.send_redirects=0 2>/dev/null || true
 sysctl -w net.ipv4.conf.default.send_redirects=0 2>/dev/null || true
-
-# Immediate runtime kernel iptables rules (top-level FORWARD 1 + POSTROUTING 1 hairpin MASQUERADE for fw3/Xiaomi AX9000)
 iptables -C FORWARD -d 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -d 198.18.0.0/15 -j ACCEPT 2>/dev/null || true
 iptables -C FORWARD -s 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -s 198.18.0.0/15 -j ACCEPT 2>/dev/null || true
 if [ "$IS_FW4" != "1" ]; then
     iptables -t nat -C POSTROUTING -d 198.18.0.0/15 -j MASQUERADE 2>/dev/null || iptables -t nat -I POSTROUTING 1 -d 198.18.0.0/15 -j MASQUERADE 2>/dev/null || true
 fi
-
-# 🛡️ 师父防雷补丁 3: mwan3 流量打标豁免 (nftables mwan3_hook & iptables mangle PREROUTING)
 nft insert rule inet fw4 mwan3_hook ip daddr 198.18.0.0/15 counter accept comment \"cubex_exempt\" 2>/dev/null || true
 nft insert rule inet fw4 mwan3_hook ip saddr 198.18.0.0/15 counter accept comment \"cubex_exempt\" 2>/dev/null || true
 iptables -t mangle -C PREROUTING -d 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -t mangle -I PREROUTING 1 -d 198.18.0.0/15 -j ACCEPT 2>/dev/null || true
 iptables -t mangle -C PREROUTING -s 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -t mangle -I PREROUTING 1 -s 198.18.0.0/15 -j ACCEPT 2>/dev/null || true
-
-# Legacy fw3 /etc/firewall.user persistence (idempotent, covers top-level FORWARD + POSTROUTING hairpin MASQUERADE)
 if [ "$IS_FW4" != "1" ] && [ -f /etc/firewall.user ]; then
     grep -q "FORWARD 1 -d 198.18.0.0/15 -j ACCEPT" /etc/firewall.user 2>/dev/null || echo "iptables -C FORWARD -d 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -d 198.18.0.0/15 -j ACCEPT" >> /etc/firewall.user
     grep -q "FORWARD 1 -s 198.18.0.0/15 -j ACCEPT" /etc/firewall.user 2>/dev/null || echo "iptables -C FORWARD -s 198.18.0.0/15 -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -s 198.18.0.0/15 -j ACCEPT" >> /etc/firewall.user
     grep -q "POSTROUTING 1 -d 198.18.0.0/15 -j MASQUERADE" /etc/firewall.user 2>/dev/null || echo "iptables -t nat -C POSTROUTING -d 198.18.0.0/15 -j MASQUERADE 2>/dev/null || iptables -t nat -I POSTROUTING 1 -d 198.18.0.0/15 -j MASQUERADE" >> /etc/firewall.user
 fi
-
-# Runtime iptables and UCI commit already active immediately (avoid firewall reload mid-request)
-
 if command -v fw4 >/dev/null 2>&1 || [ -f /etc/init.d/firewall ] && grep -q "fw4" /etc/init.d/firewall; then
     echo "FW_MODE:firewall4"
 else
     echo "FW_MODE:firewall3"
 fi
 `
+	script = strings.Replace(script, "__CUBEX_TG_FW__", tgFwSnippet, 1)
 	out, err := c.runSSHCommand(script)
 	if err != nil {
 		return nil, fmt.Errorf("ApplyFirewall failed on OpenWrt: %w (%s)", err, out)
@@ -931,7 +1020,7 @@ if uci -q get dhcp.lan >/dev/null 2>&1; then
     uci set dhcp.lan.ra_dns='0'
     uci commit dhcp
     if [ -x /etc/init.d/odhcpd ]; then
-        /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+        /etc/init.d/odhcpd restart </dev/null >/dev/null 2>&1 || true
     fi
 fi
 
@@ -974,7 +1063,7 @@ if command -v fw4 >/dev/null 2>&1 || ([ -f /etc/init.d/firewall ] && grep -q "fw
             echo "}"
         fi
     } > /etc/nftables.d/20-cubex-dns-intercept.nft
-    /etc/init.d/firewall reload >/dev/null 2>&1 || true
+    /etc/init.d/firewall reload </dev/null >/dev/null 2>&1 || true
 fi
 `
 }
@@ -1008,11 +1097,11 @@ func (c *Client) RemoveBypass(backupDNS string) ([]string, error) {
 		restoreDNS = fmt.Sprintf("uci add_list dhcp.lan.dhcp_option='6,%s'", trimmed)
 	}
 
-	dhcpRestoreBlock := fmt.Sprintf(`# 4. Restore DHCP Option 6, dnsmasq upstream (preserving user's custom upstream servers), and odhcpd DNS
+	dhcpRestoreBlock := fmt.Sprintf(`# 4. Restore dnsmasq upstream (preserving user's custom upstream servers), clean exact legacy CubeX Option 6 residue, and restore odhcpd DNS
 for opt in $(uci -q get dhcp.lan.dhcp_option 2>/dev/null); do
-    case "$opt" in
-        6,*) uci -q del_list dhcp.lan.dhcp_option="$opt" ;;
-    esac
+    if [ -n "$OLD_CUBEX_IP" ] && [ "$opt" = "6,${OLD_CUBEX_IP}" ]; then
+        uci -q del_list dhcp.lan.dhcp_option="$opt" 2>/dev/null || true
+    fi
 done
 %s
 EXISTING_SERVERS=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)
@@ -1030,8 +1119,8 @@ fi
 uci -q delete dhcp.lan.ra_dns || true
 uci -q delete dhcp.lan.dns_service || true
 uci commit dhcp 2>/dev/null || true
-/etc/init.d/dnsmasq reload >/dev/null 2>&1 || /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
-/etc/init.d/odhcpd restart >/dev/null 2>&1 || true`, restoreDNS)
+/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 || /etc/init.d/dnsmasq reload </dev/null >/dev/null 2>&1 || true
+/etc/init.d/odhcpd restart </dev/null >/dev/null 2>&1 || true`, restoreDNS)
 	if c.cfg.PreserveHostDHCP {
 		dhcpRestoreBlock = `# 4. PreserveHostDHCP enabled: only remove exact CubeX IP entries if present, never overwrite user's DHCP Option 6 or dnsmasq
 if [ -n "$OLD_CUBEX_IP" ]; then
@@ -1042,20 +1131,16 @@ if [ -n "$OLD_CUBEX_IP" ]; then
     done
     uci -q del_list dhcp.@dnsmasq[0].server="$OLD_CUBEX_IP" 2>/dev/null || true
     uci commit dhcp 2>/dev/null || true
-    /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+    /etc/init.d/dnsmasq reload </dev/null >/dev/null 2>&1 || true
 fi`
 	}
 
-	script := fmt.Sprintf(`
-set -e
-# 1. Stop & remove procd watchdog
+	script := fmt.Sprintf(`set -e
 if [ -x /etc/init.d/cubex-watchdog ]; then
-    /etc/init.d/cubex-watchdog stop >/dev/null 2>&1 || true
-    /etc/init.d/cubex-watchdog disable >/dev/null 2>&1 || true
+    /etc/init.d/cubex-watchdog stop </dev/null >/dev/null 2>&1 || true
+    /etc/init.d/cubex-watchdog disable </dev/null >/dev/null 2>&1 || true
 fi
 rm -f /etc/init.d/cubex-watchdog /usr/bin/cubex-watchdog.sh
-
-# 2. Clean kernel route, ip rules, iptables & nftables overrides
 OLD_CUBEX_IP=$(uci -q get network.cubex_fakeip.gateway 2>/dev/null || uci -q get firewall.cubex_dnat.dest_ip 2>/dev/null || true)
 OLD_LAN_IP=$(uci -q get firewall.cubex_dnat.src_dip 2>/dev/null || true)
 LAN_DEV=$(uci -q get network.lan.device 2>/dev/null || uci -q get network.lan.ifname 2>/dev/null || echo br-lan)
@@ -1090,7 +1175,7 @@ fi
 rm -f /etc/nftables.d/10-cubex-offload-exempt.nft /etc/nftables.d/20-cubex-dns-intercept.nft /usr/share/nftables.d/chain-pre/forward/10-cubex-offload-exempt.nft 2>/dev/null || true
 if command -v nft >/dev/null 2>&1; then
     for chain in forward mwan3_hook; do
-        nft -a list chain inet fw4 "$chain" 2>/dev/null | grep -E "198\.18\.0\.0/15|cubex_exempt" | sed -n 's/.*# handle \([0-9][0-9]*\).*/\1/p' | while read -r h; do
+        nft -a list chain inet fw4 "$chain" 2>/dev/null | grep -E "198\.18\.0\.0/15|cubex_exempt|cubex_tg_exempt" | sed -n 's/.*# handle \([0-9][0-9]*\).*/\1/p' | while read -r h; do
             nft delete rule inet fw4 "$chain" handle "$h" 2>/dev/null || true
         done
     done
@@ -1098,34 +1183,45 @@ if command -v nft >/dev/null 2>&1; then
     nft delete chain inet fw4 cubex_dns_fix 2>/dev/null || true
     nft delete chain inet fw4 cubex_dns_hairpin 2>/dev/null || true
 fi
+rm -f /etc/nftables.d/15-cubex-tg-exempt.nft 2>/dev/null || true
 if command -v conntrack >/dev/null 2>&1; then
     for cidr in 198.18.0.0/15 198.18.0.0/16 198.19.0.0/16; do
         conntrack -D -d "$cidr" >/dev/null 2>&1 || true
         conntrack -D -s "$cidr" >/dev/null 2>&1 || true
     done
 fi
-
-# 3. Clean UCI network, firewall, mwan3 entries
 uci -q delete network.cubex_fakeip || true
 uci -q delete network.cubex_shim_route || true
+for _i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    uci -q delete "network.cubex_tg_${_i}" || true
+    uci -q delete "mwan3.cubex_tg_${_i}" || true
+done
+for _tg_cidr in %[2]s; do
+    ip route del "${_tg_cidr}" 2>/dev/null || true
+    ip rule del to "${_tg_cidr}" lookup main pref 100 2>/dev/null || true
+    iptables -D FORWARD -d "${_tg_cidr}" -j ACCEPT 2>/dev/null || true
+    iptables -t nat -D POSTROUTING -d "${_tg_cidr}" -j MASQUERADE 2>/dev/null || true
+    iptables -t mangle -D PREROUTING -d "${_tg_cidr}" -j ACCEPT 2>/dev/null || true
+done
 uci commit network 2>/dev/null || true
-
 uci -q delete firewall.cubex_dnat || true
 uci -q delete firewall.cubex_hairpin || true
 uci -q delete firewall.cubex_fakeip_hairpin || true
 uci -q delete firewall.cubex_bypass || true
+uci -q delete firewall.cubex_dns_hairpin_udp || true
+uci -q delete firewall.cubex_dns_hairpin_tcp || true
+uci -q delete firewall.cubex_tg_bypass || true
+uci -q delete firewall.cubex_tg_hairpin || true
 uci commit firewall 2>/dev/null || true
-
 if [ -f /etc/config/mwan3 ]; then
     uci -q delete mwan3.cubex_fakeip || true
     uci -q delete mwan3.cubex_gw || true
     uci commit mwan3 2>/dev/null || true
-    /usr/sbin/mwan3 restart >/dev/null 2>&1 || true
+    /usr/sbin/mwan3 restart </dev/null >/dev/null 2>&1 || true
 fi
-
-%s
-/etc/init.d/firewall reload >/dev/null 2>&1 || true
-`, dhcpRestoreBlock)
+%[1]s
+/etc/init.d/firewall reload </dev/null >/dev/null 2>&1 || true
+`, dhcpRestoreBlock, strings.Join(schema.TelegramOfficialIPv4CIDRs, " "))
 
 	out, err := c.runSSHCommand(script)
 	if err != nil {
@@ -1140,8 +1236,8 @@ fi
 	}
 	return []string{
 		"✓ [OpenWrt] 已停止并卸载 cubex-watchdog 守护脚本与 procd 服务",
-		"✓ [OpenWrt] 已清理 UCI network/firewall/mwan3 全部 CubeX 策略与 nftables 豁免文件",
-		"✓ [OpenWrt] 已移除内核 198.18.0.0/15 路由与 DHCP Option 6 劫持并重载 dnsmasq，无任何残留",
+		"✓ [OpenWrt] 已清理 UCI network/firewall/mwan3 全部 CubeX 策略（含 cubex_dns_hairpin）与 nftables 豁免文件",
+		"✓ [OpenWrt] 已移除内核 198.18.0.0/15 路由、恢复 dnsmasq 上游并清理旧版 CubeX Option 6 残留，无任何残留",
 	}, nil
 }
 
@@ -1208,4 +1304,128 @@ func (c *Client) FetchLANClients(maxLimit int) ([]LANClient, error) {
 		clients = append(clients, c)
 	}
 	return clients, nil
+}
+
+func buildOpenWrtTelegramRouteSnippets(cubexIP string, enabled bool) (applyScript, watchdogUp, watchdogDown string) {
+	if !enabled {
+		applyScript = fmt.Sprintf(`# Telegram CIDR static return routes disabled: clean previous cubex_tg_* entries if present
+for _i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    uci -q delete "network.cubex_tg_${_i}" || true
+    uci -q delete "mwan3.cubex_tg_${_i}" || true
+done
+for _tg_cidr in %s; do
+    ip route del "${_tg_cidr}" 2>/dev/null || true
+    ip rule del to "${_tg_cidr}" lookup main pref 100 2>/dev/null || true
+done
+uci commit network 2>/dev/null || true
+[ -f /etc/config/mwan3 ] && uci commit mwan3 2>/dev/null || true`, strings.Join(schema.TelegramOfficialIPv4CIDRs, " "))
+		return applyScript, "            # RouteTelegramCIDRs disabled", "            # RouteTelegramCIDRs disabled"
+	}
+	var b strings.Builder
+	b.WriteString("tg_dev=\nif [ \"$route_iface\" = cubex_shim ]; then tg_dev='dev macvlan-shim'; fi\n")
+	b.WriteString("# 1.3 Telegram Official Direct-IP CIDR Static Routes (cubex_tg_*)\n")
+	for idx, cidr := range schema.TelegramOfficialIPv4CIDRs {
+		ip, ipNet, err := net.ParseCIDR(cidr)
+		if err != nil || ip == nil || ip.To4() == nil || ipNet == nil {
+			continue
+		}
+		maskStr := net.IP(ipNet.Mask).To4().String()
+		dstIP := ipNet.IP.To4().String()
+		fmt.Fprintf(&b, "ip route replace %s via %s $tg_dev 2>/dev/null || true\n", cidr, cubexIP)
+		fmt.Fprintf(&b, "ip rule del to %s lookup main pref 100 2>/dev/null || true\n", cidr)
+		fmt.Fprintf(&b, "ip rule add to %s lookup main pref 100 2>/dev/null || true\n", cidr)
+		fmt.Fprintf(&b, "uci -q delete network.cubex_tg_%d || true\n", idx)
+		fmt.Fprintf(&b, "uci set network.cubex_tg_%d=route\n", idx)
+		fmt.Fprintf(&b, "uci set network.cubex_tg_%d.interface=\"$route_iface\"\n", idx)
+		fmt.Fprintf(&b, "uci set network.cubex_tg_%d.target='%s'\n", idx, dstIP)
+		fmt.Fprintf(&b, "uci set network.cubex_tg_%d.netmask='%s'\n", idx, maskStr)
+		fmt.Fprintf(&b, "uci set network.cubex_tg_%d.gateway='%s'\n", idx, cubexIP)
+	}
+	b.WriteString("uci commit network 2>/dev/null || true\n")
+	b.WriteString("if [ -f /etc/config/mwan3 ]; then\n")
+	for idx, cidr := range schema.TelegramOfficialIPv4CIDRs {
+		fmt.Fprintf(&b, "    uci -q delete mwan3.cubex_tg_%d || true\n", idx)
+		fmt.Fprintf(&b, "    uci set mwan3.cubex_tg_%d=rule\n", idx)
+		fmt.Fprintf(&b, "    uci set mwan3.cubex_tg_%d.dest_ip='%s'\n", idx, cidr)
+		fmt.Fprintf(&b, "    uci set mwan3.cubex_tg_%d.proto='all'\n", idx)
+		fmt.Fprintf(&b, "    uci set mwan3.cubex_tg_%d.use_policy='default'\n", idx)
+	}
+	b.WriteString("    uci commit mwan3 2>/dev/null || true\n")
+	b.WriteString("fi")
+	cidrList := strings.Join(schema.TelegramOfficialIPv4CIDRs, " ")
+	watchdogUp = fmt.Sprintf(`            for _tg_cidr in %s; do
+                if [ "$route_iface" = cubex_shim ]; then
+                    ip route replace "${_tg_cidr}" via "${CUBEX_IP}" dev macvlan-shim 2>/dev/null || true
+                else
+                    ip route replace "${_tg_cidr}" via "${CUBEX_IP}" 2>/dev/null || true
+                fi
+            done`, cidrList)
+	watchdogDown = fmt.Sprintf(`            for _tg_cidr in %s; do
+                ip route del "${_tg_cidr}" 2>/dev/null || true
+            done`, cidrList)
+	return b.String(), watchdogUp, watchdogDown
+}
+
+func buildOpenWrtTelegramFirewallSnippet(enabled bool) string {
+	cidrList := strings.Join(schema.TelegramOfficialIPv4CIDRs, " ")
+	if !enabled {
+		return fmt.Sprintf(`# Telegram fw4/fw3 rules disabled: clean cubex_tg_* entries precisely
+uci -q delete firewall.cubex_tg_bypass || true
+uci -q delete firewall.cubex_tg_hairpin || true
+uci commit firewall 2>/dev/null || true
+rm -f /etc/nftables.d/15-cubex-tg-exempt.nft 2>/dev/null || true
+if command -v nft >/dev/null 2>&1; then
+    for chain in forward mwan3_hook; do
+        nft -a list chain inet fw4 "$chain" 2>/dev/null | grep -F "cubex_tg_exempt" | sed -n 's/.*# handle \([0-9][0-9]*\).*/\1/p' | while read -r h; do
+            nft delete rule inet fw4 "$chain" handle "$h" 2>/dev/null || true
+        done
+    done
+fi
+for _tg_cidr in %s; do
+    iptables -D FORWARD -d "${_tg_cidr}" -j ACCEPT 2>/dev/null || true
+    iptables -t nat -D POSTROUTING -d "${_tg_cidr}" -j MASQUERADE 2>/dev/null || true
+    iptables -t mangle -D PREROUTING -d "${_tg_cidr}" -j ACCEPT 2>/dev/null || true
+done`, cidrList)
+	}
+	var b strings.Builder
+	b.WriteString("# Telegram Official CIDRs fw4/fw3 Forwarding & Flow Offload Exemption (cubex_tg_*)\n")
+	b.WriteString("uci -q delete firewall.cubex_tg_bypass || true\n")
+	b.WriteString("uci set firewall.cubex_tg_bypass=rule\n")
+	b.WriteString("uci set firewall.cubex_tg_bypass.name='CubeX-TG-Bypass-Forward'\n")
+	b.WriteString("uci set firewall.cubex_tg_bypass.src='lan'\n")
+	b.WriteString("uci set firewall.cubex_tg_bypass.dest='*'\n")
+	for _, cidr := range schema.TelegramOfficialIPv4CIDRs {
+		fmt.Fprintf(&b, "uci add_list firewall.cubex_tg_bypass.dest_ip='%s'\n", cidr)
+	}
+	b.WriteString("uci set firewall.cubex_tg_bypass.proto='all'\n")
+	b.WriteString("uci set firewall.cubex_tg_bypass.target='ACCEPT'\n")
+	b.WriteString("if [ \"$IS_FW4\" = \"1\" ]; then\n")
+	b.WriteString("    uci set firewall.cubex_tg_bypass.no_flow_offload='1'\n")
+	b.WriteString("    uci -q delete firewall.cubex_tg_hairpin || true\n")
+	b.WriteString("    uci set firewall.cubex_tg_hairpin=nat\n")
+	b.WriteString("    uci set firewall.cubex_tg_hairpin.name='CubeX-TG-Hairpin'\n")
+	b.WriteString("    uci set firewall.cubex_tg_hairpin.src='lan'\n")
+	for _, cidr := range schema.TelegramOfficialIPv4CIDRs {
+		fmt.Fprintf(&b, "    uci add_list firewall.cubex_tg_hairpin.dest_ip='%s'\n", cidr)
+	}
+	b.WriteString("    uci set firewall.cubex_tg_hairpin.proto='all'\n")
+	b.WriteString("    uci set firewall.cubex_tg_hairpin.target='MASQUERADE'\n")
+	b.WriteString("else\n")
+	b.WriteString("    uci -q delete firewall.cubex_tg_hairpin || true\n")
+	b.WriteString("fi\n")
+	b.WriteString("uci commit firewall\n")
+	fmt.Fprintf(&b, `if [ "$IS_FW4" = "1" ] && command -v nft >/dev/null 2>&1; then
+    for _tg_cidr in %s; do
+        nft insert rule inet fw4 forward iifname "$LAN_DEV" ip daddr "${_tg_cidr}" counter accept comment \"cubex_tg_exempt\" 2>/dev/null || true
+        nft insert rule inet fw4 mwan3_hook ip daddr "${_tg_cidr}" counter accept comment \"cubex_tg_exempt\" 2>/dev/null || true
+    done
+fi
+for _tg_cidr in %s; do
+    iptables -C FORWARD -d "${_tg_cidr}" -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -d "${_tg_cidr}" -j ACCEPT 2>/dev/null || true
+    iptables -t mangle -C PREROUTING -d "${_tg_cidr}" -j ACCEPT 2>/dev/null || iptables -t mangle -I PREROUTING 1 -d "${_tg_cidr}" -j ACCEPT 2>/dev/null || true
+    if [ "$IS_FW4" != "1" ]; then
+        iptables -t nat -C POSTROUTING -d "${_tg_cidr}" -j MASQUERADE 2>/dev/null || iptables -t nat -I POSTROUTING 1 -d "${_tg_cidr}" -j MASQUERADE 2>/dev/null || true
+    fi
+done`, cidrList, cidrList)
+	return b.String()
 }

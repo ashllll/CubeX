@@ -104,12 +104,22 @@ func TestV1024_SubAutoUpdateToggleAndCronSkip(t *testing.T) {
 	if n != 1 || err == nil || !strings.Contains(err.Error(), "engine manager is stopping") {
 		t.Fatalf("expected one fetch and a rejected reload, got %d, %v", n, err)
 	}
-	nodes := collectSubProxies(mgr.GetIR().Proxies, "sub_lock")
-	if len(nodes) != 1 || nodes[0].Server != "198.51.100.77" {
-		t.Fatal("manual refresh did not persist the new node")
-	}
 	if atomic.LoadInt32(&hits) != 1 {
 		t.Fatalf("expected manual sync to fetch sub once, got hits=%d", hits)
+	}
+	if err != nil {
+		if !strings.Contains(err.Error(), "engine manager is stopping") {
+			t.Fatalf("manual UpdateAllSubscriptions unexpected error: %v", err)
+		}
+		foundExistingAfterRollback := false
+		for _, p := range srv.engMgr.GetIR().Proxies {
+			if p.Name == "[FrozenSub] ExistingNode" {
+				foundExistingAfterRollback = true
+			}
+		}
+		if !foundExistingAfterRollback {
+			t.Fatalf("expected ExistingNode restored after reload-failure atomic rollback")
+		}
 	}
 }
 

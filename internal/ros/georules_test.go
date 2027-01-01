@@ -106,7 +106,9 @@ func TestAllGeoRuleDefs_UpstreamURLsAndVerifiedSet(t *testing.T) {
 
 func TestDownloadFileContext_CubexPathAndSmallRuleSets(t *testing.T) {
 	mrs54 := bytes.Repeat([]byte{0x4d}, 54)
+	copy(mrs54, []byte{0x28, 0xb5, 0x2f, 0xfd})
 	srs68 := bytes.Repeat([]byte{0x53}, 68)
+	copy(srs68, []byte("SRS\x03"))
 	tiny10 := bytes.Repeat([]byte{0x01}, 10)
 	htmlErr := []byte("<!doctype html><html><body>not found</body></html>0123456789")
 

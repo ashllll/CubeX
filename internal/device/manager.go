@@ -38,27 +38,31 @@ type HostRouterDevice struct {
 
 // DevicePolicy defines the routing strategy for a device.
 type DevicePolicy struct {
-	Mode      string `json:"mode"`              // "rule" | "bypass" | "node" | "media"
-	BoundNode string `json:"bound_node"`        // specific node or proxy group
-	LastIP    string `json:"last_ip,omitempty"` // last observed LAN IPv4 for MAC-keyed offline recovery
+	Mode          string `json:"mode"`                     // "rule" | "bypass" | "node" | "media"
+	BoundNode     string `json:"bound_node"`               // specific node or proxy group
+	LastIP        string `json:"last_ip,omitempty"`        // last observed LAN IPv4 for MAC-keyed offline recovery
+	SceneTag      string `json:"scene_tag,omitempty"`      // "proxy" | "gaming" | "nas" | "nas_media" | "office"
+	BypassAdblock bool   `json:"bypass_adblock,omitempty"` // true: emit DIRECT rule ahead of all adblock rules
 }
 
 // Device represents an identified LAN endpoint.
 type Device struct {
-	IP          string `json:"ip"`
-	MAC         string `json:"mac"`
-	HostName    string `json:"hostname"`
-	Name        string `json:"name"` // User custom alias or fallback
-	IsCustom    bool   `json:"is_custom"`
-	Interface   string `json:"interface"`
-	SubnetLabel string `json:"subnet_label,omitempty"` // Cross-VLAN / interface segment badge
-	Source      string `json:"source"`
-	Online      bool   `json:"online"`
-	LastSeen    int64  `json:"last_seen"`
-	Mode        string `json:"mode"`       // "proxy" (走旁路加速) | "media" (🎬 影音NAS专属) | "direct" (主路由直连) | "rule" | "bypass" | "node"
-	IsProxied   bool   `json:"is_proxied"` // true: in cubex-clients or proxy active; false: direct
-	IsMedia     bool   `json:"is_media"`   // true: 🎬 影音/NAS专属模式 (海报刮削加速 + PT物理直通)
-	BoundNode   string `json:"bound_node"` // specific node or proxy group when mode == "node"
+	IP            string `json:"ip"`
+	MAC           string `json:"mac"`
+	HostName      string `json:"hostname"`
+	Name          string `json:"name"` // User custom alias or fallback
+	IsCustom      bool   `json:"is_custom"`
+	Interface     string `json:"interface"`
+	SubnetLabel   string `json:"subnet_label,omitempty"` // Cross-VLAN / interface segment badge
+	Source        string `json:"source"`
+	Online        bool   `json:"online"`
+	LastSeen      int64  `json:"last_seen"`
+	Mode          string `json:"mode"` // "proxy" (走旁路加速) | "media" (🎬 影音NAS专属) | "direct" (主路由直连) | "rule" | "bypass" | "node"
+	SceneTag      string `json:"scene_tag,omitempty"`
+	BypassAdblock bool   `json:"bypass_adblock,omitempty"`
+	IsProxied     bool   `json:"is_proxied"` // true: in cubex-clients or proxy active; false: direct
+	IsMedia       bool   `json:"is_media"`   // true: 🎬 影音/NAS专属模式 (海报刮削加速 + PT物理直通)
+	BoundNode     string `json:"bound_node"` // specific node or proxy group when mode == "node"
 }
 
 // DeviceStore stores the persistent aliases and routing policies mapping.
@@ -82,6 +86,79 @@ type Manager struct {
 	hostClientFetcher func() []HostRouterDevice
 	cachedHostClients []HostRouterDevice
 	hostCacheAt       time.Time
+	whitelistMode     bool
+	lastDriftAt       time.Time
+}
+
+// SetWhitelistMode updates whether NewDevicesDefaultDirect (strict whitelist) mode is active.
+func (m *Manager) SetWhitelistMode(enabled bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.whitelistMode = enabled
+	m.mu.Unlock()
+}
+
+// isEffectiveProxied computes honest proxy status under blacklist vs strict whitelist mode.
+func isEffectiveProxied(mode, boundNode string, bypassAdblock, whitelistMode bool) bool {
+	if bypassAdblock {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "proxy", "media":
+		return true
+	case "node":
+		return !strings.EqualFold(strings.TrimSpace(boundNode), "DIRECT")
+	case "rule", "":
+		return !whitelistMode
+	default:
+		return false
+	}
+}
+
+// DetectWhitelistMACDrift checks whether any explicitly whitelisted MAC changed its IPv4 address.
+// Enforces a 30s cooldown debounce and ignores empty/"-" IPs to prevent ARP-churn reload storms.
+func (m *Manager) DetectWhitelistMACDrift(devices []Device, now time.Time) (bool, string) {
+	if m == nil || len(devices) == 0 {
+		return false, ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.whitelistMode {
+		return false, ""
+	}
+	if !m.lastDriftAt.IsZero() && now.Sub(m.lastDriftAt) < 30*time.Second {
+		return false, ""
+	}
+	var drifted []string
+	for _, d := range devices {
+		mac := strings.ToUpper(strings.TrimSpace(d.MAC))
+		ip := strings.TrimSpace(d.IP)
+		if mac == "" || mac == "-" || ip == "" || ip == "-" || net.ParseIP(ip) == nil {
+			continue
+		}
+		pol, ok := m.store.Policies[mac]
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(pol.SceneTag), "office") || !isEffectiveProxied(pol.Mode, pol.BoundNode, pol.BypassAdblock, true) {
+			continue
+		}
+		oldIP := strings.TrimSpace(pol.LastIP)
+		if oldIP == "" || oldIP == "-" || oldIP == ip {
+			continue
+		}
+		pol.LastIP = ip
+		m.store.Policies[mac] = pol
+		drifted = append(drifted, fmt.Sprintf("%s %s->%s", mac, oldIP, ip))
+	}
+	if len(drifted) == 0 {
+		return false, ""
+	}
+	m.lastDriftAt = now
+	_ = m.saveStoreLocked()
+	return true, strings.Join(drifted, ", ")
 }
 
 // SetClashSecretProvider registers a dynamic provider for Clash API Bearer auth.
@@ -253,20 +330,33 @@ func (m *Manager) ResolveName(ip, mac string) string {
 
 // SetPolicy updates or creates a routing policy for an IP or MAC address.
 func (m *Manager) SetPolicy(ip, mac, mode, boundNode string) error {
+	return m.SetPolicyWithScene(ip, mac, mode, boundNode, "", false)
+}
+
+// SetPolicyWithScene updates or creates a routing policy including scene preset and adblock bypass metadata.
+func (m *Manager) SetPolicyWithScene(ip, mac, mode, boundNode, sceneTag string, bypassAdblock bool) error {
+
 	ip = strings.TrimSpace(ip)
 	mac = strings.ToUpper(strings.TrimSpace(mac))
 	mode = strings.TrimSpace(mode)
 	if mode == "" {
 		mode = "rule"
 	}
+	sceneTag = strings.ToLower(strings.TrimSpace(sceneTag))
+	if sceneTag == "office" {
+		bypassAdblock = true
+	}
+
 	m.mu.Lock()
 	if m.store.Policies == nil {
 		m.store.Policies = make(map[string]DevicePolicy)
 	}
 	policy := DevicePolicy{
-		Mode:      mode,
-		BoundNode: boundNode,
-		LastIP:    ip,
+		Mode:          mode,
+		BoundNode:     boundNode,
+		LastIP:        ip,
+		SceneTag:      sceneTag,
+		BypassAdblock: bypassAdblock,
 	}
 	if ip != "" {
 		m.store.Policies[ip] = policy
@@ -296,6 +386,18 @@ func (m *Manager) SetPolicy(ip, mac, mode, boundNode string) error {
 		_ = rosMgr.SetClientProxy(ip, enable, aliasName)
 	}
 	return nil
+}
+
+// SetDeviceModeWithScene sets routing mode, scene tag, and adblock bypass for a single device.
+func (m *Manager) SetDeviceModeWithScene(ip, mac, mode, sceneTag string, bypassAdblock bool) error {
+	mode = strings.TrimSpace(strings.ToLower(mode))
+	if mode != "media" && mode != "direct" && mode != "bypass" {
+		mode = "proxy"
+	}
+	if mode == "direct" {
+		mode = "bypass"
+	}
+	return m.SetPolicyWithScene(ip, mac, mode, "", sceneTag, bypassAdblock)
 }
 
 // SetDeviceMode sets a specific routing mode for a device: "proxy", "media", or "direct".
@@ -727,6 +829,7 @@ func (m *Manager) GetDevices() []Device {
 			if pol, ok := policies[d.MAC]; ok {
 				d.Mode = pol.Mode
 				d.BoundNode = pol.BoundNode
+				d.SceneTag, d.BypassAdblock = pol.SceneTag, pol.BypassAdblock
 				policyFound = true
 			}
 		}
@@ -734,6 +837,8 @@ func (m *Manager) GetDevices() []Device {
 			if pol, ok := policies[ip]; ok {
 				d.Mode = pol.Mode
 				d.BoundNode = pol.BoundNode
+				d.SceneTag = pol.SceneTag
+				d.BypassAdblock = pol.BypassAdblock || strings.EqualFold(pol.SceneTag, "office")
 			}
 		}
 		if d.Mode == "" {
@@ -751,7 +856,7 @@ func (m *Manager) GetDevices() []Device {
 				d.Mode = "direct"
 			}
 		} else {
-			d.IsProxied = (d.Mode == "proxy" || d.Mode == "rule" || d.Mode == "node" || d.Mode == "media")
+			d.IsProxied = isEffectiveProxied(d.Mode, d.BoundNode, d.BypassAdblock, m.whitelistMode)
 		}
 		d.IsMedia = (d.Mode == "media")
 		result = append(result, *d)
@@ -783,11 +888,13 @@ func (m *Manager) GetDevices() []Device {
 					if pol, ok := policies[key]; ok {
 						dev.Mode = pol.Mode
 						dev.BoundNode = pol.BoundNode
+						dev.SceneTag = pol.SceneTag
+						dev.BypassAdblock = pol.BypassAdblock || strings.EqualFold(pol.SceneTag, "office")
 						if dev.IP == "-" && pol.LastIP != "" && pol.LastIP != "-" {
 							dev.IP = pol.LastIP
 						}
 					}
-					dev.IsProxied = (dev.Mode == "proxy" || dev.Mode == "rule" || dev.Mode == "node" || dev.Mode == "media")
+					dev.IsProxied = isEffectiveProxied(dev.Mode, dev.BoundNode, dev.BypassAdblock, m.whitelistMode)
 					dev.IsMedia = (dev.Mode == "media")
 					result = append(result, dev)
 				}
@@ -817,11 +924,13 @@ func (m *Manager) GetDevices() []Device {
 					if pol, ok := policies[key]; ok {
 						dev.Mode = pol.Mode
 						dev.BoundNode = pol.BoundNode
+						dev.SceneTag = pol.SceneTag
+						dev.BypassAdblock = pol.BypassAdblock || strings.EqualFold(pol.SceneTag, "office")
 						if dev.IP == "-" && pol.LastIP != "" && pol.LastIP != "-" {
 							dev.IP = pol.LastIP
 						}
 					}
-					dev.IsProxied = (dev.Mode == "proxy" || dev.Mode == "rule" || dev.Mode == "node" || dev.Mode == "media")
+					dev.IsProxied = isEffectiveProxied(dev.Mode, dev.BoundNode, dev.BypassAdblock, m.whitelistMode)
 					dev.IsMedia = (dev.Mode == "media")
 					result = append(result, dev)
 				}
@@ -838,9 +947,9 @@ func (m *Manager) GetDevices() []Device {
 				isCustom = true
 			}
 			dev := Device{
-				Name:      name,
-				HostName:  name,
-				Mode:      pol.Mode,
+				Name:     name,
+				HostName: name,
+				SceneTag: pol.SceneTag, BypassAdblock: pol.BypassAdblock, Mode: pol.Mode,
 				BoundNode: pol.BoundNode,
 				Source:    "已保存策略",
 				IsCustom:  isCustom,

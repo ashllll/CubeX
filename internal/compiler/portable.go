@@ -109,15 +109,22 @@ func FilterProxiesForPortableWithSubs(proxies []schema.ProxyNode, subs []schema.
 		}
 		out = append(out, p)
 	}
-	// 第二遍清理依赖已被剔除前置节点的链式代理引用，防止悬空 detour/dialer-proxy
+	// 第二遍清理依赖已被剔除前置节点或自相环路/保留目标的链式代理引用，防止悬空 detour/dialer-proxy
+	clearChainFields := func(p *schema.ProxyNode) {
+		p.DialerProxy = ""
+		if p.RawConfig != nil {
+			delete(p.RawConfig, "dialer-proxy")
+			delete(p.RawConfig, "underlying-proxy")
+			delete(p.RawConfig, "detour")
+		}
+	}
 	for i := range out {
-		if out[i].RawConfig == nil {
+		target := schema.ExtractProxyDialerTarget(out[i])
+		if target == "" {
 			continue
 		}
-		for _, k := range []string{"dialer-proxy", "detour"} {
-			if target, ok := out[i].RawConfig[k].(string); ok && target != "" && removed[target] {
-				delete(out[i].RawConfig, k)
-			}
+		if removed[target] || schema.IsReservedChainTarget(target) || target == out[i].Name {
+			clearChainFields(&out[i])
 		}
 	}
 	return out, removed
@@ -146,11 +153,16 @@ func prepareIRForPortable(ir *schema.ConfigIR) {
 	filtered, _ := FilterProxiesForPortableWithSubs(ir.Proxies, ir.Subscriptions)
 	ir.Proxies = filtered
 	ir.Groups = ReconcilePolicyGroups(ir.Groups, ir.Proxies)
-	// 清空家庭局域网设备策略、本地 DNS 重写与内网 IP 锚点
+
+	// 清空家庭局域网设备策略、白名单家庭场景、本地 DNS 重写、本机运营商 ECS 子网与内网 IP 锚点
 	ir.DevicePolicies = nil
+	ir.FamilyScenes = nil
 	ir.DNSRewrites = nil
 	ir.DNSRewriteEnabled = false
+	ir.DNS.ECSEnabled = false
+	ir.DNS.ECSSubnet = ""
 	ir.Network.LocalLANIP = ""
+	ir.Network.ForwarderExemptIPs = nil
 	ir.Network.RouteAllTraffic = false
 	ir.Network.AllowLAN = false
 	ir.Network.TunInterface = ""

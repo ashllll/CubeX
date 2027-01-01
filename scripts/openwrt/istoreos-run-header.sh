@@ -5,7 +5,7 @@ set -e
 # CubeX iStoreOS / OpenWrt Self-Extracting .run Installer Module (Strict POSIX sh / ash)
 # Zero bashisms: no [[, no declare, no source, no local, no arrays, no &>, no <<<.
 
-CUBEX_RUN_VERSION="v10.3.1"
+CUBEX_RUN_VERSION="v10.3.8"
 CUBEX_RUN_ARCH="@@CUBEX_ARCH@@"
 CUBEX_PAYLOAD_SHA256="@@CUBEX_PAYLOAD_SHA256@@"
 CUBEX_PAYLOAD_SIZE="@@CUBEX_PAYLOAD_SIZE@@"
@@ -436,6 +436,21 @@ if [ -d /usr/local/bin ]; then
 fi
 
 istore_msg "[1/5] Tuning host kernel network forwarding and TUN device..."
+if command -v ip >/dev/null 2>&1; then
+    _IR_DEF_GW=$(ip route show default 2>/dev/null | head -n 1 || true)
+    if [ -z "$_IR_DEF_GW" ]; then
+        istore_msg "  [WARN] 未检测到默认网关 (default route)，后续规则下载或联网可能受阻（不阻塞离线安装）。"
+    fi
+fi
+_IR_P53_INFO=""
+if command -v ss >/dev/null 2>&1; then
+    _IR_P53_INFO=$(ss -lntup 2>/dev/null | awk '$5 ~ /:53$/ && $0 !~ /mihomo|sing-box|cubexd/ {print; exit}' || true)
+elif command -v netstat >/dev/null 2>&1; then
+    _IR_P53_INFO=$(netstat -lntup 2>/dev/null | awk '$4 ~ /:53$/ && $0 !~ /mihomo|sing-box|cubexd/ {print; exit}' || true)
+fi
+if [ -n "$_IR_P53_INFO" ]; then
+    istore_msg "  [WARN] 检测到宿主 :53 端口已被占用 (常见为 dnsmasq)，安装不会终止宿主进程；若启用本机 :53 监听，请在安装后于体检卡查看 UCI 可逆调整建议或使用 :1053 / 独立容器 IP。"
+fi
 if [ ! -c /dev/net/tun ]; then
     mkdir -p /dev/net 2>/dev/null || true
     mknod /dev/net/tun c 10 200 2>/dev/null || true
@@ -535,6 +550,18 @@ if [ -r /sys/fs/cgroup/memory.max ]; then
         *) _v=$((_cg2 / 1024)); [ "$_v" -gt 0 ] && _TOTAL_MEM_KB="$_v" ;;
     esac
 fi
+if [ -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]; then
+    _cg1=$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null | tr -d ' \r\n' || true)
+    case "$_cg1" in
+        ""|*[!0-9]*) ;;
+        *)
+            if [ "${#_cg1}" -lt 15 ]; then
+                _v=$((_cg1 / 1024))
+                [ "$_v" -gt 0 ] && { [ "$_TOTAL_MEM_KB" -eq 0 ] || [ "$_v" -lt "$_TOTAL_MEM_KB" ]; } && _TOTAL_MEM_KB="$_v"
+            fi
+            ;;
+    esac
+fi
 if [ -r /proc/meminfo ]; then
     _pm=$(awk '/^MemTotal:/{print $2; exit}' /proc/meminfo 2>/dev/null || true)
     case "$_pm" in
@@ -580,6 +607,18 @@ start_service() {
         case "$_cg2" in
             ""|max|*[!0-9]*) ;;
             *) _v=$((_cg2 / 1024)); [ "$_v" -gt 0 ] && _mem_kb="$_v" ;;
+        esac
+    fi
+    if [ -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]; then
+        _cg1=$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null | tr -d ' \r\n' || true)
+        case "$_cg1" in
+            ""|*[!0-9]*) ;;
+            *)
+                if [ "${#_cg1}" -lt 15 ]; then
+                    _v=$((_cg1 / 1024))
+                    [ "$_v" -gt 0 ] && { [ "$_mem_kb" -eq 0 ] || [ "$_v" -lt "$_mem_kb" ]; } && _mem_kb="$_v"
+                fi
+                ;;
         esac
     fi
     if [ -r /proc/meminfo ]; then
@@ -634,8 +673,40 @@ service_triggers() {
 EOF
 chmod 755 /etc/init.d/cubex
 
-istore_msg "[3/5] Installing LuCI 21.02+ menu, rpcd ACL, and dashboard redirect..."
-mkdir -p /usr/share/luci/menu.d /usr/share/rpcd/acl.d /www/luci-static/resources/view/cubex
+istore_msg "[3/5] Installing LuCI 21.02+ menu, minimal rpcd ACL, and fallback dashboard..."
+mkdir -p /usr/share/luci/menu.d /usr/share/rpcd/acl.d /www/luci-static/resources/view/cubex /usr/libexec
+
+cat <<EOF > /usr/libexec/cubex-luci-direct
+#!/bin/sh
+# Fixed parameterless safe action: restore direct network without arbitrary command execution
+set --
+_PORT="${APP_PORT}"
+if [ -r "${INSTALL_DIR}/data/console-port" ]; then
+    _PF=\$(head -n 1 "${INSTALL_DIR}/data/console-port" 2>/dev/null | tr -d ' \r\n' || true)
+    case "\$_PF" in
+        ""|*[!0-9]*) ;;
+        *) [ "\$_PF" -ge 1 ] && [ "\$_PF" -le 65535 ] && _PORT="\$_PF" ;;
+    esac
+fi
+if command -v wget >/dev/null 2>&1; then
+    wget -q -T 3 --post-data="" -O /dev/null "http://127.0.0.1:\${_PORT}/api/v1/netstack/bypass" 2>/dev/null || true
+elif command -v curl >/dev/null 2>&1; then
+    curl -fsS -m 3 -X POST "http://127.0.0.1:\${_PORT}/api/v1/netstack/bypass" >/dev/null 2>&1 || true
+fi
+if command -v uci >/dev/null 2>&1; then
+    _SRVS=\$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)
+    case "\$_SRVS" in
+        *127.0.0.1*)
+            uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+            uci set dhcp.@dnsmasq[0].noresolv='0' 2>/dev/null || true
+            uci commit dhcp >/dev/null 2>&1 || true
+            /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+            ;;
+    esac
+fi
+printf '%s\n' "direct_restored"
+EOF
+chmod 755 /usr/libexec/cubex-luci-direct
 
 cat <<'EOF' > /usr/share/luci/menu.d/luci-app-cubex.json
 {
@@ -657,13 +728,14 @@ chmod 644 /usr/share/luci/menu.d/luci-app-cubex.json
 cat <<'EOF' > /usr/share/rpcd/acl.d/luci-app-cubex.json
 {
   "luci-app-cubex": {
-    "description": "Grant UCI and service access for CubeX LuCI menu",
+    "description": "Least-privilege status, service control, and fixed direct-restore access for CubeX LuCI fallback page",
     "read": {
       "ubus": {
         "service": [ "list" ]
       },
       "file": {
-        "/etc/init.d/cubex": [ "exec" ]
+        "/etc/init.d/cubex": [ "exec" ],
+        "/usr/libexec/cubex-luci-direct": [ "exec" ]
       }
     },
     "write": {
@@ -679,20 +751,78 @@ chmod 644 /usr/share/rpcd/acl.d/luci-app-cubex.json
 cat <<EOF > /www/luci-static/resources/view/cubex/dashboard.js
 'use strict';
 'require view';
+'require rpc';
+'require fs';
+'require ui';
+
+var callServiceList = rpc.declare({
+	object: 'service',
+	method: 'list',
+	params: ['name'],
+	expect: { '': {} }
+});
 
 return view.extend({
-	render: function () {
+	load: function () {
+		return callServiceList('cubex').catch(function () { return {}; });
+	},
+	render: function (res) {
+		var running = false;
+		try {
+			var inst = res && res.cubex && res.cubex.instances;
+			if (inst) {
+				Object.keys(inst).forEach(function (k) {
+					if (inst[k] && inst[k].running) running = true;
+				});
+			}
+		} catch (e) {}
+
 		var targetUrl = window.location.protocol + '//' + window.location.hostname + ':${APP_PORT}/';
+		var runAction = function (path, args, label) {
+			return fs.exec(path, args).then(function () {
+				ui.addNotification(null, E('p', {}, label + ' ' + _('succeeded.')), 'info');
+				window.setTimeout(function () { window.location.reload(); }, 1000);
+			}).catch(function (err) {
+				ui.addNotification(null, E('p', {}, label + ': ' + (err && err.message ? err.message : String(err))), 'danger');
+			});
+		};
+
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('CubeX Gateway Console')),
 			E('div', { 'class': 'cbi-section' }, [
+				E('p', {}, [
+					_('Service Status') + ': ',
+					E('strong', { 'style': running ? 'color:#16a34a' : 'color:#dc2626' }, running ? _('Running') : _('Stopped'))
+				]),
 				E('p', {}, _('CubeX Web Dashboard runs on dedicated port :${APP_PORT}.')),
-				E('a', {
-					'class': 'cbi-button cbi-button-apply',
-					'href': targetUrl,
-					'target': '_blank',
-					'rel': 'noopener noreferrer'
-				}, _('Open CubeX Console (:${APP_PORT})'))
+				E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;' }, [
+					E('a', {
+						'class': 'cbi-button cbi-button-apply',
+						'href': targetUrl,
+						'target': '_blank',
+						'rel': 'noopener noreferrer'
+					}, _('Open CubeX Console (:${APP_PORT})')),
+					E('button', {
+						'type': 'button',
+						'class': 'cbi-button cbi-button-action',
+						'click': function () { return runAction('/etc/init.d/cubex', ['start'], _('Start')); }
+					}, _('Start')),
+					E('button', {
+						'type': 'button',
+						'class': 'cbi-button cbi-button-neutral',
+						'click': function () { return runAction('/etc/init.d/cubex', ['stop'], _('Stop')); }
+					}, _('Stop')),
+					E('button', {
+						'type': 'button',
+						'class': 'cbi-button cbi-button-action',
+						'click': function () { return runAction('/etc/init.d/cubex', ['restart'], _('Restart')); }
+					}, _('Restart')),
+					E('button', {
+						'type': 'button',
+						'class': 'cbi-button cbi-button-reset',
+						'click': function () { return runAction('/usr/libexec/cubex-luci-direct', [], _('Restore Direct')); }
+					}, _('Restore Direct'))
+				])
 			])
 		]);
 	},
@@ -733,6 +863,7 @@ ${INSTALL_DIR}/install.manifest.json
 ${INSTALL_DIR}/uninstall.sh
 /etc/init.d/cubex
 /etc/sysctl.d/99-cubex.conf
+/usr/libexec/cubex-luci-direct
 /usr/share/luci/menu.d/luci-app-cubex.json
 /usr/share/rpcd/acl.d/luci-app-cubex.json
 /www/luci-static/resources/view/cubex/dashboard.js
@@ -808,12 +939,39 @@ done
 
 istore_msg "========================================================================"
 if [ "$_WAIT_ALIVE" -eq 1 ]; then
+    _PANEL_IP=""
+    if command -v uci >/dev/null 2>&1; then
+        _UCI_LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1 || true)
+        case "$_UCI_LAN_IP" in
+            [0-9]*.[0-9]*.[0-9]*.[0-9]*) _PANEL_IP="$_UCI_LAN_IP" ;;
+        esac
+    fi
+    if [ -z "$_PANEL_IP" ] && command -v ip >/dev/null 2>&1; then
+        _BRLAN_IP=$(ip -4 addr show br-lan 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n 1 || true)
+        case "$_BRLAN_IP" in
+            [0-9]*.[0-9]*.[0-9]*.[0-9]*) _PANEL_IP="$_BRLAN_IP" ;;
+        esac
+    fi
+    if [ -z "$_PANEL_IP" ] && command -v ip >/dev/null 2>&1; then
+        _DEF_IF=$(ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++)if($i=="dev"){print $(i+1);exit}}' || true)
+        case "$_DEF_IF" in
+            ""|usb*|wwan*|rndis*|ecm*|ppp*) ;;
+            *) _PANEL_IP=$(ip -4 addr show "$_DEF_IF" 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n 1 || true) ;;
+        esac
+    fi
     istore_msg "CubeX ${CUBEX_RUN_VERSION} installed and running on :${APP_PORT}"
+    if [ -n "$_PANEL_IP" ]; then
+        istore_msg "  Console URL : http://${_PANEL_IP}:${APP_PORT}/"
+    else
+        istore_msg "  Console URL : http://<路由器LAN管理IP>:${APP_PORT}/"
+    fi
     istore_msg "  Install Dir : ${INSTALL_DIR}"
     istore_msg "  procd Init  : /etc/init.d/cubex (enabled, respawn active)"
     istore_msg "  LuCI Menu   : /usr/share/luci/menu.d/luci-app-cubex.json"
     istore_msg "  Sysupgrade  : /etc/sysupgrade.conf updated"
     istore_msg "  Uninstaller : sh ${INSTALL_DIR}/uninstall.sh"
+    istore_msg "  Dual Cores  : .run 包为控制体积未内置双核，首次进入面板点击顶部引导条一键在线安装，"
+    istore_msg "                或手动上传至 ${INSTALL_DIR}/bin/mihomo 与 ${INSTALL_DIR}/bin/sing-box 并 chmod +x"
     istore_msg "========================================================================"
     exit 0
 else

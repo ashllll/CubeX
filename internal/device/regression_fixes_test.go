@@ -139,7 +139,10 @@ func TestSetPolicyReleasesLockBeforeRouterOSSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := strings.Index(string(src), "func (m *Manager) SetPolicy(")
+	if !strings.Contains(string(src), "return m.SetPolicyWithScene(ip, mac, mode, boundNode,") {
+		t.Fatal("SetPolicy must use the shared implementation")
+	}
+	start := strings.Index(string(src), "func (m *Manager) SetPolicyWithScene(")
 	if start < 0 {
 		t.Fatal("SetPolicy not found")
 	}

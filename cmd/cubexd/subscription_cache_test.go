@@ -13,6 +13,14 @@ import (
 	"github.com/zyeyefyass/CubeX/internal/sub"
 )
 
+// Exercise the full refresh path without launching a process on a developer host.
+func successfulRefresh(s *Server) *subscriptionRefresher {
+	r := s.newSubscriptionRefresher()
+	r.reloadWithNotice = nil
+	r.reload = func() error { return nil }
+	return r
+}
+
 func TestDisabledSubscriptionRefreshKeepsCacheOutOfActiveGroups(t *testing.T) {
 	var hits atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +51,12 @@ func TestDisabledSubscriptionRefreshKeepsCacheOutOfActiveGroups(t *testing.T) {
 	n, _, failures, err := srv.updateAllSubscriptionsWithOptions(false)
 	if n != 1 || len(failures) != 0 || hits.Load() != 1 || err == nil || !strings.Contains(err.Error(), "engine manager is stopping") {
 		t.Fatalf("expected one successful fetch before the stopped engine refused reload, n=%d err=%v", n, err)
+	}
+	if nodes := collectSubProxies(mgr.GetIR().Proxies, "on"); len(nodes) != 1 || nodes[0].Server != "198.51.100.11" {
+		t.Fatal("failed reload changed active cache")
+	}
+	if n, _, failures, err := successfulRefresh(srv).UpdateAll(t.Context(), false); err != nil || n != 1 || len(failures) != 0 || hits.Load() != 2 {
+		t.Fatalf("retry failed: %v %v", err, failures)
 	}
 	got := mgr.GetIR()
 	for id, want := range map[string]string{"off": "198.51.100.12", "on": "198.51.100.10"} {

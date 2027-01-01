@@ -640,7 +640,7 @@ MIGRATE_EOF
         ZIP_NAME="CubeX-${REL_TAG}-linux-${PVE_ARCH}.zip"
         PVE_DL_TMP=$(mktemp -d "${TMPDIR:-/tmp}/cubex-pve-dl.XXXXXX") || exit 1
         TMP_ZIP="${PVE_DL_TMP}/${ZIP_NAME}"
-        if cubex_download_with_mirrors "https://github.com/zyeyefyass/CubeX/releases/download/${REL_TAG}/${ZIP_NAME}" "$TMP_ZIP" "zip_is_valid" "1200" "1"; then
+        if cubex_download_with_mirrors "https://github.com/${CUBEX_RELEASE_REPO}/releases/download/${REL_TAG}/${ZIP_NAME}" "$TMP_ZIP" "zip_is_valid" "1200" "1"; then
             CHOSEN_ZIP="$TMP_ZIP"
         else
             rm -rf "$PVE_DL_TMP" 2>/dev/null || true
